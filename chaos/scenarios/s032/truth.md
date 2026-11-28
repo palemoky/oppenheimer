@@ -27,3 +27,4 @@
 - 选 orderindex 的组而不是落库的组：商家索引是派生数据，消费者按版本号幂等，重复投递和晚十几秒都没有后果；同样的做法放到 `order.order-submit` 上要考验落库的幂等，另行登记。
 - 清单里的“消息重复投递、乱序”没有单独做成场景：重平衡时在途的消息会被新的持有者重放，这个场景顺带覆盖了重复投递；乱序从外面造不出来。
 - 没有告警，所以带一句 `report`。在 broker 的 Pod 里起 JVM（堆上限 128 MB），带负载时看一眼那个 broker 的内存。
+- **e2e 实测（2026-11-28）**：外来成员 `report-export` 进得了组、分到 1 个分区，15 秒后退出、10 秒后再进；Java 的命令行消费者和 franz-go 在协作式分配下能共存；Strimzi 的镜像里有 `timeout`。orderindex 的日志是 `kafka partitions revoked`、`kafka partitions assigned`。恢复后组里只剩 orderindex 的两个成员。重复投递的量、对商家索引延迟的影响要带负载看。

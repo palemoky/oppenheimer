@@ -28,3 +28,4 @@
 - **容器的内存上限是 192 MB、`maxmemory` 128 MB**：key 加上复制给从节点的缓冲不能把容器顶到上限（那样是 OOM、主从切换，是另一个故障）。所以读它的循环不经过 `redis-cli`（它会把整个应答攒在内存里），注入前内存已经高的话把 key 改小。
 - key 的名字带着 order 的 `REDIS_PREFIX`（长期运行的那一套是空的，e2e 是每次运行的前缀）。
 - 删除卡顿没有做成故障（`UNLINK` 是对的做法）；要练 `DEL` 大 key 的卡顿，可以在复盘时手工对一个同样的 key 试一次。
+- **e2e 实测（2026-11-28）**：key 28.6 MB，落在 `redis-cache-1`，`HGETALL` 在 slowlog 里 33 到 42 毫秒；节点内存 4.9 → 30.4 MB；手工的查库存、列表没有变慢。恢复后 key 没有了、内存回去了。**当时 key 没有带上 e2e 的前缀**（`chaos-lib.sh` 的 `cx_app_env` 只看 Deployment 的 env，前缀在 ConfigMap 里），已经改了。

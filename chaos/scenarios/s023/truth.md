@@ -31,3 +31,4 @@
   落库的消费者里 slot 1 的消息无限重试会不会像 s020 那样拖住别的用户的落库（多半会：是同一个机制）。e2e 里先看前一件，带负载时看后一件。
 - 订单库 1 不带节点号的租约，发号不受影响。
 - 会响哪些告警没有把握：按 s020 的经验，`SLOOrderCreateAvailabilityBurnFast`、`IngressGateway5xxHigh` 一类的 critical 可能响；连接数顶到上限的话 `MySQLConnectionsHigh` 响，exporter 连不上的话 `MySQLDown` 也会响（那是误导）。
+- **e2e 实测（2026-11-28，手工请求）**：只有 slot 1 的用户受影响，列表等满 3 秒后 503；同一个库里别的 slot 和另一个库正常。**被客户端放弃的语句留在库里**：约 30 次请求后 `Waiting for table metadata lock` 的线程 23 个，连接数 26 → 34，只涨不落。上面“没有把握的”前一件成立：带负载时连接数会顶到 200，影响扩大到整个订单库 1。恢复后挂住的线程立刻清掉。下单这一侧在 e2e 里没有验到（探测脚本写错了）。ADR-0043 上线后，这张表上的查询会变成 800 毫秒后的 503 `ORDER_SHARD_UNAVAILABLE`（库里留下线程这件事不变）。

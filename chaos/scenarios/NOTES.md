@@ -29,17 +29,17 @@
 | s019 | 1 | yes | chaos-mesh | inventory | inventory 的所有副本到调用方（gateway、order）的包慢 4 秒：查库存全挂，落库熔断器打开、下单被拒绝；验不雪崩 | e2e 和带负载（2026-11-27）。会响 critical |
 | s020 | 1 | yes | chaos-mesh | order | order 到订单库 1 主库的分区（挡 Service 的 ClusterIP，`__SVC_IP`）：一半用户受影响，库自己正常 | e2e 和带负载（2026-11-27）。会响 critical |
 | s021 | 1 | yes | chaos-mesh | order | order 到订单库 0 主库的分区：节点号的租约在这个库上，约 20 秒后所有用户的下单被拒绝 | e2e 和带负载（2026-11-27）。会响 critical |
-| s022 | 1 | no | script | inventory（mysql-main） | 一个没提交的事务锁住 `sku_stock` 正在卖的 20 行：应用库存增量的任务拿不到锁，`stock_pending` 积压；可能连带挡住预占的插入（要验） | 只在本机验了脚本 |
-| s023 | 1 | no | script | order（订单库 1 主库） | `orders_1` 的元数据锁被堵：长事务占共享锁，后面排一个排他的请求，这张表上所有语句挂住；连接数可能顶到上限 | 只在本机验了脚本 |
-| s024 | 1 | no | script | order（订单库 0 主库） | 三个并行的会话循环跑全表扫描加分组排序加深分页的统计语句，抢 CPU 和缓冲池 | 只在本机验了脚本；症状取决于表有多大 |
-| s025 | 1 | no | script | inventory（mysql-main） | 外来会话按相反的顺序加锁（先 `sku_stock` 后 `stock_pending`），和应用增量的事务死锁；带 `report` | 只在本机验了脚本；撞不撞得上、谁被回滚要验 |
+| s022 | 1 | no | script | inventory（mysql-main） | 一个没提交的事务锁住 `sku_stock` 正在卖的 20 行：应用库存增量的任务拿不到锁，`stock_pending` 积压；可能连带挡住预占的插入（要验） | 只在本机验了脚本；2026-11-28 在 e2e 里试过（见 truth 的备注） |
+| s023 | 1 | no | script | order（订单库 1 主库） | `orders_1` 的元数据锁被堵：长事务占共享锁，后面排一个排他的请求，这张表上所有语句挂住；连接数可能顶到上限 | 只在本机验了脚本；2026-11-28 在 e2e 里试过（见 truth 的备注） |
+| s024 | 1 | no | script | order（订单库 0 主库） | 三个并行的会话循环跑全表扫描加分组排序加深分页的统计语句，抢 CPU 和缓冲池 | 只在本机验了脚本；症状取决于表有多大；2026-11-28 在 e2e 里试过（见 truth 的备注） |
+| s025 | 1 | no | script | inventory（mysql-main） | 外来会话按相反的顺序加锁（先 `sku_stock` 后 `stock_pending`），和应用增量的事务死锁；带 `report` | 只在本机验了脚本；撞不撞得上、谁被回滚要验；2026-11-28 在 e2e 里试过（见 truth 的备注） |
 | s026 | 2 | no | script | order（订单库 1 从库） | 延迟复制 `SOURCE_DELAY = 180`：两个线程都在跑，从库稳定晚 3 分钟，CDC 和商家索引跟着晚 | 只在本机验了脚本 |
 | s027 | 2 | no | script | order（订单库 0 主库） | 单独的库里两轮大事务（200 万行插入、再全删）：提交时别的事务排队，从库和 CDC 出现尖峰 | 只在本机验了脚本（2 万行） |
 | s028 | 2 | no | script | inventory（mysql-main） | `SET GLOBAL max_connections = 30`：新连接被拒绝（1040），随连接到期逐渐显现 | 只在本机验了脚本；30 这个数要看了现有连接数再定 |
 | s029 | 1 | no | script | gateway（缓存 Redis 一个主节点） | 每秒一次空转的 Lua，占主线程约 250 毫秒：三分之一的缓存键和限流桶时有时无地慢 | 只在本机验了脚本 |
-| s030 | 2 | no | script | order（缓存 Redis） | 一个 30 MB 的 hash，每 2 秒被整个读一遍；带 `report` | 只在本机验了脚本（28.6 MB，一次读 48 毫秒） |
+| s030 | 2 | no | script | order（缓存 Redis） | 一个 30 MB 的 hash，每 2 秒被整个读一遍；带 `report` | 只在本机验了脚本（28.6 MB，一次读 48 毫秒）；2026-11-28 在 e2e 里试过（见 truth 的备注） |
 | s031 | 2 | no | script | order（Kafka） | 给客户端号 `order` 设拉取配额（每 broker 每秒 2048 字节）：落库、支付结果、关单三个消费者拿不到消息 | 只在本机验了脚本；数值要试 |
-| s032 | 1 | no | script | orderindex（Kafka） | 外来的命令行消费者用同一个组名反复进组、退组：每 25 秒重平衡两次；带 `report` | 只在本机验了脚本 |
+| s032 | 1 | no | script | orderindex（Kafka） | 外来的命令行消费者用同一个组名反复进组、退组：每 25 秒重平衡两次；带 `report` | 只在本机验了脚本；2026-11-28 在 e2e 里试过（见 truth 的备注） |
 
 每个场景自己的“没有核实的”写在它的 `truth.md` 的备注里。第二档新加的六个的 `risk` 是任务说明里统一写的 2：s010、s011 关了开关就恢复、不用重启，按 README 该是 1，带负载试过之后再定。
 
@@ -205,3 +205,12 @@
   - s031：`kafka-configs.sh --bootstrap-server localhost:9092 --alter --entity-type clients --entity-name order --delete-config consumer_byte_rate`
   - s032：broker 的 Pod 里 `touch /tmp/.c-<运行号>.stop`，最多 15 秒后外来的成员退组。
 
+## B5 第一步（2026-11-28 11:39 到 12:10 UTC，`oppenheimer-e2e`；主人回“开始B5”之后）
+
+`E2E_KEEP=1 CHAOS_DELETE=0 E2E_SKIP_IMAGES=1 IMAGE_TAG=babd50a-p4 CHAOS_EXTRA_OVERLAY=tmp/p4-s016/overlay make cluster-chaos` 起的（`cf5b130-p4` 这个标签没有 cdc 和 chaos 的镜像，第一次起失败）。做完 `e2e-down` 删了。流水在 `tmp/p4-b5/notes.txt`（不入库）。
+
+- 六个（s022、s025、s023、s024、s030、s032）都注入生效、撤得干净，`kubectl exec` 起的后台任务在 exec 结束之后还活着。“到时自己结束”没有等满时长去验（都提前恢复了）。各自的结果在 `truth.md` 的备注里。
+- **三件没有把握的事有了答案**：s022 不挡预占（安静）；s023 被放弃的语句留在库里、连接数只涨不落（带负载会顶到上限）；s025 撞得上，被回滚的多半是外来的事务。
+- **脚本的一个缺陷，改了**：`cx_app_env` 只看 Deployment 的 env，而 `REDIS_PREFIX`、`KAFKA_PREFIX` 在同名的 ConfigMap 里，e2e 里拿到的是空。s030 的 key 因此没有带前缀（没有业务代码读它，没有后果）；不改的话 s032 在 e2e 里会进长期运行的那一套的消费者组。做 s032 之前改的。
+- **流程上的**：e2e 里 `chaos-inject`、`chaos-recover` 都要带 `CHAOS_STEADY_SKIP="load"`（恢复不带的话等稳态等满 15 分钟）；恢复默认先等 180 秒，e2e 里用 `CHAOS_RECOVER_SETTLE=20`。e2e 自带的一轮发压会把 3001 到 3003 卖光，要下单得另插 SKU（这次插了 3011 到 3030）。
+- s024 在 e2e 里看不出东西（表太小），语句有没有按预期执行留到带负载时确认。
