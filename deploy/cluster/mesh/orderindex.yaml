@@ -38,8 +38,10 @@ spec:
 #   - http2MaxRequests：这个调用方的每个 Pod 对 orderindex 同时在途的请求数，超过的立刻返回 UNAVAILABLE。
 #     http1MaxPendingRequests 名字里带 http1，实际对 HTTP/2 也生效（等连接的排队上限）。
 #   - 不写 maxRetries：Istio 把 0 当成没写（生成出来是 2^32-1）。重试是在路由上关的。
-#   - 连续 5 次 5xx（下游报错、连不上、路由超时的 504 都算）摘除这个 Pod 5 秒。摘除时间随被摘除的次数
-#     加长（5、10、15 秒…），DestinationRule 没有封顶的字段（ADR-0029 的第 5 项）。
+#   - 连续 5 次 5xx（下游报错、连不上、路由超时的 504 都算）摘除这个 Pod 30 秒（ADR-0042）。
+#     5 秒时圈不住“活着但慢”的副本：它回来 3 秒又攒够 5 次，15 秒一个周期，三成请求一直失败（4b 的 s018）。
+#     摘除时间名义上随被摘除的次数加长，实际不会：次数在端点没被摘除的每个 interval（1 秒）减一，
+#     回来挨几秒就减回去了（ADR-0029 的实测修正），所以每次都是 30 秒出头。
 #   - maxEjectionPercent: 100：默认 10%，两个副本的 10% 是 0 个，摘除不生效（1d 的坑 1）。
 #   - minHealthPercent、splitExternalLocalOriginErrors 用默认值（0、false），正是要的（坑 1 的后一半、坑 3），
 #     写出来防止以后有人改。
@@ -58,7 +60,7 @@ spec:
     outlierDetection:
       consecutive5xxErrors: 5
       interval: 1s
-      baseEjectionTime: 5s
+      baseEjectionTime: 30s
       maxEjectionPercent: 100
       minHealthPercent: 0
       splitExternalLocalOriginErrors: false

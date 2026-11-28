@@ -6,7 +6,7 @@
 #   A  基线          查库存 20 次全 200；下一单并等它离开 creating；记 p50
 #   B  下游全部挂住  两个 inventory 都 SIGSTOP，并发发几轮查库存：摘除之前的请求约 3 秒（2.5 到 4 秒）返回 503/504，
 #                    之后的 500 毫秒内 503；两个 gateway 的边车里 inventory 的两个端点都出现过 FAILED；
-#                    期间查订单全 200、延迟和基线相当；SIGCONT 之后 20 秒内查库存恢复。摘除前的 503、504 各多少个只打印
+#                    期间查订单全 200、延迟和基线相当；SIGCONT 之后 45 秒内查库存恢复（摘除 30 秒，ADR-0042）。摘除前的 503、504 各多少个只打印
 #   B' 只挂住一个    SIGSTOP 一个 inventory，持续成批发查库存直到一批里没有失败：坏的那个在两个 gateway 的边车里都出现过
 #                    FAILED；之后连续 50 个请求全 200 且都在 500 毫秒内；打印从挂住到不再失败一共失败了几个请求
 #   C  下游被杀      两个 inventory 强制删除（--grace-period=0 --force）：删除到恢复之间的失败都是 500 毫秒内的 503
@@ -926,7 +926,7 @@ if wanted B; then
     cat "$LOG_DIR/b-r1.txt" "$LOG_DIR/b-probe.txt" >"$LOG_DIR/b-all.txt"
     order_isolation_check 20 "$LOG_DIR/b-order.txt"
     resume_all
-    recover_after_resume 20 "$LOG_DIR/b-recover.txt"
+    recover_after_resume 45 "$LOG_DIR/b-recover.txt"
     ep_watch_stop
     snap_stats b1
 
@@ -952,8 +952,8 @@ if wanted B; then
     expect "probes reached 10 fast 503s in a row within 7s (reached: $probe_ok)" [ "$probe_ok" = 1 ]
     # shellcheck disable=SC2086
     expect_failed_seen "$EPF" "$t_hang" $INV_IPS
-    expect "stock query recovered ${RECOVER_MS}ms after SIGCONT (limit 20000ms; polls: $(code_hist "$LOG_DIR/b-recover.txt"))" \
-      [ "$RECOVER_MS" -ge 0 -a "$RECOVER_MS" -le 20000 ]
+    expect "stock query recovered ${RECOVER_MS}ms after SIGCONT (limit 45000ms; polls: $(code_hist "$LOG_DIR/b-recover.txt"))" \
+      [ "$RECOVER_MS" -ge 0 -a "$RECOVER_MS" -le 45000 ]
     log "  sidecar stats (both gateways): ejections_enforced_total +$(stat_delta b0 b1 up outlier_detection.ejections_enforced_total)," \
       "upstream_rq_timeout +$(stat_delta b0 b1 up upstream_rq_timeout), upstream_cx_none_healthy +$(stat_delta b0 b1 up upstream_cx_none_healthy)"
     SC_NOTE="slow $slow (503 $slow503 / 504 $slow504), fast $fast, ejection effective +$eff ($slow_probes slow probes), recovery ${RECOVER_MS}ms, FAILED seen:$EP_DETAIL"
@@ -1259,7 +1259,7 @@ if wanted G; then
     times="$times ${RECOVER_MS}ms"
   done
   log "  burst returned -> ejection effective:$effs"
-  log "  recovery times (SIGCONT -> first 200, expected to grow ~5/10/15/20s if ejection backoff applies):$times"
+  log "  recovery times (SIGCONT -> first 200, base ejection time is 30s; ADR-0029 found no backoff: the multiplier decays every 1s interval):$times"
   SC_NOTE="ejection effective:$effs; SIGCONT -> first 200:$times"
   end_scenario G "repeated ejection"
 fi
