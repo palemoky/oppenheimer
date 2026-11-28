@@ -39,9 +39,16 @@ cx_init() { # duration_seconds
 }
 
 # 目标工作负载的一个环境变量的值（REDIS_PREFIX、KAFKA_PREFIX 这一类 e2e 里每次运行都不同的）。没设时输出空。
+# chart 把这些值放在和工作负载同名的 ConfigMap 里（Deployment 用 envFrom 引用），容器自己的 env 里的同名变量优先：
+# 两处都看。2026-11-28 在 e2e 里试出来：原来只看 Deployment 的 env，拿到的总是空，前缀没有加上。
 cx_app_env() { # workload VAR
-  kubectl -n "$TARGET_NS" get deployment "$1" \
-    -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$1\")].env[?(@.name==\"$2\")].value}"
+  local v
+  v="$(kubectl -n "$TARGET_NS" get deployment "$1" \
+    -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$1\")].env[?(@.name==\"$2\")].value}")" || return 1
+  if [[ -z "$v" ]]; then
+    v="$(kubectl -n "$TARGET_NS" get configmap "$1" -o jsonpath="{.data.$2}" 2>/dev/null)" || v=""
+  fi
+  printf '%s' "$v"
 }
 
 # 记下这次注入用的是哪个 Pod：撤销时用同一个（主从切换过的话，按 Service 再找一次会找到别的 Pod）。
