@@ -271,6 +271,8 @@ type Service struct {
 	// replicas 是每个订单库的从库的健康标记（下标是库号），没有配置从库时为空。
 	replicas  []*replicaHealth
 	swReplica *degrade.Switch
+	// shardRead 是每个订单库一个的展示读熔断器（hotRead，ADR-0043）。
+	shardRead []*breaker.Breaker
 	// coldBreaker 保护冷库；coldReady 表示冷库的表已经建好（ArchiveMigrator），coldMigrate 是建表的函数。
 	coldBreaker *breaker.Breaker
 	coldReady   atomic.Bool
@@ -370,6 +372,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 			MinFailureSpan: cfg.LandingFailureSpan, Now: s.clock, OnChange: s.breakerChanged,
 		})}
 	}
+	s.shardRead = s.newShardReadBreakers(dbs, cfg, cooldown)
 	s.swAdmission = set.Switch(SwitchAdmission, "reject new orders (503); queries, cancellation and payment keep working")
 	s.swAdmission.Watch(s.admissionStatus)
 
@@ -939,17 +942,28 @@ func (s *Service) loadConfirmed(ctx context.Context, orderID int64, display bool
 // 名额只包住读库这一段（包括在连接池上等连接），不包住读闸门、读缓存、读标记：限制的是“查询同时占用多少个
 // 主库连接”，其余步骤不碰主库，算进去只会让名额在没有占用连接的时候也被占着。
 // 从库读不占这个名额：从库有自己的连接池，保护的对象是主库上留给写路径的连接（见 loadDisplayRow）。
+//
+// 经过 hotRead：这个库的展示读熔断器、名额、hotReadTimeout。主库不通时答 ORDER_SHARD_UNAVAILABLE（降级错误），
+// 不答 UNAVAILABLE，理由见 shardread.go。
 func (s *Service) loadDisplayPrimary(ctx context.Context, orderID int64) (*orderv1.Order, bool, error) {
-	release, err := acquire(s.limits.db(s.store.DBOfOrder(orderID)))
-	if err != nil {
-		return nil, false, err
-	}
-	defer release()
-	o, ok, err := s.loadRow(ctx, orderID)
-	if ok && err == nil {
+	const op = "load order"
+	var o *store.Order
+	err := s.hotRead(ctx, s.store.DBOfOrder(orderID), op, func(ctx context.Context) error {
+		var err error
+		o, err = s.store.GetOrder(ctx, orderID)
+		return err
+	})
+	switch {
+	case err == nil:
 		s.readDone(ctx, readFromPrimary, false)
+		return toProto(o), true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return nil, false, nil
+	case errors.Is(err, errReadBusy), isShardReadUnavailable(err):
+		return nil, false, err
+	default:
+		return nil, false, s.internal(ctx, op, err, "order_id", orderID)
 	}
-	return o, ok, err
 }
 
 // loadCold 在热库主库确认没有订单之后查冷库（设计文档 1c 第 6.6 节）。ok 为 false 表示订单不存在。

@@ -122,14 +122,14 @@ func (s *Service) listHotOnly(ctx context.Context, hot []store.OrderSummary) (*o
 }
 
 // listHot 读用户所在库的主库，先占那个库的展示读名额（与 GetOrder 共用，设计文档 1d 的 5.7）。
-func (s *Service) listHot(ctx context.Context, q store.UserOrdersQuery) ([]store.OrderSummary, bool, error) {
+func (s *Service) listHot(ctx context.Context, q store.UserOrdersQuery) (rows []store.OrderSummary, more bool, err error) {
 	router := s.store.Router()
-	release, err := acquire(s.limits.db(router.DB(router.ForUser(q.UserID))))
-	if err != nil {
-		return nil, false, err
-	}
-	defer release()
-	return s.store.ListUserOrders(ctx, q, store.Primary)
+	err = s.hotRead(ctx, router.DB(router.ForUser(q.UserID)), "list user orders", func(ctx context.Context) error {
+		var err error
+		rows, more, err = s.store.ListUserOrders(ctx, q, store.Primary)
+		return err
+	})
+	return rows, more, err
 }
 
 // listCold 读冷库，经过 coldRead（迁移、开关、熔断器、名额，最多 coldTimeout，与 loadCold 相同）。
@@ -144,8 +144,12 @@ func (s *Service) listCold(ctx context.Context, q store.UserOrdersQuery) (rows [
 
 // listError 把列表的错误转成对外的错误：名额满原样返回（RESOURCE_EXHAUSTED），其余交给 internal。
 func (s *Service) listError(ctx context.Context, op string, err error, userID int64) error {
-	if errors.Is(err, errReadBusy) {
+	switch {
+	case errors.Is(err, errReadBusy):
 		return errReadBusy
+	case isShardReadUnavailable(err):
+		// 这个用户所在的订单库不可读（hotRead）：降级错误，不经过 internal，不是 5xx。
+		return errShardReadUnavailable
 	}
 	return s.internal(ctx, op, err, "user_id", userID)
 }

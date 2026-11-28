@@ -169,12 +169,11 @@ func TestDisplayReadUnclaimedHoldSkipsPrimary(t *testing.T) {
 	svc := mustNew(t, Deps{Store: st, Gate: e.gate, Logger: e.svc.logger, Marks: e.marks},
 		Config{Clock: e.clock.Now, ReadMode: ReadWindow})
 	mustGetStatus(t, svc, o.GetOrderId(), 1, orderv1.OrderStatus_ORDER_STATUS_CREATING)
-	// 对照：同一个订单落库（认领）之后，这个 service 要去主库确认，于是报错。
+	// 对照：同一个订单落库（认领）之后，这个 service 要去主库确认，于是报错（主库连不上是降级错误，ADR-0043）。
 	e.mustLand(t, o.GetOrderId())
 	e.dropMark(t, "pin", o.GetOrderId())
-	if _, err := getOrder(t, svc, o.GetOrderId(), 1); errx.Code(err) != codes.Internal {
-		t.Fatalf("GetOrder of claimed order with broken primary = %v, want Internal", err)
-	}
+	_, err = getOrder(t, svc, o.GetOrderId(), 1)
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonOrderShardUnavailable)
 }
 
 // 订单不会消失：走到终态、占用归还、标记到期、从库没有这一行，GetOrder 仍由主库复查答出终态，

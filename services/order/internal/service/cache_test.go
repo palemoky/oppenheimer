@@ -261,9 +261,8 @@ func TestGetOrderCacheDoesNotCacheErrors(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	_, err := getOrder(t, e.cachedService(t, brokenStore(t)), 777, 1)
-	if status := codes.Internal; errx.Code(err) != status {
-		t.Fatalf("GetOrder with broken store = %v, want %s", err, status)
-	}
+	// 订单库连不上是降级错误，不是 Internal（ADR-0043）。
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonOrderShardUnavailable)
 	if _, ok := e.cacheEntry(t, 777); ok {
 		t.Fatal("database error was cached")
 	}
