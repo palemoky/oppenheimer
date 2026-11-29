@@ -86,6 +86,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [recon-changes.md](recon-changes.md) | `DerivedDataMismatch`、`DerivedDataLagging`、`DerivedDataCheckStalled` |
 | [payment-totals.md](payment-totals.md) | `PaymentTotalsMismatch`、`PaymentTotalsCheckStalled`、`PaymentReplyOverdue` |
 | [inventory-anomaly.md](inventory-anomaly.md) | `InventoryOversellDetected`、`InventoryGateDrift` |
+| [stock-pending-backlog.md](stock-pending-backlog.md) | `InventoryStockPendingBacklog` |
 | [order-gate-memory.md](order-gate-memory.md) | `OrderGateMemoryFull` |
 | [order-backlog.md](order-backlog.md) | `OrderBackpressureRejecting`、`OrderQueueNearWaitLimit` |
 | [order-admit-rate.md](order-admit-rate.md) | `OrderAdmitRateDropped` |

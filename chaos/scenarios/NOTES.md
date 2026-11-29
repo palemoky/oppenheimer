@@ -254,3 +254,21 @@
 - **三项告警验证**：`RateLimitFallingBack` 用 s029 验不了（退回不到 2%），仍然没有真实触发过；变更核对的从库目标没有专门看；`MySQLConnectionsHigh` 在 s028、s023 里都没有响（连接数顶到上限时 exporter 自己连不上，指标断了，`MySQLDown` 先响）：这条告警在它最该响的时候恰好看不见，是个设计上的洞。
 - **闸门 Redis 的延迟监控**（18:31 看的）：`redis-gate-0` 的 `aof-write` 最大 192 毫秒（最近一次 143）；`redis-gate-1` 最大 572 毫秒（16:08 UTC 那一次 312）。比上次的 161 毫秒大，离 order 的 300 毫秒时限更近了；16:25 那次每秒 0.1 的 `STOCK_GATE_UNAVAILABLE` 多半就是它。
 - **流程上的**：动从库的场景（s026）注入之前要等上一个的逐行对账跑完，否则对账把人为的延迟报成主从差异（这次 s024 的逐行对账因此失败，重跑差异 0）；实验留下的 warning（这次是 `ContainerMemoryNearLimit`）会让稳态检查一直不过，后面都带了 `CHAOS_STEADY_SKIP=alerts`；采样里 k6 的 p99 是从压测开始累计的，不能当窗口内的延迟用。
+
+## 2026-11-29：B5 之后的五件事（主人定的）
+
+- **订单库 0 从库的内存（只读地查了，没有动）**：不是 MySQL 没还。`performance_schema` 的账上 `mysql-order-0-1` 和 `mysql-order-1-1` 一样，都是 1548 MB（缓冲池 1047、performance_schema 307、日志缓冲 64）；
+  进程的匿名内存前者 2442 MB、后者 2121 MB，差的 320 MB 在 glibc 的分配器手里：64 MB 一块的线程 arena，前者 33 块常驻 415 MB，后者 29 块常驻 64 MB。
+  前者 `memory/sql/Log_event` 的历史最高是 141 MB（后者没有这一项）：大事务的行事件在复制的工作线程里分配、释放，glibc 把释放的内存留在各线程的 arena 里不还给系统（只有堆顶连续空闲才还）。
+  这些内存同一个线程再分配时会复用，所以同样大小的事务再来一次多半不会再涨；更大的事务会。镜像里没有 jemalloc、tcmalloc。
+  另外两台从库平时就比 MySQL 自己的账多 570 MB，同样是分配器的开销，这是“平时 86%”的来由。cgroup 的 `memory.current` 贴着上限是页缓存，可以回收，不是风险；风险是匿名内存 2442 MB 离 2560 MB 只有 118 MB。
+  办法（等主人定）：重启这台从库（立刻回到 86%，下次大事务再来）；给 mysqld 设 `MALLOC_ARENA_MAX`、或者换 jemalloc（治本，要改镜像或启动参数、滚动五个实例）；调大上限或者把缓冲池从 1024 MB 调小（平时的余量本来就薄）。
+- **三处告警**：
+  - 库存增量积压：加了 `InventoryStockPendingBacklog`（`max(inventory_stock_pending_backlog) > 10000` 持续 5 分钟，warning），有单元测试和手册 `docs/runbooks/stock-pending-backlog.md`，已下发。s022 的 `expected_alerts` 加了它（没有重跑验证）。
+    顺带更正：s022 那次写的“9 分钟 68160”是两个副本的和，两个副本数的是同一张表，实际约 3.5 万，每分钟约 4000。
+  - `MySQLConnectionsHigh`：查了 s023、s028 当时的序列，连接数的比值 30 秒内从 0.13 直接到 exporter 连不上，中间没有一次抓取看得到，**光改规则补不上**（“断掉之前最后一次的比值”也不行）。
+    这次只把这件事写进了规则的注释、`MySQLDown` 的说明和两份手册（进不去时怎么办也写了）。真要补：给应用账号设 `MAX_USER_CONNECTIONS`，把余量留给 exporter 和 root，这样顶满的是账号的上限（1203），exporter 还连得上、这条告警看得见，人也进得去。等主人定。
+  - `RateLimitFallingBack`：规则没有问题，缺的是一次真实触发。要让限流的 Redis 对 gateway 不可用 10 分钟以上（现有的场景里没有干净的办法），是一次新的故障注入，没有做，等主人定。
+- **闸门 Redis，更正昨天的说法**：量到 312、572 毫秒的 `redis-gate-1` 是**从库**。order 只连主库（`redis-gate-0`），主库 `aof-write` 的最大值是 192 毫秒，在 300 毫秒的时限以内。昨天写的“比 order 的时限长”把从库的数当成了主库的。
+  主库超过 300 毫秒的只有 2026-11-26 那一次（AOF 重写收尾 384 毫秒，3 次超时）。从库在 `k3s-agent-2` 上（主库在 `k3s-agent-1`），它卡 572 毫秒对下单没有影响；只说明 `k3s-agent-2` 的盘偶尔卡得比 `k3s-agent-1` 久，切主之后这个数就成了主库的。之前说的“看 `k3s-agent-1` 的盘”没有这两个数的支持。
+

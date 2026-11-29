@@ -14,7 +14,7 @@ recover:
   restart: []
   notes:
     - 没有恢复动作：duration 到了 Chaos Mesh 自己撤掉
-    - 撤掉之后调用方的边车还要等这一次摘除期满才重新用那个副本（摘除时间随次数加长，10 分钟后可能到一分钟上下）
+    - 撤掉之后调用方的边车还要等这一次摘除期满才重新用那个副本（基础摘除时间 30 秒，不随次数加长，ADR-0042）
     - 注入期间超时的下单里有一部分其实受理成功了（响应在路上慢了），这些订单照常落库、没人付款、到支付时限关单
     - 目标命名空间里会留下 PodNetworkChaos 对象（chaos/README.md 的“盲测时的痕迹”）
 expected_alerts: [MeshEndpointEjected, SLOOrderPayAvailabilityBurnFast, IngressGateway5xxHigh, SLOOrderCreateAvailabilityBurnFast]

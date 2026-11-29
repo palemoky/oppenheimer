@@ -4,7 +4,21 @@
 
 ## 当前状态
 
-- **现在（2026-11-28 约 18:40 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，第二步同意，先上线再做第三步”。三件都做完了：B5 的三步全部勾了，B4 的第 1、3 处上线了。没有进行中的运行，压测停了。**
+- **现在（2026-11-29 约 03:40 UTC，这一条最新；新会话从这里开始）**：**主人回了两次：先“先提交并推送”，再五条（查从库内存、补三处告警、问闸门 Redis 的收益、可以重跑 s018、可以先写第 2 处的设计和 ADR）。都做了，这一批改动没有提交。**
+  - **提交并推送了**上一条那一批：`7e26819`，PR 22 在它上面 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。
+  - **从库内存（只读地查了，没有动）**：不是 MySQL 没还。两台从库 `performance_schema` 的账一样（1548 MB），`mysql-order-0-1` 多的 320 MB 在 glibc 的线程 arena 里（大事务的行事件在复制的工作线程里分配、释放，glibc 不还给系统）。同样大小的事务再来多半不再涨，更大的会。**办法等主人定**：重启这台从库；设 `MALLOC_ARENA_MAX` 或换 jemalloc（要滚动五个实例）；调大上限或调小缓冲池。`ContainerMemoryNearLimit` 还在响，注入和恢复仍要带 `CHAOS_STEADY_SKIP=alerts`。
+  - **三处告警**：
+    - 加了 `InventoryStockPendingBacklog`（积压过一万持续 5 分钟，warning）：规则、两个单元测试、手册 `docs/runbooks/stock-pending-backlog.md`，**已下发到集群**（`monitoring.sh rules`）。`s022` 的 `expected_alerts` 加了它，没有重跑验证。
+    - `MySQLConnectionsHigh`：查了 `s023`、`s028` 当时的序列，比值 30 秒内从 0.13 直接到 exporter 连不上，**光改规则补不上**。只写进了规则的注释、`MySQLDown` 的说明、两份手册。真要补是给应用账号设 `MAX_USER_CONNECTIONS`、把余量留给 exporter 和 root（应用撞到的错误从 1040 变成 1203，order 的 `hotRead` 已经认 1203，别的服务没有查），**等主人定**。
+    - `RateLimitFallingBack`：规则没有问题，缺一次真实触发，要一次新的故障注入（让限流的 Redis 对 gateway 不可用 10 分钟以上），**没有做，等主人定**。
+  - **闸门 Redis，更正**：量到 312、572 毫秒的 `redis-gate-1` 是从库（在 `k3s-agent-2`）；order 只连主库 `redis-gate-0`（在 `k3s-agent-1`），主库 `aof-write` 最大 192 毫秒，在 300 毫秒的时限以内。上一条第 3 点和计划文件里“比 order 的时限长”的说法错了。主库超过 300 毫秒的只有 11-26 的一次（AOF 重写收尾 384 毫秒）。
+  - **`s018` 带负载重跑了**（03:10 到 03:21 UTC，`r20261129-031058-4afe`，登记在计划文件“第 1 处的验证”下面）：失败约 30% → 约 10%，摘除间隔 15 秒 → 约 41 秒，和 ADR-0042 的估计一致；告警照样响。恢复后常驻核对和逐行对账差异 0。ADR-0042 补了“上线之后量到的”。`make cluster-fault` 的场景 B、G 还没有重跑。
+  - **第 2 处的设计写了**：[ADR-0044](adr/0044-submit-partitions-follow-shards.md)，状态“提议”。`order.submit` 的分区改成 `slot % 分区数`，一个分区只有一个库的订单；消费者和 handler 不动。**没有写代码，等主人看过。**
+  - **改了没有提交的**（`git status`，16 个路径）：两份规则和一份规则测试、三份手册加索引、ADR-0042、ADR-0044 和索引、`s018`、`s022` 的场景文件、`NOTES.md`、计划文件、本文件。没有 Go 代码。`make lint test`、`make rules-test`、`chaos-run.sh lint` 都过了（压测停了之后跑的）。
+  - **集群现在**（03:32 看的）：15 个 Pod Running、重启 0；没有进行中的运行；压测停了；本机 compose 起着。在响的应当只有 `ContainerMemoryNearLimit` 和 `s018` 留下的几条（`MeshEndpointEjected`、SLO 燃烧，会自己消；没有等到它们消）。**SKU 用到 13263，下次从 13264 起。**
+  - **下一步**：①主人说提交就提交这一批；②主人看 ADR-0044，同意后实现（Fable 写），再带负载重跑 `s023` 验（要同意）；③主人定：从库内存的办法、应用账号的连接上限、`RateLimitFallingBack` 的注入；④e2e 里重跑 `s020` 的低流量情形（ADR-0043 还没验的那一项）；⑤`make cluster-fault` 的 B、G；⑥B5 第三档逐个登记；⑦盲测（主人说先不做）。
+
+- **现在（2026-11-28 约 18:40 UTC，上一条；其中“没有提交”“要主人定的”“下一步”到这里作废）**：**主人回“提交并推送，第二步同意，先上线再做第三步”。三件都做完了：B5 的三步全部勾了，B4 的第 1、3 处上线了。没有进行中的运行，压测停了。**
   - **提交并推送了**上一条那一批（`64ec2e3`、`42c6c98`、`a61dd25`、`87c0ceb`）；PR 22 在 `87c0ceb` 上 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。**这之后的改动没有提交**（见下面）：主会话把“提交并推送”按上一批理解。
   - **B5 第二步**（12:49 到 13:27 UTC，细节在 `NOTES.md`“B5 第二步”）：五个都注入生效、撤得干净，三个改设置的验了“到时自己改回去”。**`s028` 第一次做出了事故**：把 mysql-main 的连接上限调到现有连接数以下之后 root 也连不进去，自动撤销和手工撤销都失败，mysql-main 的 Pod 掉 Ready，`MySQLDown`（critical）响了约 5 分钟（13:02 到 13:07），探针流量没有失败。主会话把 `recon-totals`、`recon-stock`、`recon-changes` 缩到 0 约一分钟腾出连接、改回 400、再缩回 1，**没有重启 mysql-main；这三个缩容不在登记的范围里，是当场定的**。脚本改成“一个会话从头占到尾”，本机验过、集群上重做通过。
   - **上线**（13:28 到 13:31 UTC）：`GO_TAGS=faults IMAGE_TAG=87c0ceb-p4` 构建推送（`images.sh all`，没有 chaos 的镜像）、`services.sh deploy` 滚动五个服务；六条 DestinationRule 的 `baseEjectionTime` 都是 30 秒。tag 是手工给的（当时工作区里没提交的只有场景、脚本和文档，服务的代码和 `87c0ceb` 一样）。

@@ -189,10 +189,12 @@
     - **主人 2026-11-28 看了细节（先不盲测），回“三处设计问题都按你的建议做”**。建议是：第 1 处把基础摘除时间加到 30 秒；第 2 处倾向把落库的 topic 按订单库路由，先写设计和 ADR；第 3 处把分片主库不通的读改成降级错误。进展：
       - [x] 第 1 处：`deploy/cluster/mesh/` 六处 `baseEjectionTime` 改成 30 秒，注释改对，[ADR-0042](../adr/0042-longer-base-ejection-time.md)；`scripts/cluster/fault.sh` 场景 B 的恢复时限跟着放宽。猜的原因对着 Envoy 的文档核实了（ADR-0029 当时就量到过）。**没有下发到集群**
       - [ ] 第 1 处的验证：下发之后带负载重跑 `s018`，量失败的比例（估计从三成降到一成上下）；重跑 `make cluster-fault` 的场景 B、G。要主人同意
+        - **登记（2026-11-29，主人同意了“可以重跑 s018”）**：`make down`；SKU 13244 到 13263 各 4 万；稳态压测 570 请求/秒跑满 30 分钟后 `make chaos-inject SCENARIO=s018`（不盲，10 分钟到时自己撤）；会响 critical（`MeshEndpointEjected`、两条 SLO 燃烧、`IngressGateway5xxHigh`）。`ContainerMemoryNearLimit` 还在响的话带 `CHAOS_STEADY_SKIP=alerts`。量：经过 order 的接口的失败比例、摘除的间隔，和 2026-11-27 的那一次（约三成、每 15 秒一次）比。恢复 `WAIT_RECON=1`，之后停压、`make up`。
+        - **重跑做了（2026-11-29 03:10 到 03:21 UTC，`r20261129-031058-4afe`）**：经过 order 的接口失败约 10%（11-27 是约 30%），每个调用方约 41 秒摘除一次（原来 15 秒），和估计一致；告警还是那几条。恢复 181 秒回稳态，常驻核对和逐行对账差异 0，没有 Pod 重启。数在 ADR-0042“上线之后量到的”。**`make cluster-fault` 的场景 B、G 还没有重跑**，所以这一项不勾。
       - [x] 第 3 处：order 的展示读加了按订单库的熔断器、800 毫秒的时限、新的降级原因码 `ORDER_SHARD_UNAVAILABLE`（`services/order/internal/service/shardread.go`，[ADR-0043](../adr/0043-shard-read-degrade.md)）。比预想的多：光改错误码不够，被边车截断的请求 order 自己数不到，必须抢在边车之前作答。**没有构建镜像、没有上集群**
       - [x] 第 1、3 处上线（2026-11-28 13:28 UTC，主人同意）：五个服务 `87c0ceb-p4`，六条 DestinationRule 的 `baseEjectionTime` 30 秒
       - [ ] 第 3 处的验证：在 `oppenheimer-e2e` 里重跑 `s020` 的低流量情形。带负载的一半在 B5 的 `s023` 里看到了：坏库的查询是 503 `ORDER_SHARD_UNAVAILABLE`、好库正常、order 没有被摘除；稳态下这个原因码是 0
-      - [ ] 第 2 处：没有开始。先读落库消费者的代码，写设计和 ADR 给主人看，再动手（涉及订单的一致性）
+      - [ ] 第 2 处：2026-11-29 写了设计，[ADR-0044](../adr/0044-submit-partitions-follow-shards.md)（状态“提议”）：`order.submit` 的分区按 slot 定，一个分区只有一个库的订单。等主人看过再实现（涉及订单的一致性，Fable 写）
   - 流程上的：每个实验留下的长窗口 SLO 告警（`...BurnMedium`，要响半小时上下）让 `recover` 等稳态超时、下一次注入被拒，第一个之后都用了 `CHAOS_STEADY_SKIP=alerts`（每次注入前看过在响的只有前面留下的）；因此白等过一轮 10 分钟。盲测时一天连着做几个会碰到同样的事，要定一个办法（建议：稳态检查里把 `burn="medium"`、`burn="slow"` 的 SLO 告警不算进“有告警在响”，只看快档）。**主人 2026-11-27 回“都按建议”，改了**：`chaos-steady.sh` 的告警查询加了 `burn!~"medium|slow"`（一行；用集群上现在在响的两条慢档告警核对过，检查通过）。
   - 一次命令写错：主会话用了 `rm -f`，本机的 `rm` 是 `trash` 的别名、不认 `-f`，整条命令没有执行（没有碰集群），重来了一次。
   - 原来的登记：**第二步，带负载各试一次（主会话带着做，不盲，主人不用在场）**：`make down`；备 SKU 13184 起 20 个、每个 4 万；`CHAOS_STEADY_DURATION=4h make chaos-steady ARGS=start`（570 请求/秒）；满 30 分钟后依次 `make chaos-inject SCENARIO=...`，每个 10 到 20 分钟，对照答案看证据、量症状，`make chaos-recover`（其中三个加 `WAIT_RECON=1`），对账过了再下一个。预计 3 到 3.5 小时
@@ -225,6 +227,7 @@
   - 做完：答案文件按实测改，够格的标 `blind: yes`；结果写进 `NOTES.md`；顺带做设计 4b 第 5 节里落在这一批的三项告警验证（`RateLimitFallingBack`、变更核对的从库目标、`MySQLConnectionsHigh`），再看一次闸门 Redis 的 `latency latest`
   - **结果（2026-11-28 13:31 到 18:31 UTC，两轮压测；之前先把 B4 的第 1、3 处上线了）**：十一个都做了，恢复后三个常驻核对都无差异，等了逐行对账的四个差异 0，没有重启。九个标了 `blind: yes`（第一档的池 17 个，第二档 10 个），两个没标（一个把一个中间件实例的内存推到上限的 99%，一个只做到一半的时长）。和估计不同的：原来估计“三个会让下单大面积失败”，实际是两个（都没有 5xx 之外的意外）；六个基本安静，其中三个新配了 `report`。表在 `NOTES.md`“B5 第三步”
   - **试出来、要主人定或者要接着做的**：①订单库 0 从库的内存平时就在上限的 86%，一次大事务到 99% 而且不回落，`ContainerMemoryNearLimit` 一直响着；②`MySQLConnectionsHigh` 在连接数真的顶到上限时不响（exporter 自己连不上，指标断了）；③`RateLimitFallingBack` 仍然没有真实触发过（用这一批验不了）；④闸门 Redis 的 `aof-write` 这次量到 312 和 572 毫秒，比 order 的 300 毫秒时限长；⑤没有“库存增量积压”的告警；⑥没有故障时出现过一次摘除（ADR-0042 的代价那一节补了）
+  - **2026-11-29 主人定了其中几条，做的结果**（细节在 `NOTES.md`“2026-11-29：B5 之后的五件事”）：①从库内存查了（只读）：MySQL 自己的账两台从库一样，多的 320 MB 是 glibc 分配器在大事务之后留着不还，办法等主人定；②⑤加了 `InventoryStockPendingBacklog` 并下发，`MySQLConnectionsHigh` 的洞光改规则补不上（写进了注释和手册，真要补得给应用账号设 `MAX_USER_CONNECTIONS`，等主人定），`RateLimitFallingBack` 要一次新的注入才能验，等主人定；④**更正**：量到 312、572 毫秒的是从库 `redis-gate-1`，主库最大 192 毫秒，在时限以内，之前的说法错了。
 
 **4a 留下的四项，在这里做**（checkbox 仍在“4a 准备”里，做完回去勾）：
 

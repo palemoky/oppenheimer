@@ -373,6 +373,22 @@ spec:
             summary: "最近 30 分钟闸门的可售量和库存账对不上（{{ $value | humanize }} 次）"
             description: "inventory 的定时核对发现 Redis 闸门里的可售量和 MySQL 库存账不一致，并按库存账修了。偏向多放会超卖，偏向少放是少卖。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/inventory-anomaly.md
+        # 库存的增量（stock_pending）应用不进库存账（sku_stock），积压在涨。预占照常成功、没有 5xx，用户和别的告警都看不到，
+        # 只有这个数在涨（阶段 4 的 s022，2026-11-28：9 分钟积压到 3.5 万，没有任何告警）。
+        # 一万的来由：570 请求/秒的稳态压测 5 小时里它一直在 1000 以下，故障恢复后追赶时见过 3800；s022 里 3 分钟过一万。
+        # 容量压测打到拐点以上时它也会过万（2026-11-19 到 23 日的几轮到过几万到十几万），那时响是对的：库存账确实落后了。
+        # 取 max：每个副本各自数的是同一张表（指标的注释）。数不出来时指标不上报（一次全表扫描，时限 1 秒），
+        # 那种情况这条不管：库不通有 MySQLDown；积压到上百万行数不动的话，早在一万的时候就响过了。
+        - alert: InventoryStockPendingBacklog
+          expr: max(inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer"}) > 10000
+          for: 5m
+          labels:
+            severity: warning
+            service: inventory
+          annotations:
+            summary: "库存增量积压了 {{ $value | humanize }} 行没有应用进库存账"
+            description: "inventory 的应用任务跟不上或者卡住了：预占照常受理，但库存账（sku_stock）的数不再跟着变，查库存越来越慢（要合计未应用的增量），对账看到的库存是旧的。先看 inventory 日志里应用任务的错误，再看 mysql-main 上有没有长事务锁着 sku_stock。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/stock-pending-backlog.md
 
     # ---- 受理（下单的同步那一段） ----
     - name: business.admission

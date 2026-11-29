@@ -7,6 +7,7 @@
 #   o-q  序列消失：CDC 的管道、服务的指标、消费者不消费
 #   x-    3e 的两个常驻核对：库存的计数对流水（x1-x4）、派生数据的变更（x5-x12）
 #   u-w  限流的退回按比例：过载时零星的超时不响、Redis 不在时探针的流量也响、流量太小时不响
+#   z1-z2 库存增量积压：两个副本报的是同一张表，取最大值不求和；别的命名空间不算
 #   y1-y4 受理比例对比一小时前：一小时前没有流量（序列在但不涨、序列不存在）时退回绝对门槛，照样响；现在正常时不响
 # 断言都用 ALERTS：exp_alerts 要逐字对注解，注解改一个字就得改测试。
 rule_files:
@@ -928,3 +929,39 @@ tests:
         exp_samples:
           - labels: '{}'
             value: 1
+
+  # z1. 库存增量积压：两个副本各自报同一张表的行数（取最大值，不求和）。每个副本 6000 时合计过万但不该响；
+  #     过一万满 5 分钟才响；追上之后恢复。
+  - name: z1_stock_pending_backlog_uses_max_and_waits_5m
+    interval: 30s
+    input_series:
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer",k8s_pod_name="inventory-a"}'
+        values: '6000x20 12000x30 50x20'
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer",k8s_pod_name="inventory-b"}'
+        values: '6000x20 11000x30 50x20'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog",alertstate="firing"})
+        eval_time: 14m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog",alertstate="firing",severity="warning"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 27m
+        exp_samples: []
+
+  # z2. 别的命名空间（e2e 那一套）的积压不算。
+  - name: z2_stock_pending_backlog_ignores_other_namespaces
+    interval: 30s
+    input_series:
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer-e2e",k8s_pod_name="inventory-a"}'
+        values: '50000x40'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 15m
+        exp_samples: []
