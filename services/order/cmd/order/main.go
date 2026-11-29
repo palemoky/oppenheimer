@@ -490,33 +490,30 @@ func loadConfig() (config, error) {
 	return cfg, nil
 }
 
-// checkSubmitConcurrency 比较落库的在途上限和订单库连接池的总和，前者更大时打一条 WARN（设计文档 1d 的 2.7）。
+// checkSubmitConcurrency 比较每个订单库上落库的在途上限和它的连接池，前者更大时打一条 WARN（设计文档 1d 的 2.7）。
 //
-// 同时在途的落库数最多是“并发度 × 分区数”，它们按订单号分散在各个订单库上；连接池的总和是
-// “每个库的池 × 库数”。前者长期超过后者时，落库会在连接池上排队，加并发换不来吞吐，
+// order.submit 按订单所在的库分区（ADR-0044）：每个库正好占“分区数 ÷ 库数”个分区，所以一个库上同时在途的落库
+// 最多是“并发度 × 分区数 ÷ 库数”。它长期超过这个库的连接池时，落库会在连接池上排队，加并发换不来吞吐，
 // 还会和查询、中继、sweeper 抢同一个池。
 //
-// 只警告、不拒绝启动，因为这个比较只是粗略的上界估计：
+// 只警告、不拒绝启动，因为这个比较只是上界：
 //   - 一条落库只在两次短事务（写订单行、改成待支付）里占用连接，等 Reserve 的往返期间不占，
 //     在途数超过池子不等于池子被占满；
-//   - 分区数用的是 eventx.Partitions（本机建 topic 时的分区数），线上 topic 的实际分区数可能不同；
-//     多个副本分摊分区时，每个进程实际持有的分区更少；
-//   - 订单不一定均匀落在各个库上，均匀时每个库分到的在途数是总数除以库数，不均匀时个别库会更多。
+//   - 多个副本分摊分区时，每个进程实际持有的分区更少（消费者组的分配不看库，一个副本可能拿到的全是同一个库的分区）。
 //
-// 所以阈值取“在途上限超过连接池总和”，也就是平均每个库的在途数超过它自己的池子，越过它几乎一定排队；
-// 没越过也不保证不排队（不均匀、其他路径同时占用），要靠压测时看连接池的等待指标。
-func checkSubmitConcurrency(logger *slog.Logger, cfg config) {
-	inFlight := cfg.submitConcurrency * eventx.Partitions
-	pool := cfg.mysqlMaxOpenConns * len(cfg.mysqlDSNs)
-	if inFlight > pool {
+// 没越过也不保证不排队（其他路径同时占用），要靠压测时看连接池的等待指标。
+func checkSubmitConcurrency(logger *slog.Logger, cfg config, partitions int32) {
+	dbs := len(cfg.mysqlDSNs)
+	inFlight := cfg.submitConcurrency * int(partitions) / dbs
+	if inFlight > cfg.mysqlMaxOpenConns {
 		logger.Warn("submit consumer may queue on the order db connection pools: "+
-			"max in-flight landings (SUBMIT_CONCURRENCY x partitions) exceed the total pool size (MYSQL_MAX_OPEN_CONNS x dbs)",
-			"max_in_flight", inFlight, "submit_concurrency", cfg.submitConcurrency, "partitions", eventx.Partitions,
-			"total_pool", pool, "mysql_max_open_conns", cfg.mysqlMaxOpenConns, "dbs", len(cfg.mysqlDSNs))
+			"max in-flight landings per db (SUBMIT_CONCURRENCY x partitions / dbs) exceed its pool (MYSQL_MAX_OPEN_CONNS)",
+			"max_in_flight_per_db", inFlight, "submit_concurrency", cfg.submitConcurrency, "partitions", partitions,
+			"dbs", dbs, "mysql_max_open_conns", cfg.mysqlMaxOpenConns)
 		return
 	}
-	logger.Info("submit consumer concurrency", "max_in_flight", inFlight, "submit_concurrency", cfg.submitConcurrency,
-		"partitions", eventx.Partitions, "total_pool", pool)
+	logger.Info("submit consumer concurrency", "max_in_flight_per_db", inFlight, "submit_concurrency", cfg.submitConcurrency,
+		"partitions", partitions, "dbs", dbs, "mysql_max_open_conns", cfg.mysqlMaxOpenConns)
 }
 
 func envInt(key string, def int64) (int64, error) {
@@ -717,7 +714,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	logger.InfoContext(ctx, "admission backlog is counted per landing partition",
+	// 同一个数还决定 order.submit 的分区（ADR-0044）：它不是订单库个数的整数倍时 service.New 拒绝启动。
+	logger.InfoContext(ctx, "order.submit is partitioned by order db; admission backlog is counted per partition",
 		"topic", submitTopic, "partitions", submitPartitions,
 		"max_queue_per_partition", cfg.backlog.MaxQueue, "max_stale_per_partition", cfg.backlog.MaxStale)
 
@@ -846,7 +844,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// (user_id, idempotency_key) 唯一键，由数据库保证。
 	// 代价是重启和再平衡后重复投递变成常态（提交的是连续完成的前缀），handler 本来就按至少一次设计。
 	// 支付结果的消费者也按 key 并发（defaultPaymentEventsConcurrency）；延迟关单的在队首到期之后也按 key 并发（defaultCloseConcurrency）。
-	checkSubmitConcurrency(logger, cfg)
+	checkSubmitConcurrency(logger, cfg, submitPartitions)
 	submitConsumer, err := kafkax.NewConsumer(kctx, kafkax.ConsumerConfig{
 		Config:      kcfg,
 		Group:       eventx.Group(cfg.kafkaPrefix, eventx.GroupOrderSubmit),

@@ -121,10 +121,13 @@ type Config struct {
 	// Backlog 是受理端的背压（stockgate.BacklogLimit），零值表示不限制。
 	// MaxWait 必须小于回收任务的宽限期，由调用方保证（见 cmd/order 的配置检查）。
 	Backlog stockgate.BacklogLimit
-	// SubmitPartitions 是 SubmitTopic 的分区数。大于 0 时受理按“这张订单的落库消息会进哪个分区”分队列，
-	// Backlog 的 MaxQueue、MaxStale 是每个分区的上限（stockgate.BacklogLimit 的“按队列计数”，ADR-0036）；
-	// 0 表示不分，两个上限数的是全部占用。它只用来估计订单排在哪条队列里：和 topic 实际的分区数不一致时
-	// 各队列数得不准，订单的受理、落库、回收都不受影响。
+	// SubmitPartitions 是 SubmitTopic 的分区数。大于 0 时：
+	//   - order.submit 按订单的 slot 分区（slot % 分区数，ADR-0044），一个分区里只有一个订单库的订单；
+	//   - 受理按“这张订单的落库消息会进哪个分区”分队列，Backlog 的 MaxQueue、MaxStale 是每个分区的上限
+	//     （stockgate.BacklogLimit 的“按队列计数”，ADR-0036）。
+	// 它必须是订单库个数的整数倍、不超过 slot 数，否则 New 报错：不满足时一个分区里会混进两个库的订单，
+	// 隔离悄悄没了。0 表示不分：消息按 key 的哈希分区，两个上限数的是全部占用（测试用）。
+	// 和 topic 实际的分区数不一致时隔离变差、各队列数得不准，订单的受理、落库、回收都不受影响。
 	SubmitPartitions int32
 	// GateMemoryWatermarkPercent 是闸门已用内存占上限的百分比到多少就停止受理（ADR-0034），取值 0 到 99。
 	// 零值表示不检查（测试用；cmd/order 给 DefaultGateMemoryWatermarkPercent）。
@@ -310,6 +313,15 @@ func New(d Deps, cfg Config) (*Service, error) {
 	limits, err := newReadLimits(dbs, cfg.ReadMaxConcurrency, cfg.ArchiveMaxConcurrency)
 	if err != nil {
 		return nil, err
+	}
+	if n := int(cfg.SubmitPartitions); n > 0 {
+		if d.Store == nil {
+			return nil, errors.New("service: submit partitions need a store to know the shard layout")
+		}
+		if router := d.Store.Router(); n%router.DBs() != 0 || n > router.Slots() {
+			return nil, fmt.Errorf("service: %d submit partitions cannot keep each order db on its own partitions: "+
+				"want a multiple of the %d dbs and at most the %d slots (ADR-0044)", n, router.DBs(), router.Slots())
+		}
 	}
 	if cfg.GateMemoryWatermarkPercent < 0 || cfg.GateMemoryWatermarkPercent > 99 {
 		return nil, fmt.Errorf("service: gate memory watermark must be between 0 and 99 percent, got %d", cfg.GateMemoryWatermarkPercent)

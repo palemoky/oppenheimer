@@ -258,16 +258,33 @@ func (s *Service) abandon(ctx context.Context, orderID int64) (r stockgate.ReapR
 	return r, err
 }
 
+// submitPartition 返回这张订单的 order.submit 消息发到哪个分区：订单的 slot 对分区数取模（ADR-0044）。
+// 没有配置分区数时 ok 为 false，消息按 key 的哈希分区。
+//
+// 库号是 slot 对库数取模，分区数是库数的整数倍（New 里核对），所以“分区 % 库数 == 库号”：一个分区里只有一个库的订单。
+// 一个库不可用时它的落库消息原地重试（ADR-0021），停住的只是它自己的分区，另一个库的订单不排在它们后面。
+//
+// 订单落到哪个库只看订单号，不看消息在哪个分区：这个映射错了（滚动更新期间新旧两种算法并存、topic 的分区数被改过）
+// 只是隔离变差，不会落错库。
+func (s *Service) submitPartition(orderID int64) (partition int32, ok bool) {
+	if s.submitParts <= 0 {
+		return 0, false
+	}
+	slot := s.store.Router().ForOrder(orderID)
+	return int32(slot) % s.submitParts, true //nolint:gosec // slot 小于 sharding.MaxSlots
+}
+
 // landingQueue 返回这张订单在闸门里排哪一条落库队列：它的 order.submit 消息会进的分区号。
 // 没有配置分区数时返回空串，背压不分队列。
 //
-// 消息还没有发（先扣库存、后发消息），所以是算出来的：key 和 publish 用的是同一个（eventx.OrderKey），
-// 分区按 Producer 的算法算（kafkax.PartitionOf）。算错了只影响背压数哪条队列，见 Config.SubmitPartitions。
+// 和 publish 用同一个函数（submitPartition）。一条队列里只有一个库的订单，所以背压也是按库隔离的：
+// 一个库落不动时，满的是它自己的队列，被拒绝的只是它的订单。
 func (s *Service) landingQueue(orderID int64) string {
-	if s.submitParts <= 0 {
+	p, ok := s.submitPartition(orderID)
+	if !ok {
 		return ""
 	}
-	return strconv.Itoa(int(kafkax.PartitionOf(eventx.OrderKey(orderID), s.submitParts)))
+	return strconv.Itoa(int(p))
 }
 
 // publish 在一次 Send 里发出 order.submit 和 order.close.delay。
@@ -294,8 +311,9 @@ func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items 
 	if err != nil {
 		return err
 	}
+	partition, pinned := s.submitPartition(req.OrderID)
 	errs, err := s.sender.Send(ctx,
-		kafkax.Record{Topic: s.submitTopic, Key: key, Value: value},
+		kafkax.Record{Topic: s.submitTopic, Key: key, Value: value, PinPartition: pinned, Partition: partition},
 		kafkax.NewDelayRecord(s.closeTopic, key, dueValue, expire),
 	)
 	if err == nil {
