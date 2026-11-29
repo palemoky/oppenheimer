@@ -31,3 +31,5 @@ order 的三个消费者（落库 `order.submit`、支付结果 `payment.events`
 - 预期的告警是按规则猜的：`OrderBackpressureRejecting`、`OrderQueueNearWaitLimit`（warning），可能还有 `PaymentResultSlow`、`PaidOrdersNotLanding`（critical）、下单可用性的 SLO。`ConsumerBlocked` 多半不响（它看的是本地最老待处理消息的年龄）。仓库里没有按积压条数的告警：这是一个可能的改进项。
 - 配额存在 Kafka 的元数据里，broker 重启也还在：第二档，脚本另起了一个到时自己删的后台任务。
 - 数据上要验的：受理了没落库的订单被回收后，迟到的落库消息被丢弃；支付结果迟到 15 分钟后订单的状态和支付单对得上。恢复时等逐行对账。
+- **集群上试过（2026-11-28，只有探针流量，时长缩到 150 秒）**：配额设得上、查得到，到时自己删掉；探针没有失败。对落库的影响要带负载看。
+- **带负载实测（2026-11-28，`r20261128-175213-d4a9`，12 分半）**：重。2 分半内落库从每秒 33 掉到 0，之后 3 到 8；下单受理 33 → 4 到 13，其余被背压拒绝（429，每秒 20 到 28，规则 `stale`，开头还有 `stalled`）。查订单 404 一路涨到每秒 85（受理了没落库的订单过了宽限被回收，客户端再查就是 404）；发起支付成功的掉到 0。查库存、列表不变。**没有任何 5xx、没有摘除、没有熔断，order 的消费者没有错误。** `order.order-submit` 的积压 1439 → 5649。`OrderQueueNearWaitLimit` 约 10 分钟、`OrderBackpressureRejecting` 约 12 分钟响；没有 SLO 的燃烧告警（429 和 404 不算错误）。恢复（`WAIT_RECON=1`）337 秒回稳态，常驻核对和逐行对账都无差异。标了 `blind: yes`。

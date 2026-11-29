@@ -28,7 +28,9 @@ cx_init() { # duration_seconds
   [[ -n "${TARGET_NS:-}" && -n "${RUN_ID:-}" && -n "${RUN_DIR:-}" ]] || cx_die "TARGET_NS, RUN_ID and RUN_DIR must be set (run via chaos-run.sh)"
   [[ "$RUN_ID" =~ ^[A-Za-z0-9-]+$ ]] || cx_die "unexpected RUN_ID '$RUN_ID'"
   CX_TAG="/tmp/.c-$RUN_ID"
-  CX_DURATION="$1"
+  # CX_DURATION_OVERRIDE（秒）只给试跑用：把时长改短，不用等满就能验“到时自己恢复”。正式的运行不设。
+  CX_DURATION="${CX_DURATION_OVERRIDE:-$1}"
+  [[ "$CX_DURATION" =~ ^[0-9]+$ ]] || cx_die "bad duration '$CX_DURATION'"
   # e2e 那一套和长期运行的那一套共用中间件，靠名字隔离（scripts/cluster/e2e-lib.sh 的头部）。
   case "$TARGET_NS" in
   oppenheimer) CX_DBP="" ;;

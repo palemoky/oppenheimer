@@ -2,6 +2,7 @@
 id: s024
 method: script
 risk: 1
+blind: yes
 category: mysql
 target:
   workload: order
@@ -14,4 +15,5 @@ recover:
   notes:
     - 脚本让循环停下并 KILL 掉正在跑的那几条语句；到 duration 循环自己结束
     - 只读，没有要清的数据；缓冲池被扫描冲掉的热页要几分钟才回来
+report: 资源巡检时看到有一个 MySQL 实例的 CPU 比平时高出好几倍，另一个同类的实例没有变化，没有用户报障
 expected_alerts: []

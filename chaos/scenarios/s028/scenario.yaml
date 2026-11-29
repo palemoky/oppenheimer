@@ -12,7 +12,7 @@ requires:
 recover:
   restart: []
   notes:
-    - 脚本把 max_connections 改回注入前读到的值；到 duration 后台任务也会自己改回去
+    - 脚本让占着连接的那个会话把 max_connections 改回注入前读到的值（另起连接多半连不进去）；到 duration 它自己也会改回去
     - 是 SET GLOBAL 不是 PERSIST，mysql-main 的 Pod 重启也会回到配置文件里的值
     - 各服务的连接池自己重新建连接，不用重启
-expected_alerts: [MySQLConnectionsHigh]
+expected_alerts: [MySQLDown, MeshEndpointEjected, MeshConcurrencyLimitOverflow]

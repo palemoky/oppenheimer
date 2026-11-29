@@ -2,6 +2,7 @@
 id: s022
 method: script
 risk: 1
+blind: yes
 category: mysql
 target:
   workload: inventory
@@ -15,4 +16,5 @@ recover:
     - 脚本在 mysql-main 的主库上 KILL 掉那个会话（事务回滚、锁放掉）；到 duration 它自己也会结束
     - 积压的库存增量由 inventory 的应用任务自己追上，不用人工处理
     - mysql-main 的 Pod 重启的话那个会话跟着没了，故障提前结束
+report: 库存看板上“待应用的库存增量”这个数几分钟里涨到了几万，平时是几十到几百，没有用户报障
 expected_alerts: []

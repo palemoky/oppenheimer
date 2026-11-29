@@ -32,3 +32,8 @@
 - 订单库 1 不带节点号的租约，发号不受影响。
 - 会响哪些告警没有把握：按 s020 的经验，`SLOOrderCreateAvailabilityBurnFast`、`IngressGateway5xxHigh` 一类的 critical 可能响；连接数顶到上限的话 `MySQLConnectionsHigh` 响，exporter 连不上的话 `MySQLDown` 也会响（那是误导）。
 - **e2e 实测（2026-11-28，手工请求）**：只有 slot 1 的用户受影响，列表等满 3 秒后 503；同一个库里别的 slot 和另一个库正常。**被客户端放弃的语句留在库里**：约 30 次请求后 `Waiting for table metadata lock` 的线程 23 个，连接数 26 → 34，只涨不落。上面“没有把握的”前一件成立：带负载时连接数会顶到 200，影响扩大到整个订单库 1。恢复后挂住的线程立刻清掉。下单这一侧在 e2e 里没有验到（探测脚本写错了）。ADR-0043 上线后，这张表上的查询会变成 800 毫秒后的 503 `ORDER_SHARD_UNAVAILABLE`（库里留下线程这件事不变）。
+- **带负载实测（2026-11-28，`r20261128-181248-29ab`，9 分钟；这时 ADR-0043 已经上线）**：最重。**订单库 1 的连接数顶到了上限**（延迟关单的日志里是 1040，`MySQLDown` 4 分钟响：exporter 连不上），所以受影响的不是一张表而是整个订单库 1：上面“没有把握的”两件都成立。
+  读：`order-db-1-read` 熔断器打开，库 1 的查订单、订单列表全部是 503 `ORDER_SHARD_UNAVAILABLE`（每秒约 60）；库 0 的正常；**order 没有被摘除**。
+  写：`landing-db-1` 熔断器打开，库 1 的用户下单 503 `ORDER_LANDING_UNAVAILABLE`（每秒 16）；库 0 的用户也被拖住（受理 7 到 8、背压拒绝 9 到 11、落库只有 2 到 4，应当有 16）：和 `s020` 是同一个队头阻塞。`order.order-submit` 的积压 1305 → 4177。
+  告警：`ConsumerDeadLettered` 2 分钟内（延迟关单的消息重试 10 次后进死信，按设计由 sweeper 兜底，是噪声也是线索）；`MySQLDown`、`BreakerOpen`、`OrderLandingBreakerOpen` 4 分钟；`IngressGateway5xxHigh`、`SLOOrderCreateAvailabilityBurnFast`、`SLOOrderPayAvailabilityBurnFast` 6 分半；`CDCLagging` 9 分钟。
+  恢复（`WAIT_RECON=1`）306 秒回稳态，连接数回到 30，常驻核对和逐行对账都无差异。标了 `blind: yes`。

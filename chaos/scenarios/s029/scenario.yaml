@@ -2,6 +2,7 @@
 id: s029
 method: script
 risk: 1
+blind: yes
 category: redis
 target:
   workload: gateway
@@ -13,4 +14,5 @@ recover:
   notes:
     - 脚本让循环停下；到 duration 它自己结束
     - 不读不写任何键，没有要清的数据
-expected_alerts: [RateLimitFallingBack]
+report: 看板上查订单和查库存的延迟这十来分钟比平时高了一截，没有报错，没有用户报障
+expected_alerts: []

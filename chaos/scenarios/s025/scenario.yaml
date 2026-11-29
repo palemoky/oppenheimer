@@ -2,6 +2,7 @@
 id: s025
 method: script
 risk: 1
+blind: yes
 category: mysql
 target:
   workload: inventory

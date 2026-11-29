@@ -16,4 +16,4 @@ recover:
     - 脚本让循环停下并删掉 tmp_report 这个库（正在跑的大语句会让删库等它，最多等 5 分钟）
     - binlog 不用清，一天后过期
     - 删库这一条也会复制到从库、经过 cdc（它不认识这张表，跳过）
-expected_alerts: []
+expected_alerts: [ContainerMemoryNearLimit]

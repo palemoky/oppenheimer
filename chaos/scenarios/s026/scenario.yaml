@@ -2,6 +2,7 @@
 id: s026
 method: script
 risk: 2
+blind: yes
 category: mysql
 target:
   workload: order
@@ -16,4 +17,4 @@ recover:
     - 脚本在订单库 1 的从库上把复制延迟改回 0（要停、起一次 SQL 线程）；到 duration 后台任务也会自己改回去
     - 这个设置重启也还在，不恢复就一直晚 3 分钟
     - 改回去之后从库要把攒下的 3 分钟应用完，CDC 和商家索引跟着追上，要一两分钟
-expected_alerts: [MySQLReplicaLagHigh, CDCLagging, DerivedDataLagging]
+expected_alerts: [MySQLReplicaLagHigh, CDCLagging]

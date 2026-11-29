@@ -2,6 +2,7 @@
 id: s030
 method: script
 risk: 2
+blind: yes
 category: redis
 target:
   workload: order

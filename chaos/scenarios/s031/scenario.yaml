@@ -2,6 +2,7 @@
 id: s031
 method: script
 risk: 2
+blind: yes
 category: kafka
 target:
   workload: order
