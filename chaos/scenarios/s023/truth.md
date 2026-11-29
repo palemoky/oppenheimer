@@ -37,3 +37,6 @@
   写：`landing-db-1` 熔断器打开，库 1 的用户下单 503 `ORDER_LANDING_UNAVAILABLE`（每秒 16）；库 0 的用户也被拖住（受理 7 到 8、背压拒绝 9 到 11、落库只有 2 到 4，应当有 16）：和 `s020` 是同一个队头阻塞。`order.order-submit` 的积压 1305 → 4177。
   告警：`ConsumerDeadLettered` 2 分钟内（延迟关单的消息重试 10 次后进死信，按设计由 sweeper 兜底，是噪声也是线索）；`MySQLDown`、`BreakerOpen`、`OrderLandingBreakerOpen` 4 分钟；`IngressGateway5xxHigh`、`SLOOrderCreateAvailabilityBurnFast`、`SLOOrderPayAvailabilityBurnFast` 6 分半；`CDCLagging` 9 分钟。
   恢复（`WAIT_RECON=1`）306 秒回稳态，连接数回到 30，常驻核对和逐行对账都无差异。标了 `blind: yes`。
+- **ADR-0044 上线之后带负载重跑（2026-11-29，`r20261129-164813-8981`，16:48 到 16:58 UTC）**：订单库 0 的用户不再受牵连：受理和落库都是每秒 23 到 25，没有 `stale` 的 429；`order.submit` 只有订单库 1 的两个分区（1、3）停住。
+  **所以“好库的落库也几乎停了”不再是这个场景的证据**；订单库 1 一侧的证据和告警不变。恢复 306 秒，常驻核对和逐行对账差异 0。
+

@@ -194,7 +194,7 @@
       - [x] 第 3 处：order 的展示读加了按订单库的熔断器、800 毫秒的时限、新的降级原因码 `ORDER_SHARD_UNAVAILABLE`（`services/order/internal/service/shardread.go`，[ADR-0043](../adr/0043-shard-read-degrade.md)）。比预想的多：光改错误码不够，被边车截断的请求 order 自己数不到，必须抢在边车之前作答。**没有构建镜像、没有上集群**
       - [x] 第 1、3 处上线（2026-11-28 13:28 UTC，主人同意）：五个服务 `87c0ceb-p4`，六条 DestinationRule 的 `baseEjectionTime` 30 秒
       - [ ] 第 3 处的验证：在 `oppenheimer-e2e` 里重跑 `s020` 的低流量情形。带负载的一半在 B5 的 `s023` 里看到了：坏库的查询是 503 `ORDER_SHARD_UNAVAILABLE`、好库正常、order 没有被摘除；稳态下这个原因码是 0
-      - [ ] 第 2 处：2026-11-29 写了设计，[ADR-0044](../adr/0044-submit-partitions-follow-shards.md)（状态“提议”）：`order.submit` 的分区按 slot 定，一个分区只有一个库的订单。等主人看过再实现（涉及订单的一致性，Fable 写）
+      - [x] 第 2 处：[ADR-0044](../adr/0044-submit-partitions-follow-shards.md)：`order.submit` 的分区按 slot 定，一个分区只有一个库的订单。2026-11-29 主人同意，当天实现（`7a34cfa`）、上线、带负载重跑 `s023` 验过（库 0 的受理和落库不再受牵连，对账差异 0）
   - 流程上的：每个实验留下的长窗口 SLO 告警（`...BurnMedium`，要响半小时上下）让 `recover` 等稳态超时、下一次注入被拒，第一个之后都用了 `CHAOS_STEADY_SKIP=alerts`（每次注入前看过在响的只有前面留下的）；因此白等过一轮 10 分钟。盲测时一天连着做几个会碰到同样的事，要定一个办法（建议：稳态检查里把 `burn="medium"`、`burn="slow"` 的 SLO 告警不算进“有告警在响”，只看快档）。**主人 2026-11-27 回“都按建议”，改了**：`chaos-steady.sh` 的告警查询加了 `burn!~"medium|slow"`（一行；用集群上现在在响的两条慢档告警核对过，检查通过）。
   - 一次命令写错：主会话用了 `rm -f`，本机的 `rm` 是 `trash` 的别名、不认 `-f`，整条命令没有执行（没有碰集群），重来了一次。
   - 原来的登记：**第二步，带负载各试一次（主会话带着做，不盲，主人不用在场）**：`make down`；备 SKU 13184 起 20 个、每个 4 万；`CHAOS_STEADY_DURATION=4h make chaos-steady ARGS=start`（570 请求/秒）；满 30 分钟后依次 `make chaos-inject SCENARIO=...`，每个 10 到 20 分钟，对照答案看证据、量症状，`make chaos-recover`（其中三个加 `WAIT_RECON=1`），对账过了再下一个。预计 3 到 3.5 小时
@@ -229,6 +229,9 @@
   - **试出来、要主人定或者要接着做的**：①订单库 0 从库的内存平时就在上限的 86%，一次大事务到 99% 而且不回落，`ContainerMemoryNearLimit` 一直响着；②`MySQLConnectionsHigh` 在连接数真的顶到上限时不响（exporter 自己连不上，指标断了）；③`RateLimitFallingBack` 仍然没有真实触发过（用这一批验不了）；④闸门 Redis 的 `aof-write` 这次量到 312 和 572 毫秒，比 order 的 300 毫秒时限长；⑤没有“库存增量积压”的告警；⑥没有故障时出现过一次摘除（ADR-0042 的代价那一节补了）
   - **2026-11-29 主人定了其中几条，做的结果**（细节在 `NOTES.md`“2026-11-29：B5 之后的五件事”）：①从库内存查了（只读）：MySQL 自己的账两台从库一样，多的 320 MB 是 glibc 分配器在大事务之后留着不还，办法等主人定；②⑤加了 `InventoryStockPendingBacklog` 并下发，`MySQLConnectionsHigh` 的洞光改规则补不上（写进了注释和手册，真要补得给应用账号设 `MAX_USER_CONNECTIONS`，等主人定），`RateLimitFallingBack` 要一次新的注入才能验，等主人定；④**更正**：量到 312、572 毫秒的是从库 `redis-gate-1`，主库最大 192 毫秒，在时限以内，之前的说法错了。
   - **登记（2026-11-29，主人回“`RateLimitFallingBack` 可以触发验证”）**：新场景 `s033`（第一档，Chaos Mesh），gateway 的所有 Pod 到缓存 Redis 六个节点的包丢掉 12 分钟，在 `oppenheimer` 上、只有探针流量时做（`SKIP_WARMUP=1`、`CHAOS_STEADY_SKIP="load"`，恢复带 `NO_RECON=1`）。影响：限流退回进程内计数，限额变成 2 倍，请求不失败；预期只响 `RateLimitFallingBack`（warning，发到 Telegram、可能触发 Agent 诊断）。不重启、不改数据。撤：`make chaos-recover`，或者到时 Chaos Mesh 自己撤。主人同时定了：闸门 Redis 的 AOF 不动；ADR-0044 同意，实现后带负载重跑 `s023`
+  - **`s033` 的结果（15:58 到 16:10 UTC，`r20261129-155817-5fe9`）**：退回的比例一分钟内到 1.0，`RateLimitFallingBack` 注入后约 6 分钟响了（改成按比例之后第一次真实触发）；没有 5xx、探针没有失败、别的告警没有响；到时自己恢复。标了 `blind: yes`
+  - **登记（2026-11-29，主人回“ADR-0044 同意”，问的原话是“同意的话我就实现，之后带负载重跑 `s023` 验证（会响 critical）”）**：①上线：`GO_TAGS=faults IMAGE_TAG=7a34cfa-p4` 只构建、滚动 order（两个副本，滚动更新，新旧并存的几分钟里两种分区算法混着发，ADR-0044“上线和验证”）；②`make down`、备 20 个 SKU（13264 起，每个 4 万）、`CHAOS_STEADY_DURATION=2h make chaos-steady ARGS=start`，满 30 分钟后 `make chaos-inject SCENARIO=s023`（订单库 1 的一张表被元数据锁堵 10 分钟，连接数会顶到上限），量库 0 的受理和落库，`WAIT_RECON=1 make chaos-recover`，停压。影响同 2026-11-28 那次：订单库 1 的用户下单 503、查询 503，**critical 的告警会响**（`MySQLDown` 误响、下单可用性快速燃烧），发到 Telegram、触发 Agent 诊断；不重启中间件、不改业务表。撤：`make chaos-recover`（脚本 KILL 两个会话），到时也自己结束
+  - **ADR-0044 的结果**：实现提交在 `7a34cfa`，order 16:15 UTC 滚动到 `7a34cfa-p4`；`s023` 带负载重跑（`r20261129-164813-8981`，16:48 到 16:58）：库 0 的受理和落库每秒 23 到 25（改之前 7 到 8、2 到 4），背压拒绝 0，积压只在库 1 的两个分区；恢复 306 秒，常驻核对和逐行对账差异 0。B4 的第 2 处关了。SKU 用到 13283
 
 **4a 留下的四项，在这里做**（checkbox 仍在“4a 准备”里，做完回去勾）：
 

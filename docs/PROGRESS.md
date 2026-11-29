@@ -4,7 +4,21 @@
 
 ## 当前状态
 
-- **现在（2026-11-29 约 03:40 UTC，这一条最新；新会话从这里开始）**：**主人回了两次：先“先提交并推送”，再五条（查从库内存、补三处告警、问闸门 Redis 的收益、可以重跑 s018、可以先写第 2 处的设计和 ADR）。都做了，这一批改动没有提交。**
+- **现在（2026-11-29 约 17:15 UTC，这一条最新；新会话从这里开始）**：**主人回了七条：问 DeepSeek 要不要接 Langfuse、问 tcmalloc、问 `MySQLConnectionsHigh` 该不该补；`RateLimitFallingBack` 可以触发验证；闸门 Redis 不做；ADR-0044 同意；提交并推送。后四条都做完了，前三条在对话里答了，等主人定。**
+  - **提交并推送了三次**：`ebd2468`（上一条那一批，CI 35 项全过）、`7a34cfa`（ADR-0044 的实现）、`7362b3b`（场景 `s033`），PR 22 在 `7362b3b` 上 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。之后是记录这一轮的文档提交（看 `git log`）。主会话把“提交并推送”理解成这一轮做完的都提交。
+  - **`RateLimitFallingBack` 真实触发了**：新场景 `s033`（gateway 到缓存 Redis 的网络不通 12 分钟，只有探针流量，`r20261129-155817-5fe9`，15:58 到 16:10 UTC）。退回比例到 1.0，告警注入后约 6 分钟响；没有 5xx、别的告警没响。标了 `blind: yes`（第一档的池 18 个）。设计 4b 第 5 节的这一项验完了。
+  - **ADR-0044 实现、上线、验了**（B4 的第 2 处关了）：`order.submit` 的分区 = `slot % 分区数`。改动在 `pkg/kafkax`（`Record.PinPartition`、`Partition`，分区器包在 franz-go 默认的外面）和 `services/order`（`submitPartition`，`publish` 和 `landingQueue` 共用；`service.New` 核对分区数是库数的整数倍、不超过 slot 数）。测试 `TestSubmitPartitionsIsolateBrokenShard` 对着真的 Kafka、MySQL、Redis，反向验过（去掉指定分区，好库 120 单一张都落不了）。
+    order 16:15 UTC 滚动到 `7a34cfa-p4`（**只滚了 order，另外四个服务仍是 `87c0ceb-p4`**；仓库里 `7a34cfa-p4` 只有 order 的镜像，以后 `recon-cron`、`probe` 默认取 order 的 tag 会找不到镜像，要另给 tag 或者整套重新构建）。
+    带负载重跑 `s023`（`r20261129-164813-8981`，16:48 到 16:58）：库 0 的受理和落库每秒 23 到 25（改之前受理 7 到 8、落库 2 到 4），背压拒绝 0，积压只在库 1 的两个分区；恢复 306 秒，常驻核对和逐行对账差异 0。表在 ADR-0044。
+  - **闸门 Redis 的 AOF 不动**（主人定的）。
+  - **等主人定的三条（对话里给了建议）**：
+    1. 从库内存：建议先给两个订单库设 `mallocArenaMax: "4"`（chart 已经支持，mysql-main 从 11-24 起就这样跑着），不换 tcmalloc（镜像里没有，要自己做镜像）。要滚动四个订单库的 Pod，主库重启期间那个库写不了，**没有做**。
+    2. `MySQLConnectionsHigh`：建议补。每个实例上所有服务共用一个 `app` 账号，给它设 `MAX_USER_CONNECTIONS`（比 `max_connections` 少 20 上下）就行；要先查各服务撞到 1203 时的行为（现在只有 order 的 `hotRead` 认它），写一篇短的 ADR。**没有做**。
+    3. Langfuse：建议现在不接。花费已经有指标和运行记录；这七天 1.87 美元是 69 次告警触发的诊断（故障实验带出来的），39 次到上限被截断。要省钱先在实验期间关掉告警触发、看截断的那些。等阶段的 Agent 开发开始、要比较提示词和做评测时再接。
+  - **集群现在**（17:07 看的）：15 个 Pod Running、重启 0；没有进行中的运行；压测停了；本机 compose 起着。在响的：`ContainerMemoryNearLimit`（一直在）和 `s023` 留下的几条（`ConsumerDeadLettered`、两条 SLO 的中速和慢速燃烧，会自己消）。**SKU 用到 13283，下次从 13284 起。**
+  - **下一步**：①主人定上面三条；②e2e 里重跑 `s020` 的低流量情形（ADR-0043 还没验的那一项）；③`make cluster-fault` 的 B、G（期望值还是按 5 秒写的）；④`s022` 重跑看 `InventoryStockPendingBacklog` 响不响；⑤支付结果、延迟关单两个消费者有和 ADR-0044 同样的问题，定不定要改；⑥B5 第三档逐个登记；⑦盲测（主人说先不做）。
+
+- **现在（2026-11-29 约 03:40 UTC，上一条；其中“没有提交”“等主人定”“下一步”到这里作废）**：**主人回了两次：先“先提交并推送”，再五条（查从库内存、补三处告警、问闸门 Redis 的收益、可以重跑 s018、可以先写第 2 处的设计和 ADR）。都做了，这一批改动没有提交。**
   - **提交并推送了**上一条那一批：`7e26819`，PR 22 在它上面 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。
   - **从库内存（只读地查了，没有动）**：不是 MySQL 没还。两台从库 `performance_schema` 的账一样（1548 MB），`mysql-order-0-1` 多的 320 MB 在 glibc 的线程 arena 里（大事务的行事件在复制的工作线程里分配、释放，glibc 不还给系统）。同样大小的事务再来多半不再涨，更大的会。**办法等主人定**：重启这台从库；设 `MALLOC_ARENA_MAX` 或换 jemalloc（要滚动五个实例）；调大上限或调小缓冲池。`ContainerMemoryNearLimit` 还在响，注入和恢复仍要带 `CHAOS_STEADY_SKIP=alerts`。
   - **三处告警**：
