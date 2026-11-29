@@ -1,0 +1,19 @@
+# 字段的含义见 chaos/README.md。主人在实验之前不读这个目录（设计第 2 节第 3 项）。
+id: s033
+method: chaos-mesh
+risk: 1
+blind: yes
+category: network
+target:
+  workload: gateway
+duration: 12m
+requires:
+  - 只有探针的流量就够（退回的比例接近 100%）；带稳态压测也可以
+  - 缓存 Redis 的六个 Pod 都在 Running（注入时取它们的地址；之后重启过的 Pod 换了地址就不在名单里）
+recover:
+  restart: []
+  notes:
+    - 没有恢复动作：duration 到了 Chaos Mesh 自己撤掉，gateway 下一次试探 Redis 成功就不再退回
+    - 不读不写任何键，没有要清的数据；限额变宽期间的请求没有特殊处理
+    - 目标命名空间里会留下 PodNetworkChaos 对象（chaos/README.md 的“盲测时的痕迹”）
+expected_alerts: [RateLimitFallingBack]

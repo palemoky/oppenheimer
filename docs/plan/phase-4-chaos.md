@@ -228,6 +228,7 @@
   - **结果（2026-11-28 13:31 到 18:31 UTC，两轮压测；之前先把 B4 的第 1、3 处上线了）**：十一个都做了，恢复后三个常驻核对都无差异，等了逐行对账的四个差异 0，没有重启。九个标了 `blind: yes`（第一档的池 17 个，第二档 10 个），两个没标（一个把一个中间件实例的内存推到上限的 99%，一个只做到一半的时长）。和估计不同的：原来估计“三个会让下单大面积失败”，实际是两个（都没有 5xx 之外的意外）；六个基本安静，其中三个新配了 `report`。表在 `NOTES.md`“B5 第三步”
   - **试出来、要主人定或者要接着做的**：①订单库 0 从库的内存平时就在上限的 86%，一次大事务到 99% 而且不回落，`ContainerMemoryNearLimit` 一直响着；②`MySQLConnectionsHigh` 在连接数真的顶到上限时不响（exporter 自己连不上，指标断了）；③`RateLimitFallingBack` 仍然没有真实触发过（用这一批验不了）；④闸门 Redis 的 `aof-write` 这次量到 312 和 572 毫秒，比 order 的 300 毫秒时限长；⑤没有“库存增量积压”的告警；⑥没有故障时出现过一次摘除（ADR-0042 的代价那一节补了）
   - **2026-11-29 主人定了其中几条，做的结果**（细节在 `NOTES.md`“2026-11-29：B5 之后的五件事”）：①从库内存查了（只读）：MySQL 自己的账两台从库一样，多的 320 MB 是 glibc 分配器在大事务之后留着不还，办法等主人定；②⑤加了 `InventoryStockPendingBacklog` 并下发，`MySQLConnectionsHigh` 的洞光改规则补不上（写进了注释和手册，真要补得给应用账号设 `MAX_USER_CONNECTIONS`，等主人定），`RateLimitFallingBack` 要一次新的注入才能验，等主人定；④**更正**：量到 312、572 毫秒的是从库 `redis-gate-1`，主库最大 192 毫秒，在时限以内，之前的说法错了。
+  - **登记（2026-11-29，主人回“`RateLimitFallingBack` 可以触发验证”）**：新场景 `s033`（第一档，Chaos Mesh），gateway 的所有 Pod 到缓存 Redis 六个节点的包丢掉 12 分钟，在 `oppenheimer` 上、只有探针流量时做（`SKIP_WARMUP=1`、`CHAOS_STEADY_SKIP="load"`，恢复带 `NO_RECON=1`）。影响：限流退回进程内计数，限额变成 2 倍，请求不失败；预期只响 `RateLimitFallingBack`（warning，发到 Telegram、可能触发 Agent 诊断）。不重启、不改数据。撤：`make chaos-recover`，或者到时 Chaos Mesh 自己撤。主人同时定了：闸门 Redis 的 AOF 不动；ADR-0044 同意，实现后带负载重跑 `s023`
 
 **4a 留下的四项，在这里做**（checkbox 仍在“4a 准备”里，做完回去勾）：
 
