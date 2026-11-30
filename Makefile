@@ -27,6 +27,12 @@ MYSQL_ROOT_PASSWORD ?= oppenheimer
 MYSQL_PORT          ?= 3306
 export OPPENHEIMER_TEST_MYSQL_DSN ?= root:$(MYSQL_ROOT_PASSWORD)@tcp(127.0.0.1:$(MYSQL_PORT))/
 
+# 集成测试连接的 Postgres（检索和 location 的 PostGIS 对比实现用），同样由 make up-core 启动。
+# 每个测试自建并删除临时库。库名接在这个地址后面，所以它以 / 结尾，参数另给。
+POSTGRES_PASSWORD ?= oppenheimer
+POSTGRES_PORT     ?= 5433
+export OPPENHEIMER_TEST_POSTGRES_DSN ?= postgres://postgres:$(POSTGRES_PASSWORD)@127.0.0.1:$(POSTGRES_PORT)/
+
 # 集成测试连接的 Redis 和 Kafka，同样是 make up 启动的。测试各自用随机前缀和临时 topic 隔离。
 REDIS_PORT ?= 6379
 KAFKA_PORT ?= 9092
@@ -122,7 +128,7 @@ check-faults: ## 核对平时的构建里没有故障代码（go tool nm 对比�
 
 .PHONY: test-unit
 test-unit: ## 只运行不依赖 MySQL、Redis、Kafka 的测试
-	@for m in $(MODULES); do echo "==> test $${m#$(ROOT)/}"; (cd $$m && OPPENHEIMER_TEST_MYSQL_DSN= OPPENHEIMER_TEST_REDIS_ADDR= OPPENHEIMER_TEST_REDIS_SENTINEL_ADDR= OPPENHEIMER_TEST_REDIS_CLUSTER_ADDR= OPPENHEIMER_TEST_KAFKA_BROKERS= go test -race ./...) || exit 1; done
+	@for m in $(MODULES); do echo "==> test $${m#$(ROOT)/}"; (cd $$m && OPPENHEIMER_TEST_MYSQL_DSN= OPPENHEIMER_TEST_POSTGRES_DSN= OPPENHEIMER_TEST_REDIS_ADDR= OPPENHEIMER_TEST_REDIS_SENTINEL_ADDR= OPPENHEIMER_TEST_REDIS_CLUSTER_ADDR= OPPENHEIMER_TEST_KAFKA_BROKERS= go test -race ./...) || exit 1; done
 
 .PHONY: build
 build: ## 编译所有模块，并把各服务的二进制输出到 ./bin
@@ -205,7 +211,7 @@ seed-report: ## 灌数之后量分片均匀度、查询延迟、偏移量对游�
 
 # up 和 up-core 共用：启动核心依赖并建 inventory_db、payment_db。
 # order 的 4 个 MySQL 容器不在 CORE_SERVICES 里。redis-geo 是 location 的骑手位置索引（设计文档 10a 第 6 节）。
-CORE_SERVICES := mysql redis redis-cache redis-geo kafka
+CORE_SERVICES := mysql redis redis-cache redis-geo postgres kafka
 
 .PHONY: up-core
 up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪，不含 order 主从；给不需要 order 主从的场景用（如按模块的测试）
@@ -215,6 +221,12 @@ up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪
 		 CREATE DATABASE IF NOT EXISTS merchant_index_db_0; CREATE DATABASE IF NOT EXISTS merchant_index_db_1; \
 		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db;" 2>/dev/null
 	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db"
+	@# Postgres 没有 CREATE DATABASE IF NOT EXISTS：查不到才生成建库语句，交给 \gexec 执行。
+	@for db in retrieval_db location_db; do \
+		echo "SELECT 'CREATE DATABASE $$db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$db')\gexec" | \
+			$(COMPOSE) exec -T postgres psql -q -U postgres -v ON_ERROR_STOP=1 || exit 1; \
+	done
+	@echo "postgres databases ready: retrieval_db location_db"
 
 .PHONY: up
 up: up-core ## 启动 MySQL（含 order 两个分片的主从）、Redis（含缓存实例）、Kafka、五个 Envoy 边车并等待就绪

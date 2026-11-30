@@ -45,6 +45,11 @@
 | redis/go-redis | v9.23.0 | 稳定版 | 2026-11-11 | Redis 客户端，见 ADR-0007 |
 | uber/h3-go | v4.6.0 | 稳定版 | 2026-11-30 | 导入路径 `github.com/uber/h3-go/v4`，`go.mod` 要求 Go 1.24。只有 location 用：门店表的 `h3_cell` 列和 H3 的对比实现（ADR-0046）。发布页的最新版（2026-11-19）；从这一版起主包是纯 Go 的，不要 cgo，在 `CGO_ENABLED=0` 下编译过 |
 | mmcloughlin/geohash | v0.10.0 | 稳定版 | 2026-11-30 | 只在 location 的测试里用，对拍自己写的 GeoHash（`services/location/internal/geo`）。最新版发布于 2020-04-03，之后没有更新，所以不放进生产代码 |
+| PostgreSQL | 19.0 | 稳定版 | 2026-11-30 | 官方 2026-11-19 发布的正式版（Postgres 没有 LTS，每个大版本支持五年）。采用时发布 11 天，现在只在本机和 CI 用；上集群时再看一次要不要等 19.1。检索和 location 的 PostGIS 对比实现用（ADR-0047、设计文档 6b 检索）。镜像是自己构建的：`deploy/compose/postgres/Dockerfile`，官方镜像 `postgres:19.0` 加下面两个扩展 |
+| pgvector | 0.8.7 | 稳定版 | 2026-11-30 | PGDG 的 apt 源里 `postgresql-19-pgvector` 的候选版本（在 `postgres:19.0` 镜像里 `apt-cache policy` 查的，`0.8.7-2.pgdg13+1`）。PGDG 的源只留最新的包，上游出新版本后 Dockerfile 会构建失败，要改版本号 |
+| PostGIS | 3.7.0 | 稳定版 | 2026-11-30 | 官方 2026-10-30 发布，支持 Postgres 14 到 19。apt 包 `postgresql-19-postgis-3`（`3.7.0+dfsg-2.pgdg13+1`）。只给 location 的对比实现用 |
+| jackc/pgx | v5.13.0 | 稳定版 | 2026-11-30 | Postgres 的 Go 驱动，版本是从 Go 模块代理查的。`services/location`（只有 PostGIS 的对比实现）和 `retrieval` 用 |
+| pgvector/pgvector-go | v0.4.1 | 稳定版 | 2026-11-30 | pgvector 的 Go 类型，版本是从 Go 模块代理查的。只有 `retrieval` 用。`retrieval` 另外用到的 `pressly/goose` 和 `go.yaml.in/yaml/v3` 和别的模块同版本 |
 | go-mysql-org/go-mysql | v1.16.0 | 稳定版 | 2026-11-13 | CDC 服务读 binlog 用它的 `replication` 包（ADR-0014）。GitHub 的 API 当时访问不了，版本是从仓库的标签列表和 Go 模块代理核对的；已实测能从 MySQL 9.7.4 读到列名、行映像和提交时间 |
 | kafbat-ui | v1.5.0 | 稳定版 | 2026-11-14 | Kafka 的 Web 界面，镜像 `ghcr.io/kafbat/kafka-ui:v1.5.0`（tag 带 `v`），GitHub releases 上的最新正式版，发布于 2026-04-20。仅本机开发用，profile `ui`，只读，宿主机端口 8090（`KAFKA_UI_PORT`），见下 |
 | grafana/otel-lgtm | 0.41.0 | 稳定版 | 2026-11-14 | 本机可观测后端，一个容器里有 OpenTelemetry Collector、Tempo、Prometheus、Loki、Grafana。Docker Hub 的最新正式 tag（2026-11-13 发布，有 amd64 和 arm64）。版本号是 0.x，没有 LTS。仅本机开发用，profile `obs`，宿主机端口 4317（OTLP gRPC）、4318（OTLP HTTP）、3000（Grafana，`GRAFANA_PORT`），数据不持久化，见 ADR-0023 |
