@@ -4,7 +4,7 @@
 # 镜像用 deploy/docker/Dockerfile 的 SERVICE=agent（images.sh all agent），__IMAGE__、__IMAGE_TAG__ 由脚本填上后 apply，可重复执行。
 #
 # 这份清单不在 monitoring.sh up 里，要显式 monitoring.sh agent。Alertmanager 的第二个 webhook 地址
-# （http://agent.monitoring:8080/alerts）默认也不下发，Agent 起来之后用 AGENT_WEBHOOK=1 monitoring.sh alertmanager 打开。
+# （http://agent.monitoring:8080/alerts）默认也不下发，Agent 起来之后在 .env 里写 AGENT_WEBHOOK=1 再 monitoring.sh alertmanager 打开。
 ---
 apiVersion: v1
 kind: ServiceAccount

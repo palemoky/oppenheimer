@@ -4,6 +4,11 @@
 
 ## 当前状态
 
+- **2026-11-30 约 01:00 UTC（在下一条之后；只动了告警到 Agent 的开关，4b 的进度看下一条）**：**主人要求故障实验先不花 token，Alertmanager 发给诊断 Agent 的第二个地址关掉了**（00:51 UTC 生效，核对过 Alertmanager 加载的配置里没有 `agent.monitoring`）。告警照常发到 `alertsink` 和 Telegram；Agent 的 Pod 还在跑，`/ask` 照常能用。
+  - **开关改成从 `.env` 读**（主人定的）：`.env` 里 `AGENT_WEBHOOK=0`（现在的值）或 `1`，改完运行 `scripts/cluster/monitoring.sh alertmanager` 生效；命令行上的环境变量仍然优先。没写等于 0，不是 0 或 1 脚本报错。这样重跑 `alertmanager` 或 `up` 不会把开关悄悄改回去。改了 `scripts/cluster/monitoring.sh`（`cmd_alertmanager`）和四处提到旧用法的注释、文档。**没有提交。**
+  - 验过的：`.env` 里是 0 时下发的结果是关；值是 2 时报错。**`.env` 里写 1 这条路没有在集群上走过**（会重新开始花 token）。
+  - **要重新让告警触发诊断时**：把 `.env` 的 `AGENT_WEBHOOK` 改成 1 再运行上面的命令。4b 里盲测 Agent 的场景（`blind: yes`）在开关关着时不会产生诊断记录。
+
 - **现在（2026-11-29 约 17:15 UTC，这一条最新；新会话从这里开始）**：**主人回了七条：问 DeepSeek 要不要接 Langfuse、问 tcmalloc、问 `MySQLConnectionsHigh` 该不该补；`RateLimitFallingBack` 可以触发验证；闸门 Redis 不做；ADR-0044 同意；提交并推送。后四条都做完了，前三条在对话里答了，等主人定。**
   - **提交并推送了三次**：`ebd2468`（上一条那一批，CI 35 项全过）、`7a34cfa`（ADR-0044 的实现）、`7362b3b`（场景 `s033`），PR 22 在 `7362b3b` 上 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。之后是记录这一轮的文档提交（看 `git log`）。主会话把“提交并推送”理解成这一轮做完的都提交。
   - **`RateLimitFallingBack` 真实触发了**：新场景 `s033`（gateway 到缓存 Redis 的网络不通 12 分钟，只有探针流量，`r20261129-155817-5fe9`，15:58 到 16:10 UTC）。退回比例到 1.0，告警注入后约 6 分钟响；没有 5xx、别的告警没响。标了 `blind: yes`（第一档的池 18 个）。设计 4b 第 5 节的这一项验完了。

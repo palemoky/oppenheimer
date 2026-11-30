@@ -330,7 +330,7 @@ monitoring-up: ## 装可观测的后端到命名空间 monitoring（kube-prometh
 	scripts/cluster/monitoring.sh up
 
 .PHONY: agent
-agent: ## 部署诊断 Agent 到命名空间 monitoring（只读 RBAC、存记录的卷、模型的后端由 .env 的 AGENT_PROVIDER 选，Secret agent-llm 来自 .env 里对应的密钥如 DEEPSEEK_API_KEY；不在 monitoring-up 里；Alertmanager 的 webhook 另用 AGENT_WEBHOOK=1 scripts/cluster/monitoring.sh alertmanager 打开）
+agent: ## 部署诊断 Agent 到命名空间 monitoring（只读 RBAC、存记录的卷、模型的后端由 .env 的 AGENT_PROVIDER 选，Secret agent-llm 来自 .env 里对应的密钥如 DEEPSEEK_API_KEY；不在 monitoring-up 里；Alertmanager 的 webhook 另在 .env 里写 AGENT_WEBHOOK=1 再 scripts/cluster/monitoring.sh alertmanager 打开）
 	scripts/cluster/monitoring.sh agent
 
 .PHONY: monitoring-status
