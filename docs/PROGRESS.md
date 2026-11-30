@@ -6,7 +6,15 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-11-30 约 10:05 UTC，这一条最新；新会话从这里开始）**：**主人回了五条：①提交；②第三档“这6项我感觉都可以”，问 T6 哪个方案合适；③做 cdc 上线、e2e 里的 `s020`、`make cluster-fault` 的 B 和 G、`s022` 重跑，暂时不盲测；④`s027` 暂时不标 `blind`；⑤问能不能先加一个 DeepSeek 的 Grafana 大盘，Langfuse 阶段 6 再接。都做了；第三档做了 T1。①之后的改动没有提交。**
+- **现在（2026-11-30 约 11:40 UTC，这一条最新；新会话从这里开始）**：**主人回“T2和T6可以按你建议”“提交并推送”“agent大盘应该有model标签”。提交推送了，`model` 标签加了并上线，T2 做了；T6 只把做法写进了计划，没有动手。T2 之后的文档改动提交推送了（见 `git log`）。**
+  - **提交并推送**：`0c99fea`（上一条那一批文档和大盘）、`2ad4fab`（`model` 标签）。PR 22 在 `2ad4fab` 上 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了；faults 7 分 54 秒、e2e 5 分 51 秒、gateway 2 分 29 秒、order 4 分 32 秒）。
+  - **Agent 指标的 `model` 标签**：`services/agent/cmd/agent/metrics.go`，`agent.runs`、`agent.tokens`、`agent.run.turns`、`agent.run.duration`、`agent.cost.micro_usd` 都带（取最后一轮实际作答的模型，一轮都没答成时用配置里的）。agent 模块 `make lint test` 过了；Agent 的镜像 `2ad4fab` 10:35 前后上线（`monitoring.sh agent`）。大盘多了“按模型”一行、两张花费图按模型分，已下发。**上线之后还没有新的诊断运行（webhook 关着），所以带 `model` 的序列还没有出现，大盘上这一行现在是空的；没有在 Grafana 里看过渲染。**
+  - **T2（闸门 Redis 主节点不可达、Sentinel 切换）做了，全过**（压测 10:55 到 11:15，11:01:06 注入 5 分钟）：6 到 9 秒切到 `redis-gate-1`，68.4 万个请求里 216 个 503 `STOCK_GATE_UNAVAILABLE`，没有丢预扣、没有超卖，`wait-quiet`、对账、`load verify`（24277 单）都过。做法从登记的 `pod-failure` 改成了 NetworkChaos（理由和细节在计划文件 T2）。**闸门的主节点现在是 `redis-gate-1`，没有回切。**
+  - **T6 的做法写进了计划文件**（T6 那一项最后）：给 MySQL 的 chart 加一个默认关着的 tmpfs 限盘开关，在 e2e 里起一个一主一从的 `mysql-scratch`，做三个子实验。**没有动手**；chart 是三个长期运行的 release 共用的，改完要核对它们的渲染结果逐字节不变。
+  - **集群现在**（11:32 看的）：15 个业务 Pod Running、重启 0，只有 Watchdog 在响，没有 Chaos Mesh 的对象，`redis` 命名空间的注入注解去掉了；常驻探针起回来了；压测停了，本机 compose 起着。镜像：order `d41d053-p4`，payment `1d3cb6d-p4`，gateway、inventory、orderindex `87c0ceb-p4`，cdc `76aa917`，agent `2ad4fab`。**SKU 用到 13403，下次从 13404 起。** Agent 的 webhook 仍然关着。
+  - **下一步**：①T6：先改 chart（Sonnet 写、主会话核对渲染结果），再在 e2e 里试；②T3（Redis 整体不可用）、T4（闸门内存写满）、T5（MySQL 主库宕机），每个做之前把完整的假设写在计划文件那一项下面；T3 的 3a 要先读缓存集群的 chart（六个节点一起回来能不能自己组回去），T5 的手工切换主人最好在场；第三档的压测前先 `services.sh probe-stop`、做完 `probe-start`；③12 月 3 日前后看订单库内存的基线；④要不要查 Agent 撞上限的那 45 次（主人没有回）。
+
+- **2026-11-30 约 10:05 UTC（上一条；其中“没有提交”“下一步”到这里作废）**：**主人回了五条：①提交；②第三档“这6项我感觉都可以”，问 T6 哪个方案合适；③做 cdc 上线、e2e 里的 `s020`、`make cluster-fault` 的 B 和 G、`s022` 重跑，暂时不盲测；④`s027` 暂时不标 `blind`；⑤问能不能先加一个 DeepSeek 的 Grafana 大盘，Langfuse 阶段 6 再接。都做了；第三档做了 T1。①之后的改动没有提交。**
   - **提交**：`3bcea23`（`CHAOS_RECOVER_WAIT`）、`76aa917`（文档），提交前全仓库 `make lint test` 过了。**没有推送**（主人只说了提交）。
   - **cdc 上线**：07:51 UTC 滚动到 `76aa917`（带读位点的重试），两条管线按位点续上。**现在的镜像：order `d41d053-p4`，payment `1d3cb6d-p4`，gateway、inventory、orderindex `87c0ceb-p4`，cdc `76aa917`。**
   - **`make cluster-fault` 的 B、G**（07:52 到 07:57）：都 PASS，B 恢复 25.4 秒，G 四轮 26.8 到 27.6 秒。这台机器上原来没有 istioctl，跑了 `scripts/cluster/mesh.sh fetch`。计划文件“第 1 处的验证”勾了，ADR-0042 补了。
