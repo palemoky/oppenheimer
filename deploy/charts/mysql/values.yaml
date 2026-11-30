@@ -36,6 +36,13 @@ cdc:
 
 mysqld:
   maxConnections: 200
+  # 留给应用以外的连接的个数（ADR-0045）：应用账号 app 的 MAX_USER_CONNECTIONS = maxConnections - reservedConnections，
+  # 由建账号的 hook Job 设（files/accounts.sh），改了之后 helm upgrade 一次就生效，不用重启实例。
+  # 这一个实例上所有服务共用 app 这一个账号，所以它是“所有应用连接加起来”的上限：应用把连接顶满时撞到的是这个数
+  # （错误 1203），剩下的留给 exporter（最多 3 个）、复制、CDC、备份和进去排查的人。没有它的时候顶满的是 max_connections，
+  # exporter 自己也连不进去，指标断掉，MySQLConnectionsHigh 看不见、响的是 MySQLDown（2026-11-28 的 s023、s028）。
+  # 0 表示不限（应用可以用到 max_connections）。
+  reservedConnections: 20
   innodbBufferPoolSize: 512M
   # binlog 保留多久（秒）。MySQL 的默认值是 30 天，2026-11-22 以前没有配过：长稳 125 单/秒时 mysql-main 每小时写
   # 1.4 GiB 的 binlog、订单库每个实例 0.83 GiB（从库开着 log_replica_updates，也写一份），30 天放不下

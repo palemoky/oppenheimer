@@ -41,7 +41,7 @@ spec:
             statefulset: "{{ $labels.cluster }}"
           annotations:
             summary: "MySQL {{ $labels.instance }} 连不上（mysql_up = {{ $value }}）"
-            description: "exporter 连不上这个 MySQL 实例（exporter 本身还活着，所以 up 是 1，要看 mysql_up）。落在它上面的写入和读取会失败。Pod 还在运行、没有重启的话先怀疑连接数顶到了 max_connections：那时 exporter 也连不进去，MySQLConnectionsHigh 不会响（手册“常见的原因”第 7 条）。出处：3a 第 5 步。"
+            description: "exporter 连不上这个 MySQL 实例（exporter 本身还活着，所以 up 是 1，要看 mysql_up）。落在它上面的写入和读取会失败。Pod 还在运行、没有重启的话先怀疑连接数顶到了 max_connections（全局上限被调小，或者占连接的不是应用账号：应用账号自己有上限，顶满时 exporter 还连得上、响的是 MySQLConnectionsHigh，ADR-0045）：那时 exporter 也连不进去（手册“常见的原因”第 7 条）。出处：3a 第 5 步。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-down.md
 
         # 复制的 SQL 线程停了。critical：从库不再追主库，读从库的流量读到的是旧数据，主库再坏就丢数据。
@@ -121,9 +121,10 @@ spec:
         # 连接数超过 max_connections 的 80%。出处：round-6 4.3（没有撞上，但配置上没有东西保证不撞：order 的连接池按副本数乘上去
         # 能到订单库的上限，所以把池从 50 改成了 40）；真的报过 1040 的是本机的 compose（设计 1d：各服务的池加起来超过默认的 151）。
         # 注意 order 扩到上限且池用满时（4 个 Pod × 40 = 160）正好压在这条线上，那时响是对的：余量确实没有了。
-        # 这条看不到“一下子顶满”（阶段 4 的 s023、s028，2026-11-28）：连接数 30 秒内从一成多涨到上限，exporter 自己也连不进去，
-        # 比值的序列直接断掉，响的是 MySQLDown。它只管慢慢涨上来的情况。要让它在顶满时也看得见，得给应用账号设
-        # MAX_USER_CONNECTIONS、把余量留给监控和人（没有做，等主人定）。
+        # 2026-11-28 以前这条看不到“一下子顶满”（阶段 4 的 s023、s028）：连接数 30 秒内从一成多涨到上限，exporter 自己也连不进去，
+        # 比值的序列直接断掉，响的是 MySQLDown。2026-11-30 起应用账号 app 设了 MAX_USER_CONNECTIONS = max_connections - 20
+        # （ADR-0045，chart 的 mysqld.reservedConnections）：应用顶满时连接数停在上限的 90% 到 95%，exporter 还连得上，
+        # 这条 5 分钟后响。还没有用一次真的顶满验过。全局上限被调到现有连接数以下（s028）时仍然看不到。
         - alert: MySQLConnectionsHigh
           expr: mysql_global_status_threads_connected / mysql_global_variables_max_connections > 0.8
           for: 5m

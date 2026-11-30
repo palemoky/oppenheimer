@@ -7,7 +7,7 @@
 # 而且 primaryOrdinal 不进 Pod 模板和 ConfigMap（改它不能触发滚动重启），这里拿不到它。
 # 找到不止一个可写的实例（切换后旧主回来）就失败，不往任何一个里写。
 #
-# 环境变量：DATABASES（空格分隔）、CDC_ENABLED、WAIT_SECONDS 和各账号的密码（REPL、APP、CDC、BACKUP）。
+# 环境变量：DATABASES（空格分隔）、CDC_ENABLED、WAIT_SECONDS、APP_MAX_USER_CONNECTIONS 和各账号的密码（REPL、APP、CDC、BACKUP）。
 set -euo pipefail
 # shellcheck source=lib.sh
 . /scripts/lib.sh
@@ -28,6 +28,15 @@ while :; do
   sleep 5
 done
 log "primary: $primary"
+
+# app 账号的连接上限（ADR-0045）：这个数进 SQL，只允许数字。0 是 MySQL 里“不限”的写法，照样设一遍，
+# 这样把 reservedConnections 改回 0 再升级一次就能把上限去掉。
+case "${APP_MAX_USER_CONNECTIONS:=0}" in
+'' | *[!0-9]*)
+  log "invalid APP_MAX_USER_CONNECTIONS: $APP_MAX_USER_CONNECTIONS"
+  exit 1
+  ;;
+esac
 
 # 库名进的是 SQL 标识符，只允许字母、数字和下划线。GRANT 的库名里下划线是通配符，要转义成 \_，
 # 否则 order_db_0 也会匹配 orderXdbY0 这样的库。
@@ -90,6 +99,7 @@ ALTER USER 'repl'@'%' IDENTIFIED BY '$REPL_PASSWORD';
 GRANT REPLICATION SLAVE, BACKUP_ADMIN ON *.* TO 'repl'@'%';
 CREATE USER IF NOT EXISTS 'app'@'%' IDENTIFIED BY '$APP_PASSWORD';
 ALTER USER 'app'@'%' IDENTIFIED BY '$APP_PASSWORD';
+ALTER USER 'app'@'%' WITH MAX_USER_CONNECTIONS $APP_MAX_USER_CONNECTIONS;
 CREATE USER IF NOT EXISTS 'backup'@'%' IDENTIFIED BY '$BACKUP_PASSWORD';
 ALTER USER 'backup'@'%' IDENTIFIED BY '$BACKUP_PASSWORD';
 $backup_global
@@ -97,4 +107,4 @@ $sql
 $backup_sql
 $cdc_sql
 SQL
-log "databases ready on $primary:$dbs (cdc: $CDC_ENABLED)"
+log "databases ready on $primary:$dbs (cdc: $CDC_ENABLED, app max_user_connections: $APP_MAX_USER_CONNECTIONS)"
