@@ -113,7 +113,11 @@ func (s *Service) hotRead(ctx context.Context, db int, op string, fn func(contex
 const (
 	erConCountError       = 1040 // Too many connections
 	erServerShutdown      = 1053 // Server shutdown in progress
-	erTooManyUserConnects = 1203 // User already has more than 'max_user_connections' active connections
+	erTooManyUserConnects = 1203 // User already has more than 'max_user_connections' active connections：全局变量 max_user_connections 的上限
+	// 账号自己的上限（ALTER USER ... WITH MAX_USER_CONNECTIONS n，ADR-0045）答的是 1226，不是 1203：
+	// User 'app' has exceeded the 'max_user_connections' resource。2026-11-30 重跑 s023 时才知道：当时只认 1203，
+	// 坏库上的读成了 INTERNAL，gateway 的边车把 order 的两个副本摘除了，好库的用户也跟着失败。
+	erUserLimitReached = 1226
 )
 
 // isServerRefusal 判断 err 是不是主库明确答复的“连接数满了”或者“正在关闭”。
@@ -124,7 +128,7 @@ func isServerRefusal(err error) bool {
 		return false
 	}
 	switch me.Number {
-	case erConCountError, erServerShutdown, erTooManyUserConnects:
+	case erConCountError, erServerShutdown, erTooManyUserConnects, erUserLimitReached:
 		return true
 	}
 	return false
