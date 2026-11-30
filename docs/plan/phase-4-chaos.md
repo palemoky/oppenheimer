@@ -236,12 +236,44 @@
   - **结果**：`d41d053`（修复）、`5c96122`（文档）推送，PR 22 CI 全过（e2e 第一次失败：cdc 启动读位点撞到 `NOT_LEADER_FOR_PARTITION` 直接退出，重跑通过；主人随后说“给 cdc 的启动补上重试”，`CheckpointStore.Load` 加了对 Kafka 可重试错误的重试）。order 04:48 UTC 滚动到 `d41d053-p4`。`s023` 重跑（`r20261130-051936-2725`，05:19:36 到 05:29:36 UTC，order 在 `d41d053-p4`）：**order 没有被摘除，`MeshEndpointEjected`、`ProbeFailing` 没有响，库 0 的受理和落库每秒 17 到 19**；库 0 的支付结果、关单照常；恢复 901 秒，常驻核对和逐行对账差异 0。`expected_alerts` 去掉了 `MeshEndpointEjected`。SKU 用到 13323
   - **登记（2026-11-30 约 06:10 UTC，主人回“提交并推送，可以做下内存验证s027”）**：验 `MALLOC_ARENA_MAX=4` 对“大事务回放之后内存不还”管不管用。`make down`、备 20 个 SKU（13324 起）、稳态压测满 30 分钟后 `make chaos-inject SCENARIO=s027`（订单库 0 主库上的临时库里两轮 200 万行的插入和删除，15 分钟；主从的 binlog 各多约 1.8 GB，注入前看盘），每 30 秒记四个订单库 Pod 的常驻内存，恢复后再看 15 分钟回不回落。影响：上一次带负载时业务没有受影响，从库内存到过上限的 99%（现在基线低得多）；可能响 `ContainerMemoryNearLimit`。不碰业务表。撤：`make chaos-recover`（停循环、删临时库）
   - **结果（`r20261130-063402-93d3`，06:34:02 到 06:49:36 UTC）**：没有告警，业务没有症状，恢复 181 秒，常驻核对和逐行对账差异 0。订单库 0 从库 1083 → 2063 MiB（上限的 81%，其中约 570 是缓冲池填满），主库 1600 → 1815（71%）；**涨上去的照样不还**（主库 +212，上次 +208；从库扣掉缓冲池约 +410，上次 +379），第二轮几乎不再涨。`MALLOC_ARENA_MAX=4` 没有让它还；水位比上次低 500 到 600 MB，其中多少是它的作用分不开（Pod 才起来 3 个半小时，没有对照）。`expected_alerts` 清空，没有标 `blind`。表在 `s027/truth.md` 最后一条。SKU 用到 13343
+  - **`s023` 的“恢复 901 秒”查了（2026-11-30，只读运行目录的 `private.log`，没有连集群）**：系统没有变慢。11-30 两次都是第 5 次稳态检查（约 305 秒，和 11-29 的 306 秒一样）起流量、探针、五条 SLO 全过，之后一直只剩 `ConsumerDeadLettered`（warning）：它看 15 分钟的增量，库 1 的延迟关单进死信一直进到撤故障那一刻，所以恢复后整 900 秒才消。11-29 那次恢复带着 `CHAOS_STEADY_SKIP=alerts`（当时 `ContainerMemoryNearLimit` 一直响），没有等它。`CHAOS_RECOVER_WAIT` 的默认值原来也是 900，两次都是压着线过的，改成 1200（`scripts/cluster/chaos-run.sh`）。写进了 `s023/truth.md`、`NOTES.md`、ADR-0044
   - **ADR-0044 的结果**：实现提交在 `7a34cfa`，order 16:15 UTC 滚动到 `7a34cfa-p4`；`s023` 带负载重跑（`r20261129-164813-8981`，16:48 到 16:58）：库 0 的受理和落库每秒 23 到 25（改之前 7 到 8、2 到 4），背压拒绝 0，积压只在库 1 的两个分区；恢复 306 秒，常驻核对和逐行对账差异 0。B4 的第 2 处关了。SKU 用到 13283
   - **2026-11-30 主人定了三条（原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”），做的结果**：
     - ①从库内存：两个订单库的 values 加了 `mallocArenaMax: "4"`，01:08 到 01:10 UTC 逐个 release `helm upgrade`（每个先从库后主库），四个 Pod 都带上了 `MALLOC_ARENA_MAX=4`，主从追平、落盘方式没变。影响：每个库的主库各不可写约 20 秒；`IngressGateway5xxHigh`（critical）在 01:14 响了约一分钟（只有探针流量，5 分钟窗口里的几个 503 就过了 1%），`MySQLDown`、`OrderLandingBreakerOpen` 只到 pending；业务 Pod 没有重启。重启后常驻内存 760 到 815 MiB（缓冲池还没填满），`ContainerMemoryNearLimit` 消了。**它对“大事务回放之后不还”管不管用**：06:34 UTC 做了 `s027`，照样不还，但水位低了（见上面那条登记的结果）
     - ②`MySQLConnectionsHigh` 的洞：[ADR-0045](../adr/0045-app-account-connection-cap.md)，`app` 账号的 `MAX_USER_CONNECTIONS = max_connections − 20`。chart 加了 `mysqld.reservedConnections`；01:19 UTC 用同一条语句直接设到了三个主库上（订单库 180、`mysql-main` 380，从库靠复制拿到）。**`helm upgrade` 没有做**：脚本在 ConfigMap 里，升级会把五个 MySQL 的 Pod 再滚一遍（含 `mysql-main`），等主人定时间。**没有验“顶满时告警看得见”**（要重跑 `s023`）
     - ③支付结果、延迟关单按库分区：ADR-0044 最后一节。代码和测试写了（`pkg/sharding`、`pkg/outbox`、order、payment），对着真的 Kafka、MySQL 的两个隔离测试过了、反向验过。**没有提交、没有上线、没有在集群上量**
   - **登记（2026-11-30 约 03:10 UTC，主人回“现在就可以对三个MySQL release做helm upgerade，上线 order 和 payment，然后带负载重跑 s023”）**：①`scripts/cluster/middleware.sh mysql`：三个 release 逐个 `helm upgrade`，五个 Pod 都重启（订单库先从库后主库，各不可写约 20 秒；`mysql-main` 没有从库，inventory、payment 约半分钟不可用），hook Job 里的 `accounts.sh` 第一次在集群上跑；可能响 `IngressGateway5xxHigh`、`MySQLDown`。②`GO_TAGS=faults` 构建 order、payment 的镜像并滚动这两个服务（新旧并存安全，ADR-0044 最后一节）。③`make down`、备 20 个 SKU（13284 起，每个 4 万）、`CHAOS_STEADY_DURATION=2h make chaos-steady ARGS=start`，满 30 分钟后 `make chaos-inject SCENARIO=s023`（订单库 1 的一张表被元数据锁堵 10 分钟），量库 0 的支付结果和关单、`app` 撞到的错误号、`MySQLConnectionsHigh` 和 `MySQLDown`，`WAIT_RECON=1 make chaos-recover`，停压。影响同前两次：订单库 1 的用户下单、查询 503，**critical 的告警会响**，发到 Telegram（Agent 的开关关着，不触发诊断）；不改业务表。撤：`make chaos-recover`，到时也自己结束
+
+**B5：中间件，第三档（登记，2026-11-30；六项都没有做，每一项等主人单独同意）**。按[设计 4b](../design/4b-experiments.md) 第 3 节：不盲，用带账本的压测（`make loadtest`，不是稳态压测），结束后 `load verify` 和逐行对账都过了才算；注入前主会话把完整的假设写在这一项下面。事实是 2026-11-30 一个检索子 Agent 查的（带行号），主会话核对了切换手册第二节、Sentinel 的时限和三档的定义，**其余没有逐条核对；标了“先读代码”的几处在动手前要读**。按从轻到重的顺序排，建议也按这个顺序做。
+
+- [ ] **T1 Kafka 停一个 broker（带账本的压测下）**。2026-11-23 做过一次不带压测的（验告警，3c 第 18 项）：Strimzi operator 缩到 0，删 `kafka-dual-2` 的 Pod（卷保留），停约 10 分钟，再把 operator 放回 1。这次同样的做法，换成带账本的压测
+  - 假设：三个 broker、副本 3、`min.insync.replicas` 2、生产者 `acks=all` 加幂等，停一个之后分区换主的几秒里发送和消费有重试，之后照常；已受理的订单一张不丢、不重。恢复后副本追平
+  - 影响：换主的几秒下单可能失败或变慢；副本不足的告警会响（上次 95 个分区副本不足）。**这 10 分钟里另一个 broker 再出事，写入就停**（不丢，`min.insync.replicas` 挡住）。不删卷、不改数据
+  - 撤：operator 放回 1，Pod 自己重建。4a 里第三档的例子是“两个 broker 同时停”，一个 broker 其实接近第二档；两个同时停（写入全停、KRaft 失去多数）要不要做，做完这一项再定
+- [ ] **T2 闸门 Redis 主节点不在，Sentinel 切换**。用 Chaos Mesh 的 PodChaos `pod-failure` 让闸门的主节点 5 分钟起不来（只删 Pod 的话它几秒就回来，比 Sentinel 的 5 秒判定快不了多少，多半不切换）
+  - 假设：5 秒判定加选主，十几秒内切到原来的从库；这段时间 order 返回 503 `STOCK_GATE_UNAVAILABLE`，已受理的留在 Kafka 里；切换后自己恢复，旧主节点回来后变成从库
+  - **要验的是清单里“验证库存不超卖”**：Redis 的复制是异步的，主节点没来得及传给从库的写入（预扣、幂等键、读己之写标记）切换后就没有了。按主会话对设计的理解，闸门多放进来的订单会在落库时被 MySQL 里的库存挡住（不超卖，但“已受理”之后失败），幂等键丢了由库里的唯一键兜底。**这两条是推的，先读代码核对再做**
+  - 影响：下单失败十几秒；`RedisDown`（critical，2 分钟）可能响；闸门是两套共用的。可能留下闸门和 MySQL 的库存对不上，由对账和回收任务收敛，`load verify` 看结果
+  - 撤：删掉 PodChaos 对象（到时自己也撤）。切换不回切（哪个是主节点对业务没有区别），除非主人要
+- [ ] **T3 Redis 整体不可用**，分两次：
+  - 3a 缓存集群六个节点都不在 5 分钟（PodChaos）。假设：缓存走熔断降级去读库，限流退回进程内计数（`s033` 验过这一半），请求不失败、延迟变高。**没有把握的**：集群不持久化，六个节点一起回来之后能不能自己重新组成集群（节点配置在不在卷上、Pod 的地址变了之后认不认得）先读 chart；组不起来就要手工重建集群，这是把它算第三档的原因
+  - 3b 闸门两个数据节点都不在 5 分钟。假设：下单全部 503 `STOCK_GATE_UNAVAILABLE`（不落到 MySQL 同步扣减，设计 1d 明确放弃了那条路），支付的锁按放行处理，查询不受影响；回来后从 AOF 恢复，最多丢最后一秒左右的写入（刷盘策略没有核对），后果同 T2
+  - 影响：3a 基本安静；3b 下单 5 分钟全部失败，`RedisDown`、下单可用性的快速燃烧（critical）会响
+  - 撤：删 PodChaos 对象
+- [ ] **T4 闸门 Redis 内存写满**（验 `RedisGateMemoryHigh`、`RedisGateMemoryCritical`、`OrderGateMemoryFull`）。往闸门的主节点写带专门前缀的填充键，到 `maxmemory`（768 MB，`noeviction`）为止，保持 10 分钟
+  - 假设：70%、80% 两条告警先后响；写满后预扣和写幂等键报 OOM，order 拒绝下单，`OrderGateMemoryFull` 响；读不受影响
+  - 风险：容器上限 1 GiB，写满的过程里 AOF 重写的 fork 可能把它顶到被 OOM 杀掉，那就变成 T2。所以排在 T2 之后
+  - 撤：按前缀 `UNLINK` 填充键（脚本里带到时自己删的后台任务，同 `chaos-lib.sh` 的做法）
+- [ ] **T5 MySQL 主库宕机**，分两次：
+  - 4a 主库的 Pod 被杀、自己回来（不切换；手册说这种情况什么都不用做）。订单库一个主库和 `mysql-main` 各做一次（强制删 Pod）。假设：十几到三十秒回来，主库是每次提交都刷盘的，不丢；订单库那次另一个库的用户不受影响（ADR-0043、0044），`mysql-main` 那次 inventory、payment、orderindex 一起不可用。2026-11-30 两次 `helm upgrade` 时看到过同样的现象，但没有带账本
+  - 4b **主库长时间不在，照 [切换手册](../infra/mysql-switchover.md) 第二节手工切换**（这一节从来没有演练过）。在 `mysql-order-1` 上：cordon 它主库所在的节点、强制删主库的 Pod（卷钉在节点上，Pod 停在 Pending），然后照手册走：等从库把收到的事务应用完、记下 `gtid_executed`、提升、改 `primaryOrdinal` 部署；再 uncordon 让旧主库回来、立刻设只读、比两边的 GTID
+  - **预期会丢数据，这正是要量的**：复制是异步的，主库被杀那一刻已经答复成功、还没到从库的事务（按每秒几百单估，几个到几十个）新主库上没有，`load verify` 会报出来。旧主库的盘还在，这些事务能用 `mysqlbinlog --include-gtids` 导出来；补写还是放弃到时由主人定
+  - 影响：订单库 1 的用户从杀掉主库到切换完成（人工，估计 5 到 15 分钟）下单和查询 503，critical 的告警会响；cdc 读的是写死的 `mysql-order-1-1`，提升之后它读的是主库。旧主库和新主库分叉的话**旧主库要删 PVC 重新 CLONE，这一步到时再单独问**。做完按手册第一节切回去（两个主库不留在同一个节点上）
+  - 撤：没有一键的撤法，每一步停下来的结果都是“写不进去”而不是“写到两个地方”（手册开头）。主人最好在场
+  - 顺带验：手册里“CDC 换源”没有验过的那一条要不要一起做，到时定
+- [ ] **T6 MySQL 磁盘写满：现在的做法做不了，要主人先定方向**。卷是 local-path，不限大小，PVC 的 20Gi 只是个数：把“盘”写满就是把节点的根分区（150 GB）写满，同一个节点上的 Kafka、Redis、另一个订单库的从库和 kubelet 的驱逐一起出事，那是 B6 的“节点磁盘压力”，不是“一个 MySQL 的盘满了”
+  - 建议：在 `oppenheimer-e2e` 里另起一个用完就删的 MySQL（一主一从），数据目录放在限了大小的卷上（做法要先试：回环文件或者限大小的 tmpfs），看盘满时主库的写入是挂住还是报错、binlog 写不进去时的行为、从库的盘先满时复制怎么停、清 binlog 腾出空间之后能不能自己恢复。不碰长期运行的那一套的数据
+  - 另一条路：就在 B6 里做节点一级的磁盘压力，不单独做 MySQL 的
 
 **4a 留下的四项，在这里做**（checkbox 仍在“4a 准备”里，做完回去勾）：
 

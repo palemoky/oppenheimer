@@ -42,6 +42,11 @@
 - **`app` 账号有了连接上限之后带负载重跑（2026-11-30，`r20261130-034248-9f62`，03:42:48 到 03:52:48 UTC；ADR-0045，支付结果和延迟关单也按库分区了）**：
   连接数停在 184（`app` 的 180），新连接报的是 **1226**（不是 1040，也不是 1203）；`mysql_up` 一直是 1，**`MySQLDown` 不再响，换成 `MySQLConnectionsHigh`**（325 秒）。上面“连接数涨到 `max_connections`（200）、1040”的证据要按这个读。
   订单库 0 的支付结果和关单不受牵连。但这一次 order 不认 1226，库 1 上的查询成了 `INTERNAL`，gateway 把 order 摘除了（`MeshEndpointEjected` 78 秒），库 0 的受理掉到每秒 2 到 13，`ProbeFailing`（critical，384 秒）响了：这是当时代码的缺陷，已经改了（`isServerRefusal` 加 1226），**改了之后没有重跑**，所以 `expected_alerts` 里没有写 `ProbeFailing`，`MeshEndpointEjected` 修了之后多半也不响，下次重跑时核对。
-  其余告警的时刻：`ConsumerDeadLettered` 48 秒，`OrderLandingBreakerOpen` 142 秒，下单和支付的快速燃烧 203、223 秒，`IngressGateway5xxHigh` 348 秒，`CDCLagging` 408 秒。恢复 901 秒，常驻核对和逐行对账差异 0。
+  其余告警的时刻：`ConsumerDeadLettered` 48 秒，`OrderLandingBreakerOpen` 142 秒，下单和支付的快速燃烧 203、223 秒，`IngressGateway5xxHigh` 348 秒，`CDCLagging` 408 秒。恢复 901 秒（2026-11-30 查了：这 901 秒等的是 `ConsumerDeadLettered`，不是系统恢复慢，见下面“恢复时间怎么读”），常驻核对和逐行对账差异 0。
 - **order 认了 1226 之后带负载重跑（2026-11-30，`r20261130-051936-2725`，05:19:36 到 05:29:36 UTC，order 在 `d41d053-p4`）**：库 1 上的查询回到 503 `ORDER_SHARD_UNAVAILABLE`（日志里没有 `INTERNAL`），**order 没有被摘除，`MeshEndpointEjected`、`ProbeFailing` 都没有响**；订单库 0 的受理和落库每秒 17 到 19（注入前约 17），支付结果、关单照常。连接数仍停在 184、错误是 1226、`MySQLDown` 不响。
-  告警：`ConsumerDeadLettered` 60 秒，`BreakerOpen`、`OrderLandingBreakerOpen` 154 秒，下单和支付的快速燃烧 245、265 秒，`MySQLConnectionsHigh` 337 秒，`IngressGateway5xxHigh` 360 秒，`CDCLagging` 390 秒。恢复 901 秒，常驻核对和逐行对账差异 0。`expected_alerts` 按这一次的写。
+  告警：`ConsumerDeadLettered` 60 秒，`BreakerOpen`、`OrderLandingBreakerOpen` 154 秒，下单和支付的快速燃烧 245、265 秒，`MySQLConnectionsHigh` 337 秒，`IngressGateway5xxHigh` 360 秒，`CDCLagging` 390 秒。恢复 901 秒（同上），常驻核对和逐行对账差异 0。`expected_alerts` 按这一次的写。
+- **恢复时间怎么读（2026-11-30 查运行目录的 `private.log`）**：11-30 两次的“901 秒”和 11-29 的“306 秒”量的不是同一件事。
+  11-29 那次 `ContainerMemoryNearLimit` 一直在响，恢复带着 `CHAOS_STEADY_SKIP=alerts`，稳态检查只看流量、探针和五条 SLO，第 5 次检查通过（306 秒）。
+  11-30 订单库重启之后不再跳过告警这一项。两次都是第 5 次检查起五条 SLO、探针、流量全部通过（日志里没有时刻，按 24 次检查均匀分布在 180 到 901 秒之间估，约 305 秒，和 11-29 一样），之后 19 次检查只剩一条 `ConsumerDeadLettered`（warning）。
+  它的表达式是 `increase(...[15m]) > 0`：库 1 的延迟关单重试 10 次后进死信，一直产生到撤掉故障的那一刻，所以告警要到恢复后整 15 分钟才消，正好是 900 秒。**系统恢复用了约 5 分钟，三次一样。**
+  当时 `CHAOS_RECOVER_WAIT` 默认也是 900，两次都是压着线过的（再晚一轮规则求值就会记成 `never`）；默认值改成了 1200。
