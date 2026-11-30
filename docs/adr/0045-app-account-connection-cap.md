@@ -44,7 +44,7 @@
 
 后果：order 的 `isServerRefusal` 不认 1226，订单库 1 上的查询（`GetOrder`、`ListUserOrders`）没有降级成 503 `ORDER_SHARD_UNAVAILABLE`，而是 `INTERNAL`；gateway 的边车按连续 5xx 把 order 的端点摘除，订单库 0 的用户也跟着失败（库 0 的受理从每秒约 18 掉到 2 到 13，`ProbeFailing` 响了）。也就是这篇 ADR 上线后、修之前，ADR-0043 的保护在“应用连接顶满”这个情形下失效了，比不设上限时（1040，认得）还差。
 
-修：`isServerRefusal` 加上 1226，有单元测试（`TestIsServerRefusal`）。**修了之后没有在集群上再验**（要再重跑一次 `s023`）。
+修：`isServerRefusal` 加上 1226，有单元测试（`TestIsServerRefusal`）。**修了之后重跑验过**（`r20261130-051936-2725`，05:19:36 到 05:29:36 UTC，order 在 `d41d053-p4`）：库 1 上的查询是 503 `ORDER_SHARD_UNAVAILABLE`，order 的日志里没有 `INTERNAL`，order 没有被摘除，`MeshEndpointEjected`、`ProbeFailing` 都没有响；库 0 的受理和落库每秒 17 到 19，和注入前一样。连接数、`MySQLDown`、`MySQLConnectionsHigh`（337 秒）和上一次一样。
 
 ## 上线
 

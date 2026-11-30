@@ -292,3 +292,4 @@
 - 订单库 0 的支付结果和关单不受牵连。
 - 试出 order 不认 1226 的缺陷（order 被摘除、`ProbeFailing` 响），代码改了，没有上线、没有重跑；下次重跑时核对 `MeshEndpointEjected`、`ProbeFailing` 还响不响。
 - 故障期间进库查 `processlist` 按账号分组的那条命令报 3854（字符集转换），要用的话换成 `performance_schema.threads` 或者加 `CONVERT`。
+- **修了之后的第四次**（`r20261130-051936-2725`，05:19:36 到 05:29:36 UTC，order 在 `d41d053-p4`）：order 不再被摘除，`MeshEndpointEjected`、`ProbeFailing` 不响，库 0 的受理不受影响。`expected_alerts` 去掉了 `MeshEndpointEjected`。两次恢复都是 901 秒（11-29 是 306 秒），慢在哪没有查。

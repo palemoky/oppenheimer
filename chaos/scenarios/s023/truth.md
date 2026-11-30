@@ -43,3 +43,5 @@
   连接数停在 184（`app` 的 180），新连接报的是 **1226**（不是 1040，也不是 1203）；`mysql_up` 一直是 1，**`MySQLDown` 不再响，换成 `MySQLConnectionsHigh`**（325 秒）。上面“连接数涨到 `max_connections`（200）、1040”的证据要按这个读。
   订单库 0 的支付结果和关单不受牵连。但这一次 order 不认 1226，库 1 上的查询成了 `INTERNAL`，gateway 把 order 摘除了（`MeshEndpointEjected` 78 秒），库 0 的受理掉到每秒 2 到 13，`ProbeFailing`（critical，384 秒）响了：这是当时代码的缺陷，已经改了（`isServerRefusal` 加 1226），**改了之后没有重跑**，所以 `expected_alerts` 里没有写 `ProbeFailing`，`MeshEndpointEjected` 修了之后多半也不响，下次重跑时核对。
   其余告警的时刻：`ConsumerDeadLettered` 48 秒，`OrderLandingBreakerOpen` 142 秒，下单和支付的快速燃烧 203、223 秒，`IngressGateway5xxHigh` 348 秒，`CDCLagging` 408 秒。恢复 901 秒，常驻核对和逐行对账差异 0。
+- **order 认了 1226 之后带负载重跑（2026-11-30，`r20261130-051936-2725`，05:19:36 到 05:29:36 UTC，order 在 `d41d053-p4`）**：库 1 上的查询回到 503 `ORDER_SHARD_UNAVAILABLE`（日志里没有 `INTERNAL`），**order 没有被摘除，`MeshEndpointEjected`、`ProbeFailing` 都没有响**；订单库 0 的受理和落库每秒 17 到 19（注入前约 17），支付结果、关单照常。连接数仍停在 184、错误是 1226、`MySQLDown` 不响。
+  告警：`ConsumerDeadLettered` 60 秒，`BreakerOpen`、`OrderLandingBreakerOpen` 154 秒，下单和支付的快速燃烧 245、265 秒，`MySQLConnectionsHigh` 337 秒，`IngressGateway5xxHigh` 360 秒，`CDCLagging` 390 秒。恢复 901 秒，常驻核对和逐行对账差异 0。`expected_alerts` 按这一次的写。
