@@ -5,7 +5,7 @@
 ## 当前状态
 
 - **2026-11-30 约 01:00 UTC（在下一条之后；只动了告警到 Agent 的开关，4b 的进度看下一条）**：**主人要求故障实验先不花 token，Alertmanager 发给诊断 Agent 的第二个地址关掉了**（00:51 UTC 生效，核对过 Alertmanager 加载的配置里没有 `agent.monitoring`）。告警照常发到 `alertsink` 和 Telegram；Agent 的 Pod 还在跑，`/ask` 照常能用。
-  - **开关改成从 `.env` 读**（主人定的）：`.env` 里 `AGENT_WEBHOOK=0`（现在的值）或 `1`，改完运行 `scripts/cluster/monitoring.sh alertmanager` 生效；命令行上的环境变量仍然优先。没写等于 0，不是 0 或 1 脚本报错。这样重跑 `alertmanager` 或 `up` 不会把开关悄悄改回去。改了 `scripts/cluster/monitoring.sh`（`cmd_alertmanager`）和四处提到旧用法的注释、文档。**没有提交。**
+  - **开关改成从 `.env` 读**（主人定的）：`.env` 里 `AGENT_WEBHOOK=0`（现在的值）或 `1`，改完运行 `scripts/cluster/monitoring.sh alertmanager` 生效；命令行上的环境变量仍然优先。没写等于 0，不是 0 或 1 脚本报错。这样重跑 `alertmanager` 或 `up` 不会把开关悄悄改回去。改了 `scripts/cluster/monitoring.sh`（`cmd_alertmanager`）和四处提到旧用法的注释、文档。已提交并推送（`49c3bd0`，之后是改这一句的文档提交）。
   - 验过的：`.env` 里是 0 时下发的结果是关；值是 2 时报错。**`.env` 里写 1 这条路没有在集群上走过**（会重新开始花 token）。
   - **要重新让告警触发诊断时**：把 `.env` 的 `AGENT_WEBHOOK` 改成 1 再运行上面的命令。4b 里盲测 Agent 的场景（`blind: yes`）在开关关着时不会产生诊断记录。
 
