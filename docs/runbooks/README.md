@@ -117,6 +117,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [mysql-down.md](mysql-down.md) | `MySQLDown` |
 | [mysql-replication.md](mysql-replication.md) | `MySQLReplicaSQLThreadStopped`、`MySQLReplicaIOThreadStopped`、`MySQLReplicaLagHigh`、`MySQLReplicaMetricsMissing` |
 | [mysql-connections.md](mysql-connections.md) | `MySQLConnectionsHigh` |
+| [mysql-disk-full.md](mysql-disk-full.md) | 没有专门的告警（节点磁盘告警之后、或应用写入报错时用） |
 | [mysql-backup.md](mysql-backup.md) | `MySQLBackupStale` |
 | [redis-down.md](redis-down.md) | `RedisDown` |
 | [redis-gate-memory.md](redis-gate-memory.md) | `RedisGateMemoryHigh`、`RedisGateMemoryCritical` |

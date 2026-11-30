@@ -56,6 +56,7 @@
 4. **主从切换做了一半或切换之后。** 清单是按序号写死的：切换后 `-1` 成了主库、没有复制状态，`MetricsMissing` 会为它响；而成了从库的 `-0` 不在清单里，没人盯（见规则的问题，报告里写了）。`middleware.sh mysql` 的 `ANOMALY` 行会指出停在哪步，对照[手册](../infra/mysql-switchover.md)“出了岔子怎么看”。
 5. **主键冲突、GTID 对不上让 SQL 线程停住**（上一条里“看得见”的那一种）：第 2 步的错误信息里会有，处理也是重建。
 6. **exporter 读不到复制状态、复制被拆掉**（`MetricsMissing`，推断，没有遇到过）：先看 `mysql_up`，再看 `middleware.sh mysql` 是否报 `neither primary nor replicating`。
+7. **从库的盘写满了**（验过，在临时实例上）：线程显示 ON、不报错，只是静静卡住，上面几条线程状态的告警都不响。处置见 [mysql-disk-full.md](mysql-disk-full.md)。
 
 ## 怎么确认恢复了
 
