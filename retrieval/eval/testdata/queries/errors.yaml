@@ -1,0 +1,208 @@
+# C 类：错误原文。日志里的一行、客户端收到的错误、kubectl 里看到的状态。
+# 主会话 2026-11-30 写的。一部分是底层软件的标准报错（MySQL、Redis、Kafka、Envoy、Kubernetes），
+# 一部分是这个系统自己的错误码。relevant 是主会话按 runbook 的摘要判断的，没有逐条对着全文核对：
+# 评测里某条查询的结果看着比标的更对时，改这里的标注并在 docs/notes/6b-retrieval.md 记一笔。
+- id: c-001
+  type: error
+  author: agent
+  query: "Error 1203 (42000): User app already has more than 'max_user_connections' active connections"
+  relevant:
+    - source: docs/runbooks/mysql-connections.md
+- id: c-002
+  type: error
+  author: agent
+  query: "Error 1040: Too many connections"
+  relevant:
+    - source: docs/runbooks/mysql-connections.md
+    - source: docs/runbooks/mysql-down.md
+- id: c-003
+  type: error
+  author: agent
+  query: "503 STOCK_GATE_UNAVAILABLE"
+  relevant:
+    - source: docs/runbooks/order-gate-memory.md
+    - source: docs/runbooks/breaker.md
+    - source: docs/runbooks/redis-gate-memory.md
+- id: c-004
+  type: error
+  author: agent
+  query: "429 BACKLOGGED Retry-After: 1"
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+- id: c-005
+  type: error
+  author: agent
+  query: "429 READ_BUSY"
+  relevant:
+    - source: docs/runbooks/order-read-busy.md
+- id: c-006
+  type: error
+  author: agent
+  query: "OOM command not allowed when used memory > 'maxmemory'"
+  relevant:
+    - source: docs/runbooks/redis-gate-memory.md
+    - source: docs/runbooks/redis-down.md
+    - source: docs/runbooks/order-gate-memory.md
+- id: c-007
+  type: error
+  author: agent
+  query: "503 UO upstream_reset_before_response_started{overflow}"
+  relevant:
+    - source: docs/runbooks/mesh-overflow.md
+    - source: docs/runbooks/ingress-gateway-5xx.md
+- id: c-008
+  type: error
+  author: agent
+  query: "503 UH no healthy upstream"
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+    - source: docs/runbooks/ingress-gateway-5xx.md
+- id: c-009
+  type: error
+  author: agent
+  query: "Last State: Terminated Reason: OOMKilled Exit Code: 137"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: c-010
+  type: error
+  author: agent
+  query: "CLUSTERDOWN Hash slot not served"
+  relevant:
+    - source: docs/runbooks/redis-cluster.md
+- id: c-011
+  type: error
+  author: agent
+  query: "NOT_ENOUGH_REPLICAS: Messages are rejected since there are fewer in-sync replicas than required"
+  relevant:
+    - source: docs/runbooks/kafka-partitions.md
+    - source: docs/runbooks/kafka-brokers.md
+- id: c-012
+  type: error
+  author: agent
+  query: "LEADER_NOT_AVAILABLE"
+  relevant:
+    - source: docs/runbooks/kafka-partitions.md
+- id: c-013
+  type: error
+  author: agent
+  query: "Replica_SQL_Running: No Last_SQL_Errno: 1062 Duplicate entry for key 'PRIMARY'"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: c-014
+  type: error
+  author: agent
+  query: "Replica_IO_Running: Connecting"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: c-015
+  type: error
+  author: agent
+  query: "Got fatal error 1236 from source when reading data from binary log: 'Could not find first log file name in binary log index file'"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+    - source: docs/runbooks/cdc.md
+- id: c-016
+  type: error
+  author: agent
+  query: "master_link_status:down master_link_down_since_seconds:10800"
+  relevant:
+    - source: docs/runbooks/redis-replication.md
+- id: c-017
+  type: error
+  author: agent
+  query: "-NOQUORUM Not enough available Sentinels to reach the majority"
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+- id: c-018
+  type: error
+  author: agent
+  query: "write /var/lib/...: no space left on device"
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: c-019
+  type: error
+  author: agent
+  query: "etcdserver: mvcc: database space exceeded"
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: c-020
+  type: error
+  author: agent
+  query: "dlq-error header on order.submit.dlq"
+  relevant:
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: c-021
+  type: error
+  author: agent
+  query: "telegram: Bad Request: chat not found"
+  relevant:
+    - source: docs/runbooks/alertmanager-notifications.md
+- id: c-022
+  type: error
+  author: agent
+  query: "Ingestion rate limit exceeded for user"
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: c-023
+  type: error
+  author: agent
+  query: "sending queue is full"
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: c-024
+  type: error
+  author: agent
+  query: "data refused due to high memory usage"
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: c-025
+  type: error
+  author: agent
+  query: "FailedGetExternalMetric unable to get external metric"
+  relevant:
+    - source: docs/runbooks/keda-scaling.md
+- id: c-026
+  type: error
+  author: agent
+  query: "AmbiguousSelector: pods by selector are controlled by multiple HPAs"
+  relevant:
+    - source: docs/runbooks/keda-scaling.md
+- id: c-027
+  type: error
+  author: agent
+  query: "mysqldump: Error 2013: Lost connection to MySQL server during query when dumping table"
+  relevant:
+    - source: docs/runbooks/mysql-backup.md
+- id: c-028
+  type: error
+  author: agent
+  query: "InnoDB: Database was not shut down normally! Starting crash recovery."
+  relevant:
+    - source: docs/runbooks/mysql-down.md
+    - source: docs/runbooks/node-reboot.md
+- id: c-029
+  type: error
+  author: agent
+  query: "Bad file format reading the append only file"
+  relevant:
+    - source: docs/runbooks/redis-down.md
+- id: c-030
+  type: error
+  author: agent
+  query: "recon-hourly job failed with exit code 1"
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: c-031
+  type: error
+  author: agent
+  query: "Back-off restarting failed container mysql in pod mysql-order-0-1"
+  relevant:
+    - source: docs/runbooks/mysql-down.md
+    - source: docs/runbooks/container-memory.md
+- id: c-032
+  type: error
+  author: agent
+  query: "kafka-dual-1 CrashLoopBackOff"
+  relevant:
+    - source: docs/runbooks/kafka-brokers.md
+    - source: docs/runbooks/kafka-partitions.md
