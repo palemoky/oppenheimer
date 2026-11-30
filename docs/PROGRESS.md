@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-- **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在另一个 worktree（`../oppenheimer-lbs`，分支 `phase-10a`）。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群；k6 在跑的时候不在本机跑它的测试。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
+- **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
 - **现在（2026-11-30 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了；之后主人说“lint跑完后提交并推送”，提交并推送了（见“提交”一行）。第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
   - **①订单库的 `MALLOC_ARENA_MAX=4`（做完了）**：`deploy/cluster/mysql/mysql-order-{0,1}.yaml` 加了 `mallocArenaMax: "4"`。渲染结果和线上的比过，只多这一个环境变量。01:08:05 和 01:09:08 UTC 逐个 release 跑 `helm upgrade`（和 `middleware.sh mysql` 同样的参数，没有跑整个脚本，没有碰 `mysql-main`），StatefulSet 先滚从库再滚主库，每个 release 约 45 秒；之后 `durability.sh apply`（都没变）、`status.sh show`（主从角色对、复制追平）、`/proc/1/environ` 里有这个变量。
