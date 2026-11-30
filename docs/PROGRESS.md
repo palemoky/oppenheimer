@@ -6,7 +6,22 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-11-30 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了；之后主人说“lint跑完后提交并推送”，提交并推送了（见“提交”一行）。第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
+- **现在（2026-11-30 约 04:20 UTC，这一条最新；新会话从这里开始）**：**主人回“现在就可以对三个MySQL release做helm upgerade，上线 order 和 payment，然后带负载重跑 s023”。三件都做了；重跑试出一个缺陷（order 不认 1226），代码改了，没有提交、没有上线、没有再验。**
+  - **MySQL 的 `helm upgrade`**（03:08 到 03:10 UTC，`scripts/cluster/middleware.sh mysql`）：三个 release 到第 10 版，五个 Pod 都重启，主从追平、落盘方式没变，hook Job 成功（成功后 Job 被删，日志没有看到），`app` 的上限还是 180、380。只响了 `MeshEndpointEjected` 和 `SLOOrderCreateAvailabilityBurnSlow`（warning），`IngressGateway5xxHigh` 只到 pending。**集群上的 MySQL release 和仓库现在一致，再 `helm upgrade` 不会重启 Pod。**
+  - **order、payment 上线**（03:10 到 03:11 UTC）：`GO_TAGS=faults IMAGE_TAG=1d3cb6d-p4`，只构建、滚动这两个。**现在的镜像：order、payment `1d3cb6d-p4`，gateway、inventory、orderindex `87c0ceb-p4`**（`recon-cron`、`probe` 默认取 order 的 tag 会找不到镜像的事仍然在）。
+  - **`s023` 带负载重跑**（压测 03:11:56 起；`r20261130-034248-9f62`，03:42:48 到 03:52:48 UTC；采样在 `tmp/p4-s023-1130/`，不入库）：
+    - 第 3 项验了：故障期间库 0 的支付结果每秒 3 到 7（注入前约 5）、关单 16 到 19（约 17），库 1 的是 0 和 0.2 到 0.5；积压只在库 1 的分区。表在 ADR-0044 最后。
+    - 第 2 项验了：订单库 1 主库的连接数停在 184，`mysql_up` 一直是 1，**`MySQLDown` 没有响，`MySQLConnectionsHigh` 325 秒响**。
+    - **试出的缺陷**：账号的上限答的是 **1226**，不是 ADR-0045 写的 1203（那是全局变量 `max_user_connections` 的）。order 的 `isServerRefusal` 不认，库 1 上的查询成了 `INTERNAL`，gateway 把 order 摘除，**库 0 的受理从每秒约 18 掉到 2 到 13，`ProbeFailing`（critical）响了**；上一次重跑时库 0 不受影响。也就是第 2 项上线到现在，ADR-0043 的保护在“应用连接顶满”时是失效的。
+    - 修：`services/order/internal/service/shardread.go` 加 1226，新测试 `shardread_refusal_test.go`；order 模块 `make lint test` 过了（停压、`make up` 之后跑的）。**没有跑全仓库的 `make lint test`，没有提交，没有上线，没有重跑验证**（再跑一次 `s023` 要主人同意）。
+    - 恢复（`WAIT_RECON=1`）901 秒回稳态（前两次 306 秒，慢在哪没有查），常驻核对和逐行对账差异 0。
+    - 响过的 critical：`OrderLandingBreakerOpen`、下单和支付的快速、中速燃烧、`IngressGateway5xxHigh`、`ProbeFailing`，都发到了 Telegram（Agent 的开关关着）。
+  - **文档**：ADR-0045 加了“更正”“验证”，ADR-0044 最后一节加了集群上量到的，ADR-0043、两份手册、chart 的注释里的 1203 改成 1226；`s023` 的 `expected_alerts`（`MySQLDown` 换成 `MySQLConnectionsHigh`，加了 `MeshEndpointEjected`、`CDCLagging`）和 `truth.md`、`NOTES.md`；计划文件登记和结果。`chaos-run.sh lint` 过了。
+  - **没有做的**：第 1 项的内存验证（`s027`）。重跑后订单库的常驻内存：主库约 1590 MiB，从库约 900 MiB。
+  - **集群现在**（04:16 看的）：15 个业务 Pod Running、重启 0，MySQL 五个实例 Ready；没有进行中的运行，压测停了，本机 compose 起着。在响的只有下单、支付的中速和慢速燃烧四条（会自己消）。**SKU 用到 13303，下次从 13304 起。** Agent 的 webhook 仍然关着。
+  - **下一步**：①主人说提交就提交这一批（先全仓库 `make lint test`）；②上线 order（带 1226 的修复），主人同意后再重跑一次 `s023`，看库 0 的受理、`MeshEndpointEjected`、`ProbeFailing`，回头改 `expected_alerts`；③`s027` 验从库内存；④下一条“下一步”的④。
+
+- **2026-11-30 约 01:40 UTC（上一条；其中“没有做”“等主人说”“下一步”到这里作废）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了；之后主人说“lint跑完后提交并推送”，提交并推送了（见“提交”一行）。第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
   - **①订单库的 `MALLOC_ARENA_MAX=4`（做完了）**：`deploy/cluster/mysql/mysql-order-{0,1}.yaml` 加了 `mallocArenaMax: "4"`。渲染结果和线上的比过，只多这一个环境变量。01:08:05 和 01:09:08 UTC 逐个 release 跑 `helm upgrade`（和 `middleware.sh mysql` 同样的参数，没有跑整个脚本，没有碰 `mysql-main`），StatefulSet 先滚从库再滚主库，每个 release 约 45 秒；之后 `durability.sh apply`（都没变）、`status.sh show`（主从角色对、复制追平）、`/proc/1/environ` 里有这个变量。
     - 影响：每个库的主库各不可写约 20 秒。`mysql_up` 三个实例各有一两个点是 0。**`IngressGateway5xxHigh`（critical）01:14:33 响了约一分钟**（01:09:33 起 pending；只有探针流量，5 分钟窗口里几个 503 就过 1%），发到了 Telegram（Agent 的开关关着，没有触发诊断）；`MySQLDown`、`OrderLandingBreakerOpen` 只到 pending。业务 Pod 没有重启。**没有看探针失败了几轮。**
     - 重启后常驻内存 760 到 815 MiB（重启前 2081 到 2434；缓冲池还没填满），**`ContainerMemoryNearLimit` 消了**，注入和恢复不用再带 `CHAOS_STEADY_SKIP=alerts`（下次注入前看一眼确认）。

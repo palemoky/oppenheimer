@@ -17,4 +17,4 @@ recover:
     - 脚本在订单库 1 的主库上先 KILL 排队的那个会话、再 KILL 占着元数据锁的那个；到 duration 两个都自己结束
     - 挂住的语句随后各自执行或者已经被客户端放弃，连接数回落要几十秒
     - 连接数顶到上限的话脚本自己的连接也可能进不去（root 多一个保留的名额），那时等 duration 到
-expected_alerts: [ConsumerDeadLettered, MySQLDown, BreakerOpen, OrderLandingBreakerOpen, IngressGateway5xxHigh, SLOOrderCreateAvailabilityBurnFast, SLOOrderPayAvailabilityBurnFast]
+expected_alerts: [ConsumerDeadLettered, MySQLConnectionsHigh, MeshEndpointEjected, CDCLagging, BreakerOpen, OrderLandingBreakerOpen, IngressGateway5xxHigh, SLOOrderCreateAvailabilityBurnFast, SLOOrderPayAvailabilityBurnFast]

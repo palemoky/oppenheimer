@@ -39,7 +39,7 @@ mysqld:
   # 留给应用以外的连接的个数（ADR-0045）：应用账号 app 的 MAX_USER_CONNECTIONS = maxConnections - reservedConnections，
   # 由建账号的 hook Job 设（files/accounts.sh），改了之后 helm upgrade 一次就生效，不用重启实例。
   # 这一个实例上所有服务共用 app 这一个账号，所以它是“所有应用连接加起来”的上限：应用把连接顶满时撞到的是这个数
-  # （错误 1203），剩下的留给 exporter（最多 3 个）、复制、CDC、备份和进去排查的人。没有它的时候顶满的是 max_connections，
+  # （错误 1226；1203 是全局变量 max_user_connections 的，不是这个），剩下的留给 exporter（最多 3 个）、复制、CDC、备份和进去排查的人。没有它的时候顶满的是 max_connections，
   # exporter 自己也连不进去，指标断掉，MySQLConnectionsHigh 看不见、响的是 MySQLDown（2026-11-28 的 s023、s028）。
   # 0 表示不限（应用可以用到 max_connections）。
   reservedConnections: 20

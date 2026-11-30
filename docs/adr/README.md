@@ -71,4 +71,4 @@
 | [0042](0042-longer-base-ejection-time.md) | 边车的基础摘除时间从 5 秒加到 30 秒：5 秒圈不住“活着但慢”的副本（倍数每秒减一，摘除没有记性）；代价是误摘的后果变成 6 倍，所以不该算服务失败的错误不能是 5xx | 已采纳 |
 | [0043](0043-shard-read-degrade.md) | 一个订单库的主库不通时，它上面的查询答降级错误而不是 5xx：读的时限比调用方边车的路由超时短、失败答 `ORDER_SHARD_UNAVAILABLE`、每个库一个熔断器；否则流量低时调用方会把整个 order 摘掉 | 已采纳 |
 | [0044](0044-submit-partitions-follow-shards.md) | 落库消息的分区跟着订单库走（`分区 = slot % 分区数`）：一个订单库不可用时，原地重试的消息只卡住它自己的分区，另一个库的落库和受理不受牵连；2026-11-30 起支付结果、延迟关单两个 topic 也这样分 | 已采纳 |
-| [0045](0045-app-account-connection-cap.md) | 应用账号 `app` 的连接数设上限（`max_connections − 20`）：应用把连接顶满时撞到的是账号的上限（1203），exporter、复制和人还连得上，`MySQLConnectionsHigh` 才看得见；没选每个服务一个账号 | 已采纳 |
+| [0045](0045-app-account-connection-cap.md) | 应用账号 `app` 的连接数设上限（`max_connections − 20`）：应用把连接顶满时撞到的是账号的上限（1226），exporter、复制和人还连得上，`MySQLConnectionsHigh` 才看得见；没选每个服务一个账号 | 已采纳 |

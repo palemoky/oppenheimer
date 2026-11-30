@@ -39,4 +39,7 @@
   恢复（`WAIT_RECON=1`）306 秒回稳态，连接数回到 30，常驻核对和逐行对账都无差异。标了 `blind: yes`。
 - **ADR-0044 上线之后带负载重跑（2026-11-29，`r20261129-164813-8981`，16:48 到 16:58 UTC）**：订单库 0 的用户不再受牵连：受理和落库都是每秒 23 到 25，没有 `stale` 的 429；`order.submit` 只有订单库 1 的两个分区（1、3）停住。
   **所以“好库的落库也几乎停了”不再是这个场景的证据**；订单库 1 一侧的证据和告警不变。恢复 306 秒，常驻核对和逐行对账差异 0。
-
+- **`app` 账号有了连接上限之后带负载重跑（2026-11-30，`r20261130-034248-9f62`，03:42:48 到 03:52:48 UTC；ADR-0045，支付结果和延迟关单也按库分区了）**：
+  连接数停在 184（`app` 的 180），新连接报的是 **1226**（不是 1040，也不是 1203）；`mysql_up` 一直是 1，**`MySQLDown` 不再响，换成 `MySQLConnectionsHigh`**（325 秒）。上面“连接数涨到 `max_connections`（200）、1040”的证据要按这个读。
+  订单库 0 的支付结果和关单不受牵连。但这一次 order 不认 1226，库 1 上的查询成了 `INTERNAL`，gateway 把 order 摘除了（`MeshEndpointEjected` 78 秒），库 0 的受理掉到每秒 2 到 13，`ProbeFailing`（critical，384 秒）响了：这是当时代码的缺陷，已经改了（`isServerRefusal` 加 1226），**改了之后没有重跑**，所以 `expected_alerts` 里没有写 `ProbeFailing`，`MeshEndpointEjected` 修了之后多半也不响，下次重跑时核对。
+  其余告警的时刻：`ConsumerDeadLettered` 48 秒，`OrderLandingBreakerOpen` 142 秒，下单和支付的快速燃烧 203、223 秒，`IngressGateway5xxHigh` 348 秒，`CDCLagging` 408 秒。恢复 901 秒，常驻核对和逐行对账差异 0。
