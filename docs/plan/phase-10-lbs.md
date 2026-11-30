@@ -22,13 +22,24 @@
 
 ## 任务
 
-- [ ] 选定方向和场景边界，写设计文档和 ADR（空间索引选哪一种、放弃了什么）
-- [ ] 数据：门店、配送范围、骑手的表结构和模拟数据生成器（位置分布要有商圈式的聚集，均匀分布测不出热点）
-- [ ] location 服务：附近的门店查询、配送范围判断；对外接口先改 OpenAPI 规范
-- [ ] 骑手位置上报的写入链路和位置索引，过期清理
-- [ ] 派单：就近匹配、骑手的占用与释放、超时未接单的改派，全流程幂等
-- [ ] 接入下单链路：下单时校验配送范围；location 不可用时的降级（按 1d 的做法登记开关）
+2026-11-30 拆成两段（原因见 `PROGRESS.md` 的计划变更记录）：10a 不碰现有的服务、不上集群，和 4b 并行；10b 等 4b 的带负载实验做完。10a 的规格在 [设计 10a](../design/10a-lbs.md)。
+
+### 10a：独立部分（分支 `phase-10a`，在 MacBook 上开发）
+
+- [x] 设计文档和 ADR 经主人确认（[设计 10a](../design/10a-lbs.md)、[ADR-0046](../adr/0046-spatial-index.md)；2026-11-30 主人确认，第 9 节的六件事都按建议）
+- [ ] proto、`services/location` 的骨架、迁移、`go.work`；门店、配送范围、骑手的模拟数据生成器（位置分布要有商圈式的聚集，均匀分布测不出热点）
+- [ ] 附近的门店：全表扫描和 GeoHash 前缀，对拍测试；再加 MySQL 空间索引、H3、Redis GEO 三种对比实现和基准
+- [ ] 配送范围判断：点在多边形内，进程内缓存和按版本的增量刷新
+- [ ] 骑手位置上报的写入链路、位置索引、过期清理，`NearbyRiders`
 - [ ] 指标和链路按现有规范接入（坐标、门店号、骑手号不进指标标签）
+- [ ] 基准的数字填进 ADR-0046，面试考点补进本文件，写清 10b 要接的点
+
+### 10b：接入和上集群（4b 的带负载实验做完之后）
+
+- [ ] gateway 的路由：对外接口先改 OpenAPI 规范
+- [ ] 接入下单链路：下单时校验配送范围；location 不可用时的降级（按 1d 的做法登记开关）
+- [ ] 派单：就近匹配、骑手的占用与释放、超时未接单的改派，全流程幂等（由 Fable 编写或评审；派单的状态并进订单状态机还是单独成表，写 ADR）
+- [ ] 上集群：chart 的 values、边车的出站路由和时限、`redis-geo`
 - [ ] 压测：附近查询的读压测、位置上报的写压测、高峰期派单；故障实验：位置索引所在的 Redis 不可用、派单进行中杀掉服务
 
 ## 验收标准
@@ -41,3 +52,24 @@
 ## 面试考点
 
 GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合、52 位的 GeoHash）和 `GEOSEARCH` 的复杂度；R 树、四叉树、S2、H3 各自的特点和适用场景；“附近的人”怎样设计；海量位置上报的写入链路；派单的并发控制与全局最优（贪心和批量匹配的取舍）；地理围栏；按地理位置分片与热点区域；打车和配送在派单上的区别（司机接完一单才空闲，骑手可以顺路带多单）；动态调价的思路（按格子统计供需比）。
+
+## 10a 断点
+
+10a 和 4b 并行，`docs/PROGRESS.md` 由 4b 的线更新，10a 的断点只写在这里。接手的 Agent 先读 `AGENTS.md`，再读这一节和 [设计 10a](../design/10a-lbs.md)。
+
+**规矩**
+
+- **在 MacBook 上做**（主人 2026-11-30 定的：Mac mini 要发压，不和它抢资源），分支 `phase-10a`。不改 `services/` 下现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`、`docs/PROGRESS.md`；`deploy/compose/docker-compose.yml` 只加 `redis-geo` 一个服务。要给 `pkg/` 加东西时停下来，在 4b 的线上加（已知的一处：`pkg/errx` 里 location 的降级原因码）。
+- MacBook 上没有 k6，“k6 在跑时不跑测试”的规矩在这里不适用。依赖用 MacBook 自己的 compose（`make up-core`；它 11-21 之后没有再用过，数据卷是旧的，起不来就 `make down-volumes` 重建，这台机器上没有要保留的数据）。只验证这个模块：`make test MODULES=$PWD/services/location`。`./bin` 不入库，先 `make tools`。
+- **10a 不碰集群**：MacBook 上不运行 `scripts/cluster/` 下的东西、不 `kubectl`、不推镜像。集群的操作端是 Mac mini，4b 的实验在那边进行。
+- 基准的数字写明是 MacBook（M5，32GB）上量的。
+- 分支是从 `phase-4b` 开的（基于 `2f5e1fb`）。要 4b 的新提交时 `git fetch` 后变基到 `origin/phase-4b`；PR 22 合并后变基到 `main`。
+- ADR 的号取之前先 `git fetch`，看 `origin/phase-4b` 上用到了几号（0045 就是这样被 4b 先占的）。
+
+**2026-11-30 约 01:50 UTC**
+
+- 做了：主人确认把 10a 提前；开了 worktree 和分支（基于 `2f5e1fb`）；写了设计文档和 ADR-0046 的草稿、ADR 索引的一行、本文件的拆分。`phase-4b` 的工作区里改了 `PROGRESS.md`（指针和计划变更）和 `ROADMAP.md`（状态列）。**都没有提交。**
+- 查过的版本：`uber/h3-go` v4.6.0（发布说明写主包是纯 Go 的；导入路径和最低 Go 版本没有核对）、`mmcloughlin/geohash` v0.10.0、`golang/geo` 只有伪版本。还没有登记到 `versions.md`（引入时登记）。
+- 约 02:10 UTC 主人回：六条都按建议做；10a 改在 MacBook 上开发。设计文档、ADR（已采纳）、本文件跟着改了。
+- **停在**：设计确认了，代码一行没写。
+- **下一步（在 MacBook 上）**：`git fetch && git switch phase-10a`，`make tools`，`make up-core`；然后做第 2 项：proto（`api/proto/oppenheimer/location/v1`，`make proto`）、`services/location` 的骨架和迁移、`go.work` 加一行、compose 加 `redis-geo`、数据生成器。引入 `uber/h3-go` 时先看它 `go.mod` 里的导入路径和最低 Go 版本，登记到 `docs/infra/versions.md`。
