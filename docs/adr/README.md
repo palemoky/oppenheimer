@@ -72,4 +72,4 @@
 | [0043](0043-shard-read-degrade.md) | 一个订单库的主库不通时，它上面的查询答降级错误而不是 5xx：读的时限比调用方边车的路由超时短、失败答 `ORDER_SHARD_UNAVAILABLE`、每个库一个熔断器；否则流量低时调用方会把整个 order 摘掉 | 已采纳 |
 | [0044](0044-submit-partitions-follow-shards.md) | 落库消息的分区跟着订单库走（`分区 = slot % 分区数`）：一个订单库不可用时，原地重试的消息只卡住它自己的分区，另一个库的落库和受理不受牵连；2026-11-30 起支付结果、延迟关单两个 topic 也这样分 | 已采纳 |
 | [0045](0045-app-account-connection-cap.md) | 应用账号 `app` 的连接数设上限（`max_connections − 20`）：应用把连接顶满时撞到的是账号的上限（1226），exporter、复制和人还连得上，`MySQLConnectionsHigh` 才看得见；没选每个服务一个账号 | 已采纳 |
-| [0047](0047-inventory-db-unavailable-is-degraded.md) | inventory 唯一的库连不上时答降级错误 `INVENTORY_UNAVAILABLE` 而不是 `INTERNAL`：两个副本一样坏时摘除没有地方可挪流量，只会在库恢复后多挡 30 秒（实测库停 12 秒、业务失败 50 秒）；0046 在分支 `phase-10a` 上 | 已采纳 |
+| [0047](0047-inventory-db-unavailable-is-degraded.md) | inventory 唯一的库连不上时答降级错误 `INVENTORY_UNAVAILABLE` 而不是 `INTERNAL`：两个副本一样坏时摘除没有地方可挪流量，只会在库恢复后多挡 30 秒（实测库停 12 秒、业务失败 50 秒）；光改错误码不够（连着旧 Pod 的连接是挂住的，边车先超时），要自己设比边车短的时限加熔断器，改完实测不再被摘除；0046 在分支 `phase-10a` 上 | 已采纳 |

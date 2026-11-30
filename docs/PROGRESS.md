@@ -6,7 +6,15 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-11-30 约 15:30 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，inventory 改成返回降级错误”。都做了，提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**
+- **现在（2026-11-30 约 16:25 UTC，这一条最新；新会话从这里开始）**：**主人先回“上线 inventory 并重做验证，payment 和 orderindex 也改”，看到第一版没有用之后回“第二步可以先跑下对比一下效果看看”。都做了。这一轮的代码和文档都没有提交；线上的 inventory 是没有提交的代码构建出来的临时镜像。**
+  - **PR 22 在 `c16d105` 上 CI 33 项全过**（`ci-watcher` 报的，主会话核对了）。
+  - **结论：光改错误码没有用，加了访问库的时限和熔断器之后有用。** 三次同样的实验（带账本压测、强制删 `mysql-main` 的 Pod、Pod 12 秒回来）的对照在 ADR-0047 的“两版和量到的”，过程在计划文件 T5 的 4a 下面。第二版：inventory 0 次被摘除，查库存和下单的失败从约 50 秒降到和库不在的时间差不多，失败请求 8821 → 3368；三轮的 `wait-quiet`、对账、`load verify` 都过。
+  - **改了没有提交的**（`git status`，16 个路径）：`pkg/mysqlx/unavailable.go` 和测试（新）、`pkg/errx`（两个新的降级原因码）、inventory 的 `dbunavailable.go`、`service.go`、`gate.go` 和测试、payment 的 `service.go`、orderindex 的 `service.go`、`api/openapi/gateway.yaml`、`test/k6/lib/metrics.js`、gateway 的两个测试、ADR-0047 和索引、计划文件、本文件。全仓库 `make lint test` 过了（75 个包）。`make openapi` 跑过，生成的文件没有变化。
+  - **线上的镜像**：inventory `c16d105-dirty-20261130153819-p4`（**临时构建，对应没有提交的代码；提交之后要用正式的 tag 重新构建、滚动一次**），order `d41d053-p4`，payment `1d3cb6d-p4`，gateway、orderindex `87c0ceb-p4`，cdc `76aa917`，agent `2ad4fab`。payment、orderindex 的改动没有上线。
+  - **集群现在**（16:20 看的）：五个 MySQL 实例 1/1；探针起回来了，压测停了，本机 compose 起着；在响的应当只有几条会自己消的 SLO 燃烧告警和 `MeshEndpointEjected`（payment、orderindex 的），没有再看一眼。**SKU 下次从 13504 起。** Agent 的 webhook 仍然关着。
+  - **下一步**：①主人说提交、推送就做，之后用正式的 tag 重新构建并滚动 inventory；②payment、orderindex 照第二版做（建议把 `dbCall` 提成三个服务共用的；payment 是资金的代码，由 Fable 写），做完上线、再验一次；③第二版的时限是按路由超时写死的，补一个核对两处的测试；④T5 后一半（手工切换），等主人有一个小时能在场；⑤12 月 3 日前后看订单库内存的基线；⑥阶段 6：Agent 的轮数上限和提示词。
+
+- **2026-11-30 约 15:30 UTC（上一条；其中“没有上线”“下一步”到这里作废）**：**主人回“提交并推送，inventory 改成返回降级错误”。都做了，提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**
   - **提交并推送**：`4a91618`（上一条的文档）。
   - **inventory 的库连不上时答降级错误**：[ADR-0047](adr/0047-inventory-db-unavailable-is-degraded.md)（编号跳过 0046：它在分支 `phase-10a` 上）。`services/inventory/internal/service/dbunavailable.go` 加 `toStatus` 里的一个分支；连接一级的错误和 1040、1053、1203、1226 答 `INVENTORY_UNAVAILABLE`，库答复的别的错误仍是 `INTERNAL`，请求自己取消、超时的排在前面。单元测试 `dbunavailable_test.go`（16 个情形，错误是构造的）。`go.mod` 里 `go-sql-driver/mysql` 从间接依赖变成直接依赖。全仓库 `make lint test` 过了（75 个包）。
     - **没有上线**（集群上的 inventory 仍是 `43c3e9b-p4`，只带闸门对账的改动）。**没有在集群上验**：要上线后再做一次带负载强制删 `mysql-main` 的 Pod，看业务失败的时间是不是从约 50 秒降到和库不在的时间（12 秒）差不多。两件都要主人说。

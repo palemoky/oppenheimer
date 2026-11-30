@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -15,6 +16,8 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
+	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/orderindex/internal/store"
 )
 
@@ -69,6 +72,13 @@ func (s *Service) ListMerchantOrders(ctx context.Context, req *orderindexv1.List
 		Limit:         size + 1,
 	})
 	if err != nil {
+		// 索引库连不上（连接一级的错误、库明确说现在不接待）：降级错误，不让调用方的边车把 orderindex 摘除（ADR-0047）。
+		// 别的错误原样往上返回，由拦截器映射成 INTERNAL。
+		if mysqlx.Unavailable(err) {
+			slog.WarnContext(ctx, "order index database unavailable, degrading", "merchant_id", req.GetMerchantId(), "error", err)
+			otelx.SetReason(ctx, errx.ReasonOrderIndexUnavailable)
+			return nil, errx.Degraded(errx.ReasonOrderIndexUnavailable, "merchant order list unavailable, retry later")
+		}
 		return nil, fmt.Errorf("list merchant orders: %w", err)
 	}
 	resp := &orderindexv1.ListMerchantOrdersResponse{}

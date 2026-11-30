@@ -15,6 +15,7 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/payment/internal/store"
 )
@@ -177,6 +178,14 @@ func (s *Service) internal(ctx context.Context, op string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
 		s.logger.WarnContext(ctx, "dependency timed out", "op", op, "error", err)
 		return status.Error(codes.Unavailable, "a dependency timed out, retry later")
+	}
+	// 自己的库连不上（连接一级的错误、库明确说现在不接待）：降级错误，不让调用方的边车把 payment 摘除（ADR-0047）。
+	// “什么都没有发生”对建支付单不一定成立（提交的应答丢了时可能已经建了）；一个订单只有一张支付单，
+	// 用户重试时走的是开头“先查本地”的那条路，拿到的是已有的那一张。
+	if mysqlx.Unavailable(err) {
+		s.logger.WarnContext(ctx, "payment database unavailable, degrading", "op", op, "error", err)
+		otelx.SetReason(ctx, errx.ReasonPaymentUnavailable)
+		return errx.Degraded(errx.ReasonPaymentUnavailable, "payment service unavailable, retry later")
 	}
 	s.logger.ErrorContext(ctx, "internal error", "op", op, "error", err)
 	return status.Error(codes.Internal, "internal error")

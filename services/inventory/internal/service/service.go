@@ -60,6 +60,9 @@ type Service struct {
 	// 写路径和所有内部决策（Reserve、Confirm、Release、对账、闸门）一律读库，不经过它。
 	stockCache    *cache.Cache[*inventoryv1.GetStockResponse]
 	stockCacheTTL time.Duration
+
+	// dbBreaker 是请求路径上访问库的熔断器（见 dbCall）。后台任务（应用增量、闸门对账）不经过它。
+	dbBreaker *breaker.Breaker
 }
 
 // Option 是 New 的可选配置。
@@ -122,6 +125,7 @@ func New(st *store.Store, gate *stockgate.Gate, logger *slog.Logger, opts ...Opt
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.dbBreaker = s.newDBBreaker()
 	return s
 }
 
@@ -460,7 +464,14 @@ func (s *Service) lookupStock(ctx context.Context, skuID int64) (*inventoryv1.Ge
 
 // loadStock 从库里读库存，转成响应。
 func (s *Service) loadStock(ctx context.Context, skuID int64) (*inventoryv1.GetStockResponse, bool, error) {
-	stock, found, err := s.store.GetStock(ctx, skuID)
+	var (
+		stock store.Stock
+		found bool
+	)
+	err := s.dbCall(ctx, dbTimeout, func(ctx context.Context) (err error) {
+		stock, found, err = s.store.GetStock(ctx, skuID)
+		return err
+	})
 	if err != nil || !found {
 		return nil, false, err
 	}
@@ -485,13 +496,16 @@ func (s *Service) stockResult(ctx context.Context, skuID int64, resp *inventoryv
 	return resp, nil
 }
 
-// inTx 执行事务，遇到死锁时整体重试，原因见 defaultTxRetry。
+// inTx 执行事务，遇到死锁时整体重试，原因见 defaultTxRetry。整个过程（连同重试）经过 dbCall：
+// 库连不上或者挂住时在 dbTimeout 内返回 errDBUnavailable，不等到调用方边车的超时。
 func (s *Service) inTx(ctx context.Context, fn func(*store.Tx) error) error {
-	return retry.Do(ctx, s.txRetry, func(ctx context.Context, attempt int) error {
-		if attempt > 1 {
-			s.logger.WarnContext(ctx, "transaction deadlocked, retrying", "attempt", attempt)
-		}
-		return s.store.InTx(ctx, fn)
+	return s.dbCall(ctx, dbTimeout, func(ctx context.Context) error {
+		return retry.Do(ctx, s.txRetry, func(ctx context.Context, attempt int) error {
+			if attempt > 1 {
+				s.logger.WarnContext(ctx, "transaction deadlocked, retrying", "attempt", attempt)
+			}
+			return s.store.InTx(ctx, fn)
+		})
 	})
 }
 
@@ -510,18 +524,19 @@ func (s *Service) toStatus(ctx context.Context, op string, err error, attrs ...a
 		// 排在取消、超时之前：闸门的调用因为这个请求的时限到了而失败，多半是 Redis 慢或连不上，照样算降级。
 		s.logger.WarnContext(ctx, "stock gate operation failed", append([]any{"op", op, "error", err.Error()}, attrs...)...)
 		return errx.Degraded(errx.ReasonStockGateUnavailable, "stock gate unavailable, retry later")
+	case errors.Is(err, errDBUnavailable), mysqlx.Unavailable(err):
+		// 库用不了（见 dbCall）：降级错误，不让调用方的边车把 inventory 摘除。
+		// 排在取消、超时之前：errDBUnavailable 里包着的超时是 dbCall 自己的时限，调用方还在等
+		// （调用方自己取消或超时的时候 dbCall 原样返回，不包这一层，落到下面两条）。
+		// 对 Reserve、Confirm、Release 来说“什么都没有发生”不一定成立（提交的应答丢了时事务可能已经提交）；
+		// 它们的调用方本来就把没有认出来的错误当成结果未知、带同一个订单号重试，操作是幂等的。
+		s.logger.WarnContext(ctx, "inventory database unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
+		otelx.SetReason(ctx, errx.ReasonInventoryUnavailable)
+		return errx.Degraded(errx.ReasonInventoryUnavailable, "inventory unavailable, retry later")
 	case errors.Is(err, context.Canceled):
 		return status.Error(codes.Canceled, "request canceled")
 	case errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
-	case isDBUnavailable(err):
-		// 库连不上（见 isDBUnavailable）：降级错误，不让调用方的边车把 inventory 摘除。
-		// 对 Reserve、Confirm、Release 来说“什么都没有发生”不一定成立（提交的应答丢了时事务可能已经提交）；
-		// 它们的调用方本来就把没有认出来的错误当成结果未知、带同一个订单号重试，操作是幂等的。
-		// 排在取消、超时之后：请求自己的时限到了时按调用方的原因作答，说明不了库的状态。
-		s.logger.WarnContext(ctx, "inventory database unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
-		otelx.SetReason(ctx, errx.ReasonInventoryUnavailable)
-		return errx.Degraded(errx.ReasonInventoryUnavailable, "inventory unavailable, retry later")
 	}
 	s.logger.ErrorContext(ctx, "inventory operation failed", append([]any{"op", op, "error", err.Error()}, attrs...)...)
 	return status.Error(codes.Internal, "internal error")

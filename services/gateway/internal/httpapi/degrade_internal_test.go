@@ -65,6 +65,8 @@ func TestEveryOperationDocuments503(t *testing.T) {
 		errx.ReasonOrderQueueUnavailable,
 		errx.ReasonOrderUnavailable,
 		errx.ReasonArchiveUnavailable,
+		errx.ReasonPaymentUnavailable,
+		errx.ReasonOrderIndexUnavailable,
 		errx.ReasonFeatureDisabled,
 	} {
 		if !strings.Contains(resp.Description, "`"+code+"`") {
