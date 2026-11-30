@@ -4,7 +4,9 @@
 
 ## 当前状态
 
-- **现在（2026-11-30 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了，都没有提交；第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
+- **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在另一个 worktree（`../oppenheimer-lbs`，分支 `phase-10a`）。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群；k6 在跑的时候不在本机跑它的测试。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
+
+- **现在（2026-11-30 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了；之后主人说“lint跑完后提交并推送”，提交并推送了（见“提交”一行）。第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
   - **①订单库的 `MALLOC_ARENA_MAX=4`（做完了）**：`deploy/cluster/mysql/mysql-order-{0,1}.yaml` 加了 `mallocArenaMax: "4"`。渲染结果和线上的比过，只多这一个环境变量。01:08:05 和 01:09:08 UTC 逐个 release 跑 `helm upgrade`（和 `middleware.sh mysql` 同样的参数，没有跑整个脚本，没有碰 `mysql-main`），StatefulSet 先滚从库再滚主库，每个 release 约 45 秒；之后 `durability.sh apply`（都没变）、`status.sh show`（主从角色对、复制追平）、`/proc/1/environ` 里有这个变量。
     - 影响：每个库的主库各不可写约 20 秒。`mysql_up` 三个实例各有一两个点是 0。**`IngressGateway5xxHigh`（critical）01:14:33 响了约一分钟**（01:09:33 起 pending；只有探针流量，5 分钟窗口里几个 503 就过 1%），发到了 Telegram（Agent 的开关关着，没有触发诊断）；`MySQLDown`、`OrderLandingBreakerOpen` 只到 pending。业务 Pod 没有重启。**没有看探针失败了几轮。**
     - 重启后常驻内存 760 到 815 MiB（重启前 2081 到 2434；缓冲池还没填满），**`ContainerMemoryNearLimit` 消了**，注入和恢复不用再带 `CHAOS_STEADY_SKIP=alerts`（下次注入前看一眼确认）。
@@ -17,10 +19,11 @@
   - **③支付结果、延迟关单按库分区（代码写了，没有上线）**：ADR-0044 最后一节“支付结果和延迟关单也按库分区（2026-11-30）”。
     - 改动：`pkg/sharding`（`OrderPartition`、`Router.CheckPartitions`，`order.submit` 也改成调它）；`pkg/outbox`（`RelayConfig.Partition`，发送时由 topic 和 key 现算分区，outbox 表没有动）；`api/eventx`（`ParseOrderKey`）；`services/order`（`closePartition`、`Config.CloseDelayPartitions`；`main.go` 启动时读两个 topic 的分区数，延迟关单的交给 `service.New` 核对、支付结果的直接核对，不满足拒绝启动）；`services/payment`（`paymentEventsPartitioner` 接到中继上）。
     - 测试：`services/order/internal/service/shard_partition_test.go`（两个对着真的 Kafka、MySQL、Redis 的隔离测试，**反向验过**：关掉指定分区后好库的订单 30 秒内已支付 0/120、关单 14/120）、`pkg/sharding`、`pkg/outbox`、payment 的 `main_test.go` 各有新用例。
-    - **没有做的**：没有提交（主人没有说）；没有上线（要提交后构建 order、payment 两个镜像并滚动，新旧并存是安全的，理由在 ADR 里）；没有在集群上量（要带负载重跑 `s023`，要主人同意）。
+    - **没有做的**：没有上线（要提交后构建 order、payment 两个镜像并滚动，新旧并存是安全的，理由在 ADR 里）；没有在集群上量（要带负载重跑 `s023`，要主人同意）。
   - **验证**：`make lint test` 全过（lint 12 个模块 0 问题，测试 75 个包 ok，带 `-race`，本机 compose 起着、k6 没在跑）；`make rules-test` 过了，规则已下发（`monitoring.sh rules`，只改了注释和 `MySQLDown` 的说明文字）。
+  - **提交**：`cd980b5`（订单库的 arena）、`0f8600e`（`app` 账号的上限）、`1d3cb6d`（两个 topic 按库分区）、`2f5e1fb`（文档），推送到 `phase-4b`。PR 22 在 `2f5e1fb` 上 CI 33 项全过（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）；耗时比平时长一些（faults 7 分 32 秒、e2e 6 分 7 秒、gateway 的测试 3 分 18 秒），没有查原因。之后是记录这一句的文档提交。`go.work.sum` 被工具改了 70 多行，和这次无关，还原了没有提交。
   - **集群现在**（01:20 看的）：15 个业务 Pod Running、重启 0；MySQL 五个实例 Ready（四个订单库的是 01:08 到 01:10 新起的）；没有进行中的运行，压测停了；本机 compose 起着。在响的应当只有 Watchdog；`SLOOrderCreateAvailabilityBurnSlow` 在 pending（第 1 条的重启留下的，会自己消）。Agent 的 webhook 仍然关着（下一条）。SKU 没有用，下次仍从 13284 起。
-  - **下一步**：①主人说提交就提交（三件事建议分三个提交）；②主人定什么时候 `helm upgrade` 三个 MySQL release（会滚动五个 Pod）；③提交后上线 order、payment（主人同意后），再带负载重跑 `s023`，一次验三件事：好库的支付和关单不受牵连、应用撞到的是 1203 且 `MySQLConnectionsHigh` 看得见、（另跑 `s027`）从库内存；④上一条的②到⑦里没有动的：`s020` 低流量情形、`make cluster-fault` 的 B、G、`s022` 重跑、B5 第三档、盲测。
+  - **下一步**：①（已提交）；②主人定什么时候 `helm upgrade` 三个 MySQL release（会滚动五个 Pod）；③提交后上线 order、payment（主人同意后），再带负载重跑 `s023`，一次验三件事：好库的支付和关单不受牵连、应用撞到的是 1203 且 `MySQLConnectionsHigh` 看得见、（另跑 `s027`）从库内存；④上一条的②到⑦里没有动的：`s020` 低流量情形、`make cluster-fault` 的 B、G、`s022` 重跑、B5 第三档、盲测。
 
 - **2026-11-30 约 01:00 UTC（在下一条之后；只动了告警到 Agent 的开关，4b 的进度看下一条）**：**主人要求故障实验先不花 token，Alertmanager 发给诊断 Agent 的第二个地址关掉了**（00:51 UTC 生效，核对过 Alertmanager 加载的配置里没有 `agent.monitoring`）。告警照常发到 `alertsink` 和 Telegram；Agent 的 Pod 还在跑，`/ask` 照常能用。
   - **开关改成从 `.env` 读**（主人定的）：`.env` 里 `AGENT_WEBHOOK=0`（现在的值）或 `1`，改完运行 `scripts/cluster/monitoring.sh alertmanager` 生效；命令行上的环境变量仍然优先。没写等于 0，不是 0 或 1 脚本报错。这样重跑 `alertmanager` 或 `up` 不会把开关悄悄改回去。改了 `scripts/cluster/monitoring.sh`（`cmd_alertmanager`）和四处提到旧用法的注释、文档。已提交并推送（`49c3bd0`，之后是改这一句的文档提交）。
@@ -1665,6 +1668,7 @@
 | 2026-11-17 | 3b 的“从 OpenAPI 规范生成客户端”评估的结论是不生成 | 主人确认。手写的结构是对规范的第二次独立解读，见 ADR-0031 |
 | 2026-11-18 | 路线图增加两个可选阶段：阶段 10 LBS、阶段 7 推荐，计划文件只到里程碑粒度；`GOALS.md` 核心目标加第 8 条 | 主人要求：都是现实系统里比较核心的功能方向。场景和边界（LBS 定为同城配送、推荐只做工程不做算法、数据都是模拟的）是主会话拟的，**主人还没有看过** |
 | 2026-11-18 | 没做的阶段按关联重排并**重新编号**（计划文件跟着改名，文档里的引用全部改成新号）：eBPF 9→5，诊断 Agent 5→6（5a、5b、5c 变成 6a、6b、6c），推荐 11→7，优惠券 6→8，风控 7→9，LBS 仍是 10，Rust 8→11。阶段 0 到 4 不变。推荐拆成 7a 入门和 7b 按需深入；6b 的检索按可复用来设计，推荐接着用；LBS 的场景维持同城配送，不做打车 | 主人要求：推荐先做入门，Agent 和推荐重合的部分复用，关联紧的阶段放在一起，编号和顺序一致。**这一天之前的提交信息、PR 和会话里说的阶段 5 到 11 是旧号**，本文件里更早的记录已经改成新号。理由见 `ROADMAP.md` 的顺序说明、阶段 7 和 10 的计划文件 |
+| 2026-11-30 | 阶段 10（LBS）拆成 10a、10b，10a 提前到和 4b 并行：设计和 ADR、数据和生成器、附近的门店、配送范围判断、骑手位置上报、本机基准；10b（gateway 的路由、接入下单链路、派单、上集群、压测和故障实验）等 4b 的带负载实验做完。优惠券、风控不并行 | 主人提出：故障注入大段时间在等（注入、恢复、对账、等同意）。LBS 和别的阶段没有依赖，10a 不碰现有的服务；券和风控要改 4b 正在动的下单链路和对账，上集群还会让已有场景的答案文件和稳态基线失效（它们是阶段 6 的评测集）。派单是和库存扣减同类的一致性问题，要 ADR 和主人看设计，放在 10b。主人 2026-11-30 确认 |
 | 2026-11-20 | 3b 的第 2 轮原定是“落库消费者的应用层组提交”（第 0 轮记录第 7 节第 2 条），改成“调大落库的并发加三个串行消费者改并发”；应用层组提交建议不做，等主人确认 | 不改代码的对照显示 MySQL 的组提交在并发够时已经把提交合并了，第 0 轮“单独调大并发没有用”的判断是错的。见 `docs/notes/3b-rounds/round-2-concurrency-and-consumers.md` 第 1 节 |
 | 2026-11-21 | 应用层的组提交确定不做（主人确认）；3b 多了一项“闸门里的幂等键只留 1 小时”（ADR-0033）；“减少每单的提交次数”成为候选的下一个方向，还没有定 | 在宿主机上验证了盘变慢是这块盘自身的稳态行为，不是负载触发的（第 2 轮记录第 10 节）；压测把闸门 Redis 写满过 |
 | 2026-11-21 | 接受 3b 现在的写入拐点（慢的一档下持续 125 到 150 单/秒）：不做“每单的提交次数减半”，不换盘；容量结论按这个上限写 | 主人确认。瓶颈和再往上的代价已经清楚，再做只是让这块盘上的数字翻倍。见第 2 轮记录第 10 节末尾 |
