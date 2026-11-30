@@ -160,3 +160,65 @@ func TestOrderLayoutRejectsInvalidDBCount(t *testing.T) {
 		}
 	}
 }
+
+// 按订单所在的库分区（ADR-0044）：对每一种库数和每一种合法的分区数，订单的分区在范围里，
+// “分区 % 库数”就是它所在的库，而且和 Router 算出来的 slot 是同一个来源。订单号是真的发号器发的。
+func TestOrderPartitionBelongsToOneDB(t *testing.T) {
+	t.Parallel()
+	ids, err := idgen.New(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dbs := 1; dbs <= OrderSlots; dbs *= 2 {
+		r, err := New(OrderLayout(dbs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for partitions := dbs; partitions <= OrderSlots; partitions += dbs {
+			if err := r.CheckPartitions(partitions); err != nil {
+				t.Fatalf("%d dbs: %d partitions rejected: %v", dbs, partitions, err)
+			}
+			used := map[int32]bool{}
+			for uid := int64(1); uid <= 4*OrderSlots; uid++ {
+				orderID, err := ids.Next(uid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := OrderPartition(orderID, int32(partitions)) //nolint:gosec // 不超过 slot 数
+				if p < 0 || int(p) >= partitions {
+					t.Fatalf("%d dbs, %d partitions: order %d got partition %d", dbs, partitions, orderID, p)
+				}
+				slot := r.ForOrder(orderID)
+				if int(p) != slot%partitions {
+					t.Fatalf("%d partitions: order %d is in slot %d but partition %d", partitions, orderID, slot, p)
+				}
+				if int(p)%dbs != r.DB(slot) {
+					t.Fatalf("%d dbs, %d partitions: order %d lives in db %d, partition %d belongs to db %d",
+						dbs, partitions, orderID, r.DB(slot), p, int(p)%dbs)
+				}
+				used[p] = true
+			}
+			if OrderSlots%partitions == 0 && len(used) != partitions {
+				t.Fatalf("%d dbs, %d partitions: only %d are used", dbs, partitions, len(used))
+			}
+		}
+	}
+	for _, partitions := range []int32{0, -1} {
+		if p := OrderPartition(12345, partitions); p != 0 {
+			t.Errorf("OrderPartition with %d partitions = %d, want 0", partitions, p)
+		}
+	}
+}
+
+func TestCheckPartitionsRejectsMixedOrUnusedPartitions(t *testing.T) {
+	t.Parallel()
+	r, err := New(OrderLayout(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []int{-2, 0, 1, 3, OrderSlots + 2, 2 * OrderSlots} {
+		if err := r.CheckPartitions(bad); err == nil {
+			t.Errorf("CheckPartitions accepted %d partitions with 2 dbs and %d slots", bad, OrderSlots)
+		}
+	}
+}

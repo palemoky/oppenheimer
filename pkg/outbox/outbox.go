@@ -140,6 +140,12 @@ type RelayConfig struct {
 	// Guard 可选。传入分布式锁可以让多个实例里只有一个在发送。
 	// 这只是为了避免重复劳动：多个中继同时运行也是正确的，只会多发几次。
 	Guard worker.Guard
+	// Partition 可选：给一条消息指定分区（kafkax.Record.PinPartition）。ok 为 false 的照旧按 key 的哈希分区。
+	//
+	// 分区在发送时由 topic 和 key 现算，不存进 outbox 表：它必须是这两者的纯函数，同一个 key 每次算出同一个分区，
+	// 否则同一个 key 的消息会散到几个分区、失去先后。用途是让消息按消费方的故障域排队
+	// （payment 的支付结果按订单所在的库分区，ADR-0044）。它在中继的循环里被调用，不能阻塞。
+	Partition func(topic string, key []byte) (partition int32, ok bool)
 	// Now 是可注入的时钟，默认 time.Now。
 	Now func() time.Time
 }
@@ -279,6 +285,9 @@ func (r *Relay) Flush(ctx context.Context) (published int, err error) {
 				headers[kafkax.TraceparentHeader] = rw.traceContext
 			}
 			recs[i] = kafkax.Record{Topic: rw.topic, Key: rw.key, Value: rw.payload, Headers: headers}
+			if r.cfg.Partition != nil {
+				recs[i].Partition, recs[i].PinPartition = r.cfg.Partition(rw.topic, rw.key)
+			}
 		}
 		errs, err := r.cfg.Sender.Send(ctx, recs...)
 		if err != nil {

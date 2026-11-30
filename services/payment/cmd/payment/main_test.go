@@ -19,9 +19,12 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/palemoky/oppenheimer/api/eventx"
+	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
+	"github.com/palemoky/oppenheimer/pkg/idgen"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/pkg/testdb"
 	"github.com/palemoky/oppenheimer/pkg/testkafka"
 )
@@ -346,5 +349,60 @@ func TestOrderHopTimeoutMatchesMesh(t *testing.T) {
 	routes := meshRoutes(t, path)
 	if r, ok := meshEdgeRoute(t, path, routes, "payment"); ok {
 		checkMeshRoute(t, path, r, orderHopBudget)
+	}
+}
+
+// 支付结果按订单所在的库分区（ADR-0044）：对每一种订单库的个数和每一种合法的分区数，中继给支付结果指定的分区
+// “% 库数”就是订单所在的库；同一个订单每次算出同一个分区；别的 topic、解不出订单号的 key 不指定。
+// 订单号是真的发号器发的，key 是 eventx 给支付结果用的那个。
+func TestPaymentEventsPartitionerFollowsOrderDB(t *testing.T) {
+	t.Parallel()
+	const topic = "test.payment.events"
+	ids, err := idgen.New(9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dbs := 1; dbs <= sharding.OrderSlots; dbs *= 2 {
+		router, err := sharding.New(sharding.OrderLayout(dbs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for partitions := dbs; partitions <= sharding.OrderSlots; partitions += dbs {
+			pick := paymentEventsPartitioner(topic, int32(partitions)) //nolint:gosec // 不超过 slot 数
+			for uid := int64(1); uid <= 4*sharding.OrderSlots; uid++ {
+				orderID, err := ids.Next(uid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, _, err := eventx.MarshalPaymentEvent(&eventv1.PaymentEvent{PaymentId: uid, OrderId: orderID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, ok := pick(topic, key)
+				if !ok || p < 0 || int(p) >= partitions {
+					t.Fatalf("%d partitions: order %d got partition %d (ok=%v)", partitions, orderID, p, ok)
+				}
+				if db := router.DB(router.ForOrder(orderID)); int(p)%dbs != db {
+					t.Fatalf("%d dbs, %d partitions: order %d lives in db %d, partition %d belongs to db %d",
+						dbs, partitions, orderID, db, p, int(p)%dbs)
+				}
+				if again, _ := pick(topic, key); again != p {
+					t.Fatalf("order %d got partitions %d and %d", orderID, p, again)
+				}
+			}
+		}
+	}
+
+	pick := paymentEventsPartitioner(topic, 4)
+	if p, ok := pick("test.order.events", eventx.OrderKey(12345)); ok || p != 0 {
+		t.Errorf("another topic was pinned to partition %d", p)
+	}
+	for _, key := range [][]byte{nil, []byte(""), []byte("abc"), []byte("-5"), []byte("0")} {
+		if p, ok := pick(topic, key); ok || p != 0 {
+			t.Errorf("key %q was pinned to partition %d", key, p)
+		}
+	}
+	if p, ok := paymentEventsPartitioner(topic, 0)(topic, eventx.OrderKey(12345)); ok || p != 0 {
+		t.Errorf("a topic with unknown partitions was pinned to partition %d", p)
 	}
 }

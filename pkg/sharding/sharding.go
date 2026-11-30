@@ -112,3 +112,30 @@ func (r *Router) SlotsOf(db int) []int {
 
 // Table 返回 slot 上的物理表名，例如 Table("orders", 3) == "orders_3"。
 func Table(base string, slot int) string { return fmt.Sprintf("%s_%d", base, slot) }
+
+// OrderPartition 返回“按订单所在的库分区”的 topic 上，这张订单的消息该去哪个分区：订单的 slot 对分区数取模
+// （ADR-0044）。partitions <= 0 时返回 0。
+//
+// 库号是 slot 对库数取模，所以分区数是库数的整数倍时“分区 % 库数 == 库号”：一个分区里只有一个库的订单，
+// 一个库不可用时停住的只是它自己的分区。这个条件由知道库数的一方核对（Router.CheckPartitions）；
+// 算分区的一方不需要知道有几个库，所以 order 以外的服务（payment 发支付结果）只凭订单号就能算，
+// 成倍扩容（ADR-0015）时也不用跟着改。
+//
+// 它只决定消息排在哪条队里，不决定订单在哪个库：调用方只能把它用在隔离上，正确性不能依赖消息一定在那个分区。
+func OrderPartition(orderID int64, partitions int32) int32 {
+	if partitions <= 0 {
+		return 0
+	}
+	slot := int32(idgen.Gene(orderID)) & (OrderSlots - 1) //nolint:gosec // 基因小于 MaxSlots
+	return slot % partitions
+}
+
+// CheckPartitions 核对一个按订单所在的库分区的 topic（OrderPartition）的分区数：必须是库数的整数倍，且不超过 slot 数。
+// 不是整数倍时一个分区里会混进两个库的订单，隔离悄悄没了；比 slot 还多时多出来的分区永远没有消息。
+func (r *Router) CheckPartitions(partitions int) error {
+	if partitions <= 0 || partitions%r.dbs != 0 || partitions > r.slots {
+		return fmt.Errorf("sharding: %d partitions cannot keep each db on its own partitions: "+
+			"want a multiple of the %d dbs and at most the %d slots (ADR-0044)", partitions, r.dbs, r.slots)
+	}
+	return nil
+}

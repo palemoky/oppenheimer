@@ -30,6 +30,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/outbox"
 	"github.com/palemoky/oppenheimer/pkg/redisx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/services/payment"
 	"github.com/palemoky/oppenheimer/services/payment/internal/consumer"
 	"github.com/palemoky/oppenheimer/services/payment/internal/processor"
@@ -261,13 +262,22 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("create kafka producer: %w", err)
 	}
 	defer producer.Close()
+	// 支付结果按订单所在的库分区（ADR-0044 的“2026-11-30”一节），见 paymentEventsPartitioner。
+	// 分区数读集群上的，不用建 topic 时的常数：已经存在的 topic 可能被加过分区。只在启动时读一次。
+	paymentsTopic := eventx.Topic(cfg.kafkaPrefix, eventx.PaymentEvents)
+	paymentPartitions, err := topicPartitions(startCtx, kafkaCfg, paymentsTopic)
+	if err != nil {
+		return err
+	}
+	logger.InfoContext(ctx, "payment.events is partitioned by order db", "topic", paymentsTopic, "partitions", paymentPartitions)
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Name:     serviceName,
-		DB:       db,
-		Sender:   producer,
-		Logger:   logger,
-		Interval: cfg.outboxInterval,
-		Guard:    lock.FailOpen(relayLeader, logger),
+		Name:      serviceName,
+		DB:        db,
+		Sender:    producer,
+		Logger:    logger,
+		Interval:  cfg.outboxInterval,
+		Guard:     lock.FailOpen(relayLeader, logger),
+		Partition: paymentEventsPartitioner(paymentsTopic, paymentPartitions),
 	})
 	if err != nil {
 		return fmt.Errorf("create outbox relay: %w", err)
@@ -352,6 +362,37 @@ func newLeader(logger *slog.Logger, cfg config, rdb redis.Scripter, name string,
 		return nil, fmt.Errorf("new locker for %s: %w", name, err)
 	}
 	return locker.Leader(name), nil
+}
+
+// paymentEventsPartitioner 给中继用：支付结果（topic）的消息发到“订单的 slot 对分区数取模”的分区，别的 topic 不指定。
+//
+// 为什么：这个 topic 的消费者是 order，它把支付结果写进订单所在的库，普通错误无限重试（钱已经收了，这条消息是
+// 订单变成已支付的唯一途径）。按 key 的哈希分区时每个分区里两个订单库的订单各占一半，一个库不可用，
+// 它的消息卡住的 lane 后面排着另一个库的订单，付了款迟迟不变成已支付。按订单所在的库分区之后停住的只是坏库自己的分区。
+//
+// payment 不知道有几个订单库，也不需要知道：分区只由订单号里的分片基因决定（sharding.OrderPartition）；
+// “分区数是库数的整数倍”由 order 启动时核对。key 解不出订单号时不指定（这个 topic 的 key 都是 eventx.OrderKey，
+// 走不到）。同一个订单的支付结果仍然在同一个分区里。
+func paymentEventsPartitioner(topic string, partitions int32) func(string, []byte) (int32, bool) {
+	return func(t string, key []byte) (int32, bool) {
+		if t != topic || partitions <= 0 {
+			return 0, false
+		}
+		orderID, ok := eventx.ParseOrderKey(key)
+		if !ok {
+			return 0, false
+		}
+		return sharding.OrderPartition(orderID, partitions), true
+	}
+}
+
+func topicPartitions(ctx context.Context, kafkaCfg kafkax.Config, topic string) (int32, error) {
+	client, err := kafkax.NewClient(ctx, kafkaCfg)
+	if err != nil {
+		return 0, fmt.Errorf("connect kafka: %w", err)
+	}
+	defer client.Close()
+	return kafkax.TopicPartitions(ctx, client, topic)
 }
 
 // ensureTopics 创建本服务发布和消费的 topic 及其死信 topic。

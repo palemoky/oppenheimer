@@ -19,6 +19,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/services/order/internal/archive"
 	"github.com/palemoky/oppenheimer/services/order/internal/store"
@@ -270,8 +271,21 @@ func (s *Service) submitPartition(orderID int64) (partition int32, ok bool) {
 	if s.submitParts <= 0 {
 		return 0, false
 	}
-	slot := s.store.Router().ForOrder(orderID)
-	return int32(slot) % s.submitParts, true //nolint:gosec // slot 小于 sharding.MaxSlots
+	return sharding.OrderPartition(orderID, s.submitParts), true
+}
+
+// closePartition 返回这张订单的延迟关单消息发到哪个分区，和 submitPartition 同一个算法，分区数是 order.close.delay 的。
+// 没有配置分区数时 ok 为 false。
+//
+// 为什么关单的消息也要跟着库走：一个库不可用时它的关单消息每条要重试到上限（closeDelayMaxAttempts）才进死信，
+// 这段时间占着它所在的 lane；按 key 的哈希分区时两个库的消息排在同一条 lane 里，好库的订单到了支付时限关不掉，
+// 只能等 sweeper。按库分区之后被占住的只是坏库自己的分区。
+// 延迟消费者要求“分区内的到期时间随位点递增”，这里不受影响：所有消息的延迟相同，只是换了分到哪个分区的规则。
+func (s *Service) closePartition(orderID int64) (partition int32, ok bool) {
+	if s.closeParts <= 0 {
+		return 0, false
+	}
+	return sharding.OrderPartition(orderID, s.closeParts), true
 }
 
 // landingQueue 返回这张订单在闸门里排哪一条落库队列：它的 order.submit 消息会进的分区号。
@@ -312,9 +326,11 @@ func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items 
 		return err
 	}
 	partition, pinned := s.submitPartition(req.OrderID)
+	due := kafkax.NewDelayRecord(s.closeTopic, key, dueValue, expire)
+	due.Partition, due.PinPartition = s.closePartition(req.OrderID)
 	errs, err := s.sender.Send(ctx,
 		kafkax.Record{Topic: s.submitTopic, Key: key, Value: value, PinPartition: pinned, Partition: partition},
-		kafkax.NewDelayRecord(s.closeTopic, key, dueValue, expire),
+		due,
 	)
 	if err == nil {
 		return nil

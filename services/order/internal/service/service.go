@@ -129,6 +129,11 @@ type Config struct {
 	// 隔离悄悄没了。0 表示不分：消息按 key 的哈希分区，两个上限数的是全部占用（测试用）。
 	// 和 topic 实际的分区数不一致时隔离变差、各队列数得不准，订单的受理、落库、回收都不受影响。
 	SubmitPartitions int32
+	// CloseDelayPartitions 是 CloseDelayTopic 的分区数。大于 0 时延迟关单的消息也按订单的 slot 分区
+	// （和 order.submit 同一个函数，ADR-0044 的“2026-11-30”一节）：一个库不可用时，它的关单消息只占住自己的分区，
+	// 另一个库的订单照常按时关。和 SubmitPartitions 一样必须是订单库个数的整数倍、不超过 slot 数，否则 New 报错。
+	// 0 表示不分，按 key 的哈希分区（测试用）。
+	CloseDelayPartitions int32
 	// GateMemoryWatermarkPercent 是闸门已用内存占上限的百分比到多少就停止受理（ADR-0034），取值 0 到 99。
 	// 零值表示不检查（测试用；cmd/order 给 DefaultGateMemoryWatermarkPercent）。
 	// 它只读 GateMemoryWatcher 存下的采样，没有启动那个组件时等于不检查。
@@ -245,6 +250,7 @@ type Service struct {
 	cacheNullTTL   time.Duration
 	backlog        stockgate.BacklogLimit
 	submitParts    int32
+	closeParts     int32
 	readMode       ReadMode
 	marks          *readmark.Marks
 	pinTTL         time.Duration
@@ -314,13 +320,18 @@ func New(d Deps, cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if n := int(cfg.SubmitPartitions); n > 0 {
-		if d.Store == nil {
-			return nil, errors.New("service: submit partitions need a store to know the shard layout")
+	for _, t := range []struct {
+		name       string
+		partitions int32
+	}{{"submit", cfg.SubmitPartitions}, {"close delay", cfg.CloseDelayPartitions}} {
+		if t.partitions <= 0 {
+			continue
 		}
-		if router := d.Store.Router(); n%router.DBs() != 0 || n > router.Slots() {
-			return nil, fmt.Errorf("service: %d submit partitions cannot keep each order db on its own partitions: "+
-				"want a multiple of the %d dbs and at most the %d slots (ADR-0044)", n, router.DBs(), router.Slots())
+		if d.Store == nil {
+			return nil, fmt.Errorf("service: %s partitions need a store to know the shard layout", t.name)
+		}
+		if err := d.Store.Router().CheckPartitions(int(t.partitions)); err != nil {
+			return nil, fmt.Errorf("service: %s topic: %w", t.name, err)
 		}
 	}
 	if cfg.GateMemoryWatermarkPercent < 0 || cfg.GateMemoryWatermarkPercent > 99 {
@@ -352,6 +363,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		eventsTopic:    cmp.Or(cfg.OrderEventsTopic, eventx.OrderEvents),
 		submitTopic:    cmp.Or(cfg.SubmitTopic, eventx.OrderSubmit),
 		submitParts:    cfg.SubmitPartitions,
+		closeParts:     cfg.CloseDelayPartitions,
 		closeTopic:     cmp.Or(cfg.CloseDelayTopic, eventx.OrderCloseDelay),
 		relays:         cfg.Relays,
 		orderCache:     d.OrderCache,

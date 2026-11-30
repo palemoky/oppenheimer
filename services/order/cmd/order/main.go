@@ -719,6 +719,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		"topic", submitTopic, "partitions", submitPartitions,
 		"max_queue_per_partition", cfg.backlog.MaxQueue, "max_stale_per_partition", cfg.backlog.MaxStale)
 
+	// 另外两个写订单库的消费者也按库分区（ADR-0044 的“2026-11-30”一节）。延迟关单的消息是 order 自己发的，
+	// 分区数交给 service.New 核对；支付结果是 payment 按订单号算的分区，它不知道有几个订单库，
+	// “分区数是库数的整数倍”只有这里能核对。两处不满足都拒绝启动，理由和 order.submit 一样：配置错了隔离就悄悄没了。
+	closePartitions, err := topicPartitions(kctx, kcfg, closeTopic)
+	if err != nil {
+		return err
+	}
+	paymentPartitions, err := topicPartitions(kctx, kcfg, paymentsTopic)
+	if err != nil {
+		return err
+	}
+	if err := router.CheckPartitions(int(paymentPartitions)); err != nil {
+		return fmt.Errorf("topic %s: %w", paymentsTopic, err)
+	}
+	logger.InfoContext(ctx, "order.close.delay and payment.events are partitioned by order db",
+		"close_delay_partitions", closePartitions, "payment_events_partitions", paymentPartitions)
+
 	producer, err := kafkax.NewProducer(kctx, kcfg)
 	if err != nil {
 		return err
@@ -759,16 +776,17 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		ColdMigrate: coldMigrate,
 		Degrade:     switches,
 	}, service.Config{
-		PaymentTimeout:    cfg.paymentTimeout,
-		IdempotencyTTL:    cfg.idempotencyTTL,
-		OrderEventsTopic:  ordersTopic,
-		SubmitTopic:       submitTopic,
-		CloseDelayTopic:   closeTopic,
-		Relays:            kickers,
-		OrderCacheTTL:     cfg.orderCacheTTL,
-		OrderCacheNullTTL: cfg.orderCacheNullTTL,
-		Backlog:           cfg.backlog,
-		SubmitPartitions:  submitPartitions,
+		PaymentTimeout:       cfg.paymentTimeout,
+		IdempotencyTTL:       cfg.idempotencyTTL,
+		OrderEventsTopic:     ordersTopic,
+		SubmitTopic:          submitTopic,
+		CloseDelayTopic:      closeTopic,
+		Relays:               kickers,
+		OrderCacheTTL:        cfg.orderCacheTTL,
+		OrderCacheNullTTL:    cfg.orderCacheNullTTL,
+		Backlog:              cfg.backlog,
+		SubmitPartitions:     submitPartitions,
+		CloseDelayPartitions: closePartitions,
 		// ADR-0034：闸门内存到水位时停止受理，采样由下面的 gateMemory 组件做。
 		GateMemoryWatermarkPercent: cfg.gateMemoryPercent,
 		ReadMode:                   cfg.readMode,
