@@ -73,3 +73,4 @@
 | [0044](0044-submit-partitions-follow-shards.md) | 落库消息的分区跟着订单库走（`分区 = slot % 分区数`）：一个订单库不可用时，原地重试的消息只卡住它自己的分区，另一个库的落库和受理不受牵连；2026-11-30 起支付结果、延迟关单两个 topic 也这样分 | 已采纳 |
 | [0045](0045-app-account-connection-cap.md) | 应用账号 `app` 的连接数设上限（`max_connections − 20`）：应用把连接顶满时撞到的是账号的上限（1203），exporter、复制和人还连得上，`MySQLConnectionsHigh` 才看得见；没选每个服务一个账号 | 已采纳 |
 | [0046](0046-spatial-index.md) | 附近的门店用 GeoHash 前缀查 MySQL（中心格加周围 8 格，再按距离过滤），骑手的位置用单独的不持久化 Redis 上的 GEO 加一个记上报时间的有序集合；MySQL 空间索引、H3、门店放 Redis GEO 只做对比，S2 不做 | 已采纳 |
+| [0047](0047-retrieval-on-postgres.md) | 检索放在 Postgres 上（pgvector，不建近似索引）；关键词在应用里按两个字分词后写进 `tsvector`，另写进程内的 BM25 作对比；关键词和向量两路用倒数排名融合；向量模型是本机 Ollama 的 `bge-m3`；代码是单独的模块 `retrieval/` | 已采纳 |
