@@ -204,8 +204,8 @@ seed-report: ## 灌数之后量分片均匀度、查询延迟、偏移量对游�
 ## ---------- 本地依赖 ----------
 
 # up 和 up-core 共用：启动核心依赖并建 inventory_db、payment_db。
-# order 的 4 个 MySQL 容器不在 CORE_SERVICES 里。
-CORE_SERVICES := mysql redis redis-cache kafka
+# order 的 4 个 MySQL 容器不在 CORE_SERVICES 里。redis-geo 是 location 的骑手位置索引（设计文档 10a 第 6 节）。
+CORE_SERVICES := mysql redis redis-cache redis-geo kafka
 
 .PHONY: up-core
 up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪，不含 order 主从；给不需要 order 主从的场景用（如按模块的测试）
@@ -213,8 +213,8 @@ up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪
 	@$(COMPOSE) exec -T mysql mysql -uroot -p$(MYSQL_ROOT_PASSWORD) -e \
 		"CREATE DATABASE IF NOT EXISTS inventory_db; CREATE DATABASE IF NOT EXISTS payment_db; \
 		 CREATE DATABASE IF NOT EXISTS merchant_index_db_0; CREATE DATABASE IF NOT EXISTS merchant_index_db_1; \
-		 CREATE DATABASE IF NOT EXISTS order_archive_db;" 2>/dev/null
-	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db"
+		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db;" 2>/dev/null
+	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db"
 
 .PHONY: up
 up: up-core ## 启动 MySQL（含 order 两个分片的主从）、Redis（含缓存实例）、Kafka、五个 Envoy 边车并等待就绪

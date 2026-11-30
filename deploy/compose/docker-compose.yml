@@ -408,6 +408,30 @@ services:
       timeout: 3s
       retries: 10
 
+  # 骑手位置索引专用的实例（location 服务，设计文档 10a 第 6 节）：不持久化，内存满了拒绝写入。
+  # 不放进 redis：它开着 AOF，每秒上万次的位置上报会拖慢库存闸门。
+  # 不放进 redis-cache：allkeys-lru 可能把一整个城市的位置键一次淘汰掉。
+  # 位置丢了不用恢复，骑手几秒内会重新报上来。
+  redis-geo:
+    image: redis:8.10.3
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - 127.0.0.1:${GEO_REDIS_PORT:-6381}:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   kafka:
     image: apache/kafka:4.4.0
     environment:
