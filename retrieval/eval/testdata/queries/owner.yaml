@@ -1,9 +1,9 @@
 # 主人 2026-11-30 写的查询（原文在 ../owner-queries.txt，写的时候没有看 runbook）。
-# 编号是原文里的行号。相关的 runbook 是主会话标的，主人还没有过目。
+# 编号是原文里的行号。相关的 runbook 是主会话标的，主人 2026-11-30 看过。
 #
-# 15 条里有 5 条没有进来，因为现有的 runbook 里没有能回答它们的（评测记录里单列）：
-#   4  协程死锁和泄露        6  MySQL 死锁        12  大量 CLOSE_WAIT
-#   14 “这里为什么要这么设计，而不是用 xxx”    15 “这里用 xxx 会不会更好”（这两条问的是设计，答案在 ADR 里）
+# 第 4、6、12 条起初没有能回答的 runbook，同日补了三份（go-runtime、mysql-locks、tcp-connection-states）后加进来。
+# 第 14、15 条（“这里为什么要这么设计，而不是用 xxx”“这里用 xxx 会不会更好”）留的是 xxx，没法标，没有进来；
+# 这一类问题的评测在 design.yaml。
 - id: o-01
   type: symptom
   author: owner
@@ -73,3 +73,21 @@
     - source: docs/runbooks/mysql-replication.md
     - source: docs/runbooks/node-reboot.md
     - source: docs/runbooks/mysql-down.md
+- id: o-04
+  type: symptom
+  author: owner
+  query: "帮我看下xxx发生的协程死锁和泄露问题"
+  relevant:
+    - source: docs/runbooks/go-runtime.md
+- id: o-06
+  type: symptom
+  author: owner
+  query: "MySQL发生了死锁，帮我看下原因"
+  relevant:
+    - source: docs/runbooks/mysql-locks.md
+- id: o-12
+  type: symptom
+  author: owner
+  query: "现在服务端出现了大量的CLOSE_WAIT"
+  relevant:
+    - source: docs/runbooks/tcp-connection-states.md

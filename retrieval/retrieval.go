@@ -20,6 +20,9 @@ const (
 	KindRunbook Kind = "runbook"
 	// KindPostmortem 是 docs/postmortems 下的一篇复盘。
 	KindPostmortem Kind = "postmortem"
+	// KindADR 是 docs/adr 下的一篇架构决策记录。“这里为什么这么设计、为什么不用别的”的答案在这里，
+	// runbook 里没有（2026-11-30 主人写的 15 条查询里有两条是这一类）。
+	KindADR Kind = "adr"
 )
 
 // Document 是入库的一篇内容。(Kind, Source) 唯一。

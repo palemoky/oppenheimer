@@ -22,6 +22,7 @@ import (
 var allowedDirs = map[retrieval.Kind]string{
 	retrieval.KindRunbook:    "docs/runbooks",
 	retrieval.KindPostmortem: "docs/postmortems",
+	retrieval.KindADR:        "docs/adr",
 }
 
 // skipFiles 不是内容：目录的说明和复盘的模板。
@@ -34,8 +35,8 @@ const defaultMaxChars = 2500
 
 func runIngest(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
-	kind := fs.String("kind", "", "内容的类型：runbook 或 postmortem")
-	dir := fs.String("dir", "", "目录（默认是这一类的目录；只能是 docs/runbooks 或 docs/postmortems）")
+	kind := fs.String("kind", "", "内容的类型：runbook、postmortem 或 adr")
+	dir := fs.String("dir", "", "目录（默认是这一类的目录；只能是这一类自己的目录）")
 	noEmbed := fs.Bool("no-embed", false, "不生成向量，只做关键词检索")
 	maxChars := fs.Int("max-chars", defaultMaxChars, "一块最多几个字符，超了按段落再切")
 	if err := fs.Parse(args); err != nil {
@@ -44,7 +45,7 @@ func runIngest(ctx context.Context, args []string) error {
 	k := retrieval.Kind(*kind)
 	allowed, ok := allowedDirs[k]
 	if !ok {
-		return errors.New("--kind must be one of runbook, postmortem")
+		return errors.New("--kind must be one of runbook, postmortem, adr")
 	}
 	if *dir == "" {
 		*dir = allowed

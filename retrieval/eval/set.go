@@ -26,6 +26,8 @@ const (
 	TypeSymptom = "symptom"
 	TypeError   = "error"
 	TypeEnglish = "english"
+	// TypeDesign 是问“为什么这么设计”的，答案在 ADR 里。
+	TypeDesign = "design"
 )
 
 // 谁写的。主人写的和别人写的结论不一样时以主人写的为准（设计 7.1 节），所以分开报。
@@ -37,7 +39,7 @@ const (
 
 // Types 和 Authors 是合法的取值，也是对比表里各节的先后。
 var (
-	Types   = []string{TypeAlert, TypeSymptom, TypeError, TypeEnglish}
+	Types   = []string{TypeAlert, TypeSymptom, TypeError, TypeEnglish, TypeDesign}
 	Authors = []string{AuthorGenerated, AuthorAgent, AuthorOwner}
 )
 
@@ -48,6 +50,9 @@ type Case struct {
 	Author   string     `yaml:"author" json:"author"`
 	Query    string     `yaml:"query" json:"query"`
 	Relevant []Relevant `yaml:"relevant" json:"relevant"`
+	// Kinds 非空时这条查询只在这几类内容里搜（例如问设计的只搜 adr），空的用评测的默认值。
+	// 给 Agent 用时各类内容是分开查的，评测照着这个来，不让它们互相挤。
+	Kinds []string `yaml:"kinds,omitempty" json:"kinds,omitempty"`
 }
 
 // Relevant 是一篇相关的文档；Headings 非空时还指明了是其中的哪几节。

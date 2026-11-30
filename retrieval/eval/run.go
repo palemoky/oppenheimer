@@ -70,6 +70,12 @@ func Evaluate(ctx context.Context, cases []Case, methods []retrieval.Retriever, 
 		for i, c := range cases {
 			q := base
 			q.Text, q.Limit = c.Query, fetchK
+			if len(c.Kinds) > 0 {
+				q.Kinds = make([]retrieval.Kind, len(c.Kinds))
+				for j, k := range c.Kinds {
+					q.Kinds[j] = retrieval.Kind(k)
+				}
+			}
 			start := time.Now()
 			hits, err := m.Retrieve(ctx, q)
 			elapsed := time.Since(start)

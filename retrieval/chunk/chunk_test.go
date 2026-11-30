@@ -207,7 +207,8 @@ func TestParseRealRunbooks(t *testing.T) {
 			t.Errorf("%s: %v", e.Name(), err)
 			continue
 		}
-		if doc.Meta[MetaAlerts] == "" {
+		// 每份都有“覆盖的告警”一行；不挂在告警上的那几份（从现象进来的）写的是“没有”。
+		if doc.Meta[MetaAlerts] == "" && !strings.Contains(string(md), "覆盖的告警：没有") {
 			t.Errorf("%s: no alerts", e.Name())
 		}
 		// 固定的七节都在（有几份多出一两节说明，不算错）。

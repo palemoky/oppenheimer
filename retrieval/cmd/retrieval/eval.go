@@ -21,7 +21,7 @@ func runEval(ctx context.Context, args []string) error {
 	set := fs.String("set", defaultSet, "查询集的目录")
 	out := fs.String("out", "", "把每条查询的结果写成 JSON 到这个文件")
 	baseline := fs.String("baseline", "", "上一次的 JSON：列出哪些查询变好、变坏")
-	kinds := fs.String("kind", "", "只搜这几类，逗号分隔（默认全部）")
+	kinds := fs.String("kind", "runbook,postmortem", "查询自己没有写 kinds 时搜这几类，逗号分隔")
 	root := fs.String("root", ".", "仓库根目录：查询集里的 source 相对它")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
@@ -36,7 +36,8 @@ func runEval(ctx context.Context, args []string) error {
 		return err
 	}
 	defer pool.Close()
-	ms := &methodSet{pool: pool, kinds: parseKinds(*kinds)}
+	// BM25 的语料取全部类型：每条查询搜哪几类由过滤决定，和库里那两路一样。
+	ms := &methodSet{pool: pool}
 	var methods []retrieval.Retriever
 	for _, name := range methodNames {
 		r, err := ms.get(ctx, name)
@@ -46,7 +47,7 @@ func runEval(ctx context.Context, args []string) error {
 		methods = append(methods, r)
 	}
 
-	res, err := eval.Evaluate(ctx, cases, methods, retrieval.Query{Kinds: ms.kinds})
+	res, err := eval.Evaluate(ctx, cases, methods, retrieval.Query{Kinds: parseKinds(*kinds)})
 	if err != nil {
 		return err
 	}
