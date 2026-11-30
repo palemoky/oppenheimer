@@ -93,6 +93,27 @@ spec:
             description: "从库在追，但落后超过 30 秒。读从库的接口会读到旧数据（订单列表、对账）；落后继续拉大会变成数据风险。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
 
+        # 同一组实例里有一个在写行、另一个 5 分钟一行都没写：复制卡住了，哪怕线程的状态还是 Running。
+        # 出处：阶段 4 的 T6（2026-11-30，限了盘的临时实例）：从库的盘满时 IO 线程等空间、回放线程卡在提交上，
+        # 两个线程的状态都是 ON、错误号 0，SHOW REPLICA STATUS 自己也挂住，上面三条都不一定响。
+        # 不看复制状态，只比两边 InnoDB 实际写的行数（主库执行、从库回放都算），所以不依赖 SHOW REPLICA STATUS，
+        # 也不写死谁是主库（切换之后照样成立）。单实例的 mysql-main 最大值等于最小值，不会响。
+        # 看不到的情形：卡住的实例连 SHOW GLOBAL STATUS 也答不了时这条序列断掉，min 里就没有它了，那时归 MySQLDown 管。
+        # 这条没有在真实的卡住上触发过（临时实例没有接 exporter），只有单元测试。
+        - alert: MySQLReplicaNotApplying
+          expr: |
+            max by (cluster) (sum by (cluster, instance) (rate(mysql_global_status_innodb_row_ops_total{operation=~"inserted|updated|deleted"}[5m]))) > 1
+            and on (cluster)
+            min by (cluster) (sum by (cluster, instance) (rate(mysql_global_status_innodb_row_ops_total{operation=~"inserted|updated|deleted"}[5m]))) == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: mysql
+          annotations:
+            summary: "MySQL {{ $labels.cluster }} 的主库在写（每秒 {{ $value | humanize }} 行），有一个实例 5 分钟一行都没有写"
+            description: "同一组主从里一个实例在写行，另一个没有：从库没有在回放。复制线程的状态可能仍然是 Running（盘满时就是这样）。从库上的数据在变旧，这时主库再出事就要丢数据。先看从库的盘和线程在等什么。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-disk-full.md
+
         # 清单里的从库没有延迟的序列，SQL 线程的状态也没有：exporter 不报了，或者连不上、或者复制被拆掉了。
         # 与“复制停了”互补：线程状态在（值是 0）归那两条管。for 5m 是设计规定的。出处：设计 1.3 第 3 条。
         # absent() 的结果带着等式匹配器里的 instance 标签，所以告警能指出是哪个从库。

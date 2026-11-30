@@ -275,15 +275,33 @@
     - 这只是一次：结论是“这种切法、这个流量下窗口小到没撞上”，不是“不会丢”。主节点进程被杀（内存里已应答、还没发给从库的那几毫秒）仍然可能丢，要撞上得反复做或者人为拉大复制延迟，没有做。
     - ④`RedisDown`（critical）注入后约 2 分半响，旧主节点回来后消；`SLOOrderCreateAvailabilityBurnMedium` 响了约一分半（11:06:54 前后到 11:08）；快速燃烧没有响。`RedisReplicaLinkDown` 没有看到。⑤旧主节点 11:06 之后成了从库，`master_link_status:up`；**现在闸门的主节点是 `redis-gate-1`（在 `k3s-agent-2`），没有回切。**
     - 备库存时试出来的：`sku_stock` 有 `available + reserved + sold = stocked` 的约束，手工改库存要连 `stocked` 一起改。常驻探针压测前停了、做完起回来了。记录在 `tmp/p4-t2-gate/`、`tmp/k6/p4-t2-gate/`（不入库）。SKU 用到 13403。
-- [ ] **T3 Redis 整体不可用**，分两次：
+- [x] **T3 Redis 整体不可用**（2026-11-30 做了，一轮压测里三段；结果在本项最后一条），分两次：
+  - **注入前写的完整假设（2026-11-30 约 12:30 UTC，主人回“先做T3和T4”）**：一轮带账本的 mixed 570 请求/秒 25 分钟（SKU 13404 到 13423，常驻探针先停），里面依次做三段，都用 NetworkChaos 丢掉目标 Pod 发出去的包（清单在 `tmp/p4-t3-redis/`）：第 5 分钟缓存集群六个节点不通 4 分钟（3a）；第 11 分钟把缓存的六个 Pod 一起强制删掉（3a 的后一半：读了 chart，`nodes.conf` 在卷上、启动时按域名把里面的 IP 换成新的，所以预期能自己组回去，这是第一次验）；第 15 分钟闸门的两个数据节点不通 5 分钟（3b，Sentinel 不动）。
+    预期：①3a：请求不失败，读缓存的接口变慢（先等缓存的时限，熔断器 `order-cache`、`stock-cache` 打开之后直接读库），限流退回进程内计数；`RedisDown`、`RedisClusterUnhealthy` 响，SLO 不响；通了之后自己恢复，熔断器合上。②六个 Pod 一起删：十几秒到一分钟内集群回到 `cluster_state:ok`、16384 个槽都有主，不用人管；缓存是空的，命中率从零爬回来。③3b：下单 5 分钟全部 503 `STOCK_GATE_UNAVAILABLE`（每秒约 46 个），查询正常，发起支付按“锁放行”照常；`RedisDown`、下单可用性的快速燃烧（critical）、`IngressGateway5xxHigh` 响；Sentinel 看到主节点不在但没有可提升的从库，不切换；通了之后两个节点还是原来的角色（主节点 `redis-gate-1`），十几秒内下单恢复。④整轮结束后 `wait-quiet`、对账、`load verify` 全过：闸门不通之前受理的订单一张不丢，闸门里的数和 MySQL 对得上（闸门两个节点的数据都没丢，只是 5 分钟连不上）
+
   - 3a 缓存集群六个节点都不在 5 分钟（PodChaos）。假设：缓存走熔断降级去读库，限流退回进程内计数（`s033` 验过这一半），请求不失败、延迟变高。**没有把握的**：集群不持久化，六个节点一起回来之后能不能自己重新组成集群（节点配置在不在卷上、Pod 的地址变了之后认不认得）先读 chart；组不起来就要手工重建集群，这是把它算第三档的原因
   - 3b 闸门两个数据节点都不在 5 分钟。假设：下单全部 503 `STOCK_GATE_UNAVAILABLE`（不落到 MySQL 同步扣减，设计 1d 明确放弃了那条路），支付的锁按放行处理，查询不受影响；回来后从 AOF 恢复，最多丢最后一秒左右的写入（刷盘策略没有核对），后果同 T2
   - 影响：3a 基本安静；3b 下单 5 分钟全部失败，`RedisDown`、下单可用性的快速燃烧（critical）会响
   - 撤：删 PodChaos 对象
-- [ ] **T4 闸门 Redis 内存写满**（验 `RedisGateMemoryHigh`、`RedisGateMemoryCritical`、`OrderGateMemoryFull`）。往闸门的主节点写带专门前缀的填充键，到 `maxmemory`（768 MB，`noeviction`）为止，保持 10 分钟
+  - **结果（2026-11-30，压测 12:17:45 前后到 12:43 UTC，`RUN_ID=p4-t3-redis`，85.5 万个请求）**：
+    - **①3a 成立（12:22:45 起 4 分钟，实际到 12:26:50 前后通）**：一个请求都没有失败。查询的 p99 从 10 毫秒到 30 到 35 毫秒，下单的速率不变；集群自己报 `cluster_state:fail`（每个节点只看得见自己）。`BreakerOpen`、`RedisDown` 约 2 分半响，通了之后一分钟内消；`RateLimitFallingBack` 在这一段没有到 firing（要持续更久），在后一段删 Pod 之后响了一会儿。SLO 没有动。
+    - **②六个 Pod 一起强制删掉（12:28:48）：集群 30 秒内回到 `cluster_state:ok`、16384 个槽，请求没有失败；但留下一个坏的从库，这是这次试出来的缺陷。** `redis-cache-3`（`redis-cache-2` 的从库）的集群节点表里主库的地址是新的，**复制连的却还是主库的旧 IP**（日志里一直是 `Connecting to MASTER 10.42.3.184 ... No route to host`），`master_link_status:down`，`redis-cache-2` 的 `connected_slaves` 是 0：这个分片实际没有从库，`cluster_state` 看不出来。`RedisReplicaLinkDown`（warning）响了、指的就是它。等了 15 分钟没有自己好；12:44 删掉 `redis-cache-3` 让它重启之后连上了（现在六个节点三主三从、链路都是 up）。原因没有查到底：启动脚本按域名改 `nodes.conf` 里的 IP 时，同时重建的主库的域名多半还指着旧地址。**要修（没有做，等主人定）**：启动脚本或者一个启动后的检查里，发现“我是从库、链路断着、节点表里主库的地址和我在连的不一样”就重新 `CLUSTER REPLICATE`。
+    - **③3b 成立（12:32:49 到 12:37:50 前后）**：下单 5 分钟全部 503 `STOCK_GATE_UNAVAILABLE`（每秒 31 到 35 个，一共 9953 个），查询、别的接口不受影响（2xx 每秒 365 上下，就是少了下单那一份）；另有 17 个别的 5xx，没有查是哪个接口。告警：`BreakerOpen` 约 2 分半，`RedisDown`、`SLOOrderCreateAvailabilityBurnFast`（critical）约 3 分钟，`IngressGateway5xxHigh` 到恢复之后才响（约 6 分半）、响了约 3 分钟。Sentinel 没有切换，通了之后主节点还是 `redis-gate-1`、从库链路 up，下单十几秒内恢复。
+    - **④全过**：`wait-quiet` 退出 0，`recon -since 60m` 退出 0，`load verify` PASS（账本 39585 单；“已受理、库里没有、也没有占用”的 0 张）。闸门不通的 5 分钟里没有丢已经受理的订单。
+    - 记录在 `tmp/p4-t3-redis/`、`tmp/k6/p4-t3-redis/`（不入库）。SKU 用到 13423。
+- [x] **T4 闸门 Redis 内存写满**（2026-11-30 做了，结果在本项最后一条）（验 `RedisGateMemoryHigh`、`RedisGateMemoryCritical`、`OrderGateMemoryFull`）。往闸门的主节点写带专门前缀的填充键，到 `maxmemory`（768 MB，`noeviction`）为止，保持 10 分钟
+  - **注入前写的完整假设（2026-11-30 约 13:10 UTC）**：带账本的 mixed 570 请求/秒 22 分钟（SKU 13424 到 13443，探针停着）。往闸门的主节点（现在是 `redis-gate-1`，用了 126Mi，`maxmemory` 768Mi）写前缀 `chaos-t4:fill:` 的 1 MB 的键，分三档：第 4 分钟写到 73% 停 6 分半，第 10 分半写到 83% 停 3 分半，第 14 分钟写到写不进去为止、保持 3 分半，第 17 分半按前缀 `UNLINK` 掉。预期：①`RedisGateMemoryHigh`（70%、5 分钟）在第一档响，`RedisGateMemoryCritical`（80%、2 分钟）在第二档响，这两档下单不受影响；②写满之后预扣报 OOM，下单被拒绝（503，原因码没有读代码，看是什么），`OrderGateMemoryFull`（critical）响；查询不受影响；已经受理的订单的结清、释放是减占用的操作，能不能执行决定了闸门会不会自己松动，这一点没有把握；③AOF 会跟着涨到 600 MB 以上并触发重写（fork），容器上限 1 GiB，可能被 OOM 杀掉，那就变成一次主节点宕机和切换（T2 做过）；④删掉填充键之后十几秒内下单恢复，`wait-quiet`、对账、`load verify` 全过
   - 假设：70%、80% 两条告警先后响；写满后预扣和写幂等键报 OOM，order 拒绝下单，`OrderGateMemoryFull` 响；读不受影响
   - 风险：容器上限 1 GiB，写满的过程里 AOF 重写的 fork 可能把它顶到被 OOM 杀掉，那就变成 T2。所以排在 T2 之后
   - 撤：按前缀 `UNLINK` 填充键（脚本里带到时自己删的后台任务，同 `chaos-lib.sh` 的做法）
+  - **结果（2026-11-30，压测 13:09 到 13:31 UTC，`RUN_ID=p4-t4-gate`，75.2 万个请求）**：
+    - ①成立：13:13:46 写到 564Mi（73%），`RedisGateMemoryHigh` 13:19:33 前响（约 5 分 50 秒）；13:19:50 写到 643Mi（83%），`RedisGateMemoryCritical` 13:22:27 前响（约 2 分半）。这两档下单的速率不变，没有 5xx。
+    - ②13:23:20 写满（770Mi，Redis 答 `OOM command not allowed when used memory > 'maxmemory'`）：下单 10 秒内变成全部 503 `STOCK_GATE_UNAVAILABLE`（每秒 30 到 35 个，3 分半里 6817 个，没有别的失败），查询不受影响。`OrderGateMemoryFull`（critical）约 35 秒响，`SLOOrderCreateAvailabilityBurnFast` 约 2 分半，`IngressGateway5xxHigh` 恢复之后才响。
+    - **没有把握的那一条有了答案：写满之后减占用的操作也执行不了。** 结清（支付确认之后把占用变成已售）是一个会写的 Lua 脚本，Redis 在内存超限时整个拒绝，不管它实际是腾内存的。inventory 的消费者一直重试（`confirm order ...: stock gate unavailable: stockgate: settle hold ...`）。所以闸门不会自己松动，**必须有人从外面腾出内存**。
+    - **顺带看到闸门对账的一次来回修**（`InventoryGateDrift` 响了，warning）：写满期间 4 个 SKU（13429、13432、13438、13439）各有一笔已经在 MySQL 确认、结清卡在重试里的订单，对账连续 33 轮看到同一个偏差 +1 但修不了（修也是写）；13:26:42 删掉填充键，13:26:46 对账把这 4 个 SKU 的可售各减 1，随后卡着的结清重试成功，偏差变成 -1，13:27:06 对账又各加回 1。最后两边相等（`load verify` 过了）。中间 20 秒这 4 个 SKU 各少卖 1 件，方向是安全的；但它说明“连续几轮偏差相同就修”在闸门写不进去的时候会把在途的结清当成偏差。要不要让对账在闸门拒绝写入期间不计轮数，等主人定。
+    - ③没有发生：AOF 重写成功（`aof_last_bgrewrite_status:ok`），两个节点都没有被杀、没有切换。从库 `redis-gate-0` 跟着写满又跟着清掉。
+    - ④13:26:42 删掉填充键（约 650 个，1 秒），约 25 秒后下单恢复。`wait-quiet` 退出 0，`recon -since 60m` 退出 0，`load verify` PASS（账本 36244 单）。
+    - 记录在 `tmp/p4-t4-gate/`、`tmp/k6/p4-t4-gate/`（不入库）。SKU 用到 13443。
 - [ ] **T5 MySQL 主库宕机**，分两次：
   - 4a 主库的 Pod 被杀、自己回来（不切换；手册说这种情况什么都不用做）。订单库一个主库和 `mysql-main` 各做一次（强制删 Pod）。假设：十几到三十秒回来，主库是每次提交都刷盘的，不丢；订单库那次另一个库的用户不受影响（ADR-0043、0044），`mysql-main` 那次 inventory、payment、orderindex 一起不可用。2026-11-30 两次 `helm upgrade` 时看到过同样的现象，但没有带账本
   - 4b **主库长时间不在，照 [切换手册](../infra/mysql-switchover.md) 第二节手工切换**（这一节从来没有演练过）。在 `mysql-order-1` 上：cordon 它主库所在的节点、强制删主库的 Pod（卷钉在节点上，Pod 停在 Pending），然后照手册走：等从库把收到的事务应用完、记下 `gtid_executed`、提升、改 `primaryOrdinal` 部署；再 uncordon 让旧主库回来、立刻设只读、比两边的 GTID
@@ -305,7 +323,7 @@
   - **结果（2026-11-30 11:35 到 11:52 UTC，`mysql-scratch` 装了三次、做了两遍，做完 `helm uninstall`、删了 Secret，`mysql` 命名空间里没有留下东西；三个长期运行的实例没有碰）**：
     - **装得起来**：tmpfs 上初始化、CLONE 建从库、复制都正常（节点内核 7.0；`innodb-flush-method=fsync` 是保险，没有试 O_DIRECT）。空实例占盘约 140M；mysqld 自己约 470Mi 内存，所以盘最后定在 448Mi、内存上限 1024Mi（写满时主库量到 972Mi，离被杀只差 50Mi）。往主库循环插 1 MB 的行，149 行时两边几乎同时写满。
     - **①主库：立刻报错，不挂住，不退出。** 插入报 1114 `The table 'fill' is full`，建表报 3675 `failed, as disk is full`；mysqld 活着、Pod Ready、读正常。`binlog_error_action` 是 `ABORT_SERVER`，但没有触发：先失败的是 InnoDB 给表空间扩容，事务没走到写 binlog 那一步。
-    - **③从库和假设不一样，更糟：不报错，静静地卡住。** IO 线程的状态是 `Waiting for disk space`，回放线程卡在 `waiting for handler commit`（写自己的 binlog），错误日志里是 `Disk is full writing './relay-bin...' / './binlog...'. Waiting for someone to free space... Retry in 60 secs`。**但 `performance_schema` 里两个线程都是 ON、错误号 0，Pod 一直 Ready**；`SHOW REPLICA STATUS`、`SHOW BINARY LOGS` 也跟着挂住，要用到临时表的查询报 1114。也就是 `MySQLReplicationIOThreadStopped`、`MySQLReplicationSQLThreadStopped` 都不会响，能发现它的只有复制延迟（`MySQLReplicationLagHigh`）和节点的磁盘告警；exporter 的抓取会不会也挂住没有验（临时实例没有接 exporter）。
+    - **③从库和假设不一样，更糟：不报错，静静地卡住。** IO 线程的状态是 `Waiting for disk space`，回放线程卡在 `waiting for handler commit`（写自己的 binlog），错误日志里是 `Disk is full writing './relay-bin...' / './binlog...'. Waiting for someone to free space... Retry in 60 secs`。**但 `performance_schema` 里两个线程都是 ON、错误号 0，Pod 一直 Ready**；`SHOW REPLICA STATUS`、`SHOW BINARY LOGS` 也跟着挂住，要用到临时表的查询报 1114。也就是 `MySQLReplicaIOThreadStopped`、`MySQLReplicaSQLThreadStopped` 都不会响，能发现它的只有复制延迟（`MySQLReplicaLagHigh`）和节点的磁盘告警；exporter 的抓取会不会也挂住没有验（临时实例没有接 exporter）。
     - **②要改：盘完全写满时 `PURGE BINARY LOGS` 自己也挂住**（主库、从库都是）。它要先写一个小的记录文件 `binlog.~rec~`，写不进去就和别的写入一样等空间。办法是先在文件系统上腾出几 MB：两次都是进 Pod 用 `rm` 删掉一个旧的 binlog 文件（主库上删的是最小的 `binlog.000001`，3 MB），挂着的 `PURGE` 在下一次重试（最多 60 秒）走完，腾出 130M 上下；之后主库不重启就能写，从库的复制约一分钟内自己续上、追平（149 → 150 行），没有重启、没有执行 `START REPLICA`。手工删 binlog 文件之后 `SHOW BINARY LOGS` 只剩当前的一个，索引没有报错。
     - 这次主库清 binlog 的时候从库还卡着，从库恢复后照样续上了（它要的事件已经在自己的中继日志里）。**从库落后得多的时候先清主库的 binlog 会让它续不上**，这种情形没有做。
     - **没有做的**：盘满时重启（tmpfs 上数据会丢，做不了）；带业务负载；长期运行的实例上真的盘满（它们的“盘”是节点的根分区，那是 B6）。
@@ -449,3 +467,5 @@ B5 第三档补的（2026-11-30，T1 和读 T2 的代码）：三副本、`min.i
 T2 补的（2026-11-30）：主节点“网络不通”和“进程被杀”丢数据的窗口不一样：前者切断之后的写入客户端拿不到应答（结果未知，不算承诺），后者丢的是已经应答、还在主节点输出缓冲里的那几毫秒。调用方对“结果未知”的处理（当失败答给用户、留给回收任务清理）决定了切换丢的是不是“承诺过的”。`min-replicas-to-write`、`WAIT` 能缩小但不能消除这个窗口，各自的代价是什么。
 
 T6 补的（2026-11-30）：MySQL 盘满时主库和从库的表现为什么不一样（前台的写入在 InnoDB 扩表空间时拿到 ENOSPC 直接报错；写 binlog、中继日志的线程是“等有人腾空间、60 秒重试一次”，不报错也不退出），`binlog_error_action=ABORT_SERVER` 管的是哪一种失败；为什么盘满之后 `PURGE BINARY LOGS` 也执行不了、应急时先删什么；“复制线程 Running: Yes”为什么不能当成复制健康的依据；local-path 这类不限大小的卷下，“一个实例的盘满了”等于“整个节点的盘满了”。
+
+T3、T4 补的（2026-11-30）：缓存整个不可用时为什么请求不失败（缓存是可选依赖：时限短、熔断器打开之后直接读库，限流退回进程内）而闸门不可用时下单必须失败（它是放行的唯一依据，没有第二条扣减路径，ADR-0021）；Redis Cluster 全部节点同时重启、IP 全变之后靠什么重新认出彼此，`cluster_state:ok` 为什么不等于每个主节点都有活着的从库；`maxmemory` 加 `noeviction` 写满之后连“减少内存”的写命令和 Lua 脚本也被拒绝，所以写满是不会自愈的；对账“连续 N 轮相同才修”的假设（偏差稳定就是真的）在下游拒绝写入时不成立。

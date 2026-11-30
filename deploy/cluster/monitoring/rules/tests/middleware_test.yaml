@@ -969,3 +969,47 @@ tests:
       - expr: count by (alertname, job, pod, exporter, data_type) (ALERTS{alertname="OtelCollectorExportQueueFull",alertstate="firing"})
         eval_time: 30m
         exp_samples: []
+
+  # T6：主库每分钟写 600 行（每秒 10 行），从库的计数 t=10m 起不动了。5 分钟的 rate 归零再等 for 5m：25m 在响，标签只有 cluster。
+  # 另一组主从两边都在写，不响；单实例的 mysql-main 不响。
+  - name: replica_not_applying_fires
+    interval: 1m
+    input_series:
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0",operation="inserted"}'
+        values: '0+600x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1",operation="inserted"}'
+        values: '0+600x10 6000x30'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1",operation="read"}'
+        values: '0+900x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0",operation="updated"}'
+        values: '0+600x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1",operation="updated"}'
+        values: '0+600x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-main",instance="mysql-main-0",operation="inserted"}'
+        values: '0+600x40'
+    promql_expr_test:
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaNotApplying",alertstate="firing"})
+        eval_time: 18m
+        exp_samples: []
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaNotApplying",alertstate="firing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{alertname="MySQLReplicaNotApplying", cluster="mysql-order-0"}'
+            value: 1
+
+  # 主库也没有写（夜里没有流量）：两边都是 0，不响。从库只停了 3 分钟又接着写：不响。
+  - name: replica_not_applying_silent
+    interval: 1m
+    input_series:
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0",operation="inserted"}'
+        values: '5000x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1",operation="inserted"}'
+        values: '5000x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0",operation="inserted"}'
+        values: '0+600x40'
+      - series: 'mysql_global_status_innodb_row_ops_total{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1",operation="inserted"}'
+        values: '0+600x10 6000x3 6600+600x26'
+    promql_expr_test:
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaNotApplying",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []

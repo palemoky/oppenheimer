@@ -120,6 +120,8 @@ q() { kubectl -n mysql exec -i "$1" -c mysql -- bash -c '. /scripts/lib.sh; rsql
 - `MySQLReplicaLagHigh`：这种卡法下响不响**没有验**（临时实例没有接 exporter，exporter 的抓取会不会也跟着挂住也没有验）；按原理延迟会涨，但如果抓取挂住，这条也可能看不到。
 - MySQL 自己没有“盘快满了”的规则：PVC 的用量指标在 `local-path` 上没有意义。
 
+- `MySQLReplicaNotApplying`（warning，2026-11-30 为这种卡法加的）：同一组主从里一个实例在写行、另一个 5 分钟一行都没写。它不看复制线程的状态，只比两边 InnoDB 写的行数。**只有单元测试，没有在真实的卡住上触发过**；卡住的实例连 `SHOW GLOBAL STATUS` 也答不了的话它也看不到。
+
 ## 怎么人为触发它
 
 不要在长期运行的实例上做：它们的盘是节点的根分区，写满就是 B6 的“节点磁盘压力”，会连带 Kafka、Redis、etcd（server）。验证的办法就是 T6 的那一套：用 chart 的 `storage.tmpfs.sizeLimit`、`mysqld.extra` 在 `mysql` 命名空间起一个限了盘的 `mysql-scratch`（`deploy/cluster/mysql/mysql-scratch.yaml`），一主一从分在两个节点上，不接业务服务，往单独建的表里循环插 1 MB 的行，约 149 行时两边写满。做完 `helm uninstall` 并删掉 Secret。动手前先登记到阶段计划，细节见[阶段 4 计划](../plan/phase-4-chaos.md)的 T6 一项。
