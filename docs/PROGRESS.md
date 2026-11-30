@@ -6,7 +6,15 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-11-30 约 15:05 UTC，这一条最新；新会话从这里开始）**：**主人回“上线 inventory，30秒先不调，先做T5前一半”。都做了。这一轮只改了计划文件和本文件，没有提交。**
+- **现在（2026-11-30 约 15:30 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，inventory 改成返回降级错误”。都做了，提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**
+  - **提交并推送**：`4a91618`（上一条的文档）。
+  - **inventory 的库连不上时答降级错误**：[ADR-0047](adr/0047-inventory-db-unavailable-is-degraded.md)（编号跳过 0046：它在分支 `phase-10a` 上）。`services/inventory/internal/service/dbunavailable.go` 加 `toStatus` 里的一个分支；连接一级的错误和 1040、1053、1203、1226 答 `INVENTORY_UNAVAILABLE`，库答复的别的错误仍是 `INTERNAL`，请求自己取消、超时的排在前面。单元测试 `dbunavailable_test.go`（16 个情形，错误是构造的）。`go.mod` 里 `go-sql-driver/mysql` 从间接依赖变成直接依赖。全仓库 `make lint test` 过了（75 个包）。
+    - **没有上线**（集群上的 inventory 仍是 `43c3e9b-p4`，只带闸门对账的改动）。**没有在集群上验**：要上线后再做一次带负载强制删 `mysql-main` 的 Pod，看业务失败的时间是不是从约 50 秒降到和库不在的时间（12 秒）差不多。两件都要主人说。
+    - 没有管的（写在 ADR 里）：库挂住的情形；payment、orderindex 有同样的问题，没有读、没有改。
+  - 集群、镜像、SKU（下次从 13464 起）同下一条，这一轮没有碰集群。
+  - **下一步**：①主人说上线就上线 inventory（`GO_TAGS=faults` 只构建、滚动 inventory），主人同意后重做 `mysql-main` 的那一次验证（约 40 分钟，压测前 `services.sh probe-stop`）；②payment、orderindex 要不要照样改；③T5 后一半（手工切换），等主人有一个小时能在场；④12 月 3 日前后看订单库内存的基线；⑤阶段 6：Agent 的轮数上限和提示词。
+
+- **2026-11-30 约 15:05 UTC（上一条；其中“没有提交”“下一步”到这里作废）**：**主人回“上线 inventory，30秒先不调，先做T5前一半”。都做了。这一轮只改了计划文件和本文件，没有提交。**
   - **PR 22 在 `43c3e9b` 上 CI 33 项全过**（`ci-watcher` 报的，主会话用 `gh pr checks 22` 核对了）。
   - **inventory 上线**：14:24 UTC 滚动到 `43c3e9b-p4`（`GO_TAGS=faults`，只构建、滚动 inventory；带闸门对账的 30 秒宽限），两个副本正常，启动没有 WARN、ERROR。**现在的镜像：inventory `43c3e9b-p4`，order `d41d053-p4`，payment `1d3cb6d-p4`，gateway、orderindex `87c0ceb-p4`，cdc `76aa917`，agent `2ad4fab`。** 闸门对账的 30 秒主人定了先不调。
   - **T5 前一半（4a：主库 Pod 被强制杀掉、自己回来）做了，数据没有丢**（计划文件 T5 下面“4a 的结果”）：订单库 0 的主库 11 秒回来、从库自己连上、影响约 25 秒；`mysql-main` 12 秒回来，**但影响约 50 秒**（下单有约 10 秒全停，多出来的 40 秒是 inventory 被边车摘除），下单和支付的快速燃烧（critical）响了。`wait-quiet`、对账、`load verify`（38467 单）都过。T5 那一项的 checkbox 没有勾：后一半（4b 手工切换）没有做。

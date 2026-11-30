@@ -496,7 +496,7 @@ func (s *Service) inTx(ctx context.Context, fn func(*store.Tx) error) error {
 }
 
 // toStatus 把 handler 的错误转换为返回给调用方的 gRPC 错误。
-// 业务错误原样返回；闸门（Redis）的错误是降级错误；其他错误在这里记录细节，对外只给出不含内部信息的 Internal。
+// 业务错误原样返回；闸门（Redis）的错误、库连不上是降级错误；其他错误在这里记录细节，对外只给出不含内部信息的 Internal。
 func (s *Service) toStatus(ctx context.Context, op string, err error, attrs ...any) error {
 	if reason := errx.Reason(err); reason != "" {
 		otelx.SetReason(ctx, reason)
@@ -514,6 +514,14 @@ func (s *Service) toStatus(ctx context.Context, op string, err error, attrs ...a
 		return status.Error(codes.Canceled, "request canceled")
 	case errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	case isDBUnavailable(err):
+		// 库连不上（见 isDBUnavailable）：降级错误，不让调用方的边车把 inventory 摘除。
+		// 对 Reserve、Confirm、Release 来说“什么都没有发生”不一定成立（提交的应答丢了时事务可能已经提交）；
+		// 它们的调用方本来就把没有认出来的错误当成结果未知、带同一个订单号重试，操作是幂等的。
+		// 排在取消、超时之后：请求自己的时限到了时按调用方的原因作答，说明不了库的状态。
+		s.logger.WarnContext(ctx, "inventory database unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
+		otelx.SetReason(ctx, errx.ReasonInventoryUnavailable)
+		return errx.Degraded(errx.ReasonInventoryUnavailable, "inventory unavailable, retry later")
 	}
 	s.logger.ErrorContext(ctx, "inventory operation failed", append([]any{"op", op, "error", err.Error()}, attrs...)...)
 	return status.Error(codes.Internal, "internal error")
