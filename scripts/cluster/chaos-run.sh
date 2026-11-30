@@ -39,7 +39,8 @@
 #   CHAOS_NS             目标命名空间，默认 oppenheimer，只允许 oppenheimer 和 oppenheimer-e2e
 #                        （monitoring、kube-system、istio-system、chaos-mesh 永远拒绝，别的也一律拒绝）
 #   CHAOS_STEADY_SKIP    传给 chaos-steady.sh check 的跳过项（见它的头部）
-#   CHAOS_RECOVER_WAIT   恢复后等回到稳态最多多少秒，默认 900
+#   CHAOS_RECOVER_WAIT   恢复后等回到稳态最多多少秒，默认 1200。要比告警规则里最长的回看窗口（15 分钟，ConsumerDeadLettered）长：
+#                        故障一直产生死信到恢复那一刻的场景（s023），这条告警要恢复后整 15 分钟才消，900 秒时是压着线过的
 #   CHAOS_RECOVER_SETTLE 恢复动作做完之后先等多少秒再开始查稳态，默认 180（稳态看的是 3 到 5 分钟窗口的比例，
 #                        刚撤掉注入、刚滚动重启时它还没有反应，马上查会 1 秒就过）
 #   CHAOS_RECON_WAIT     等 recon-check 核对到结束时刻最多多少秒，默认 1800（reveal 等后台的逐行对账也是这个上限）
@@ -67,7 +68,7 @@ ANNOT=chaos-mesh.org/inject
 RUN_LABEL=oppenheimer.chaos/run
 SCEN_DIR="$ROOT/chaos/scenarios"
 RUNS_DIR="$ROOT/chaos/runs"
-RECOVER_WAIT="${CHAOS_RECOVER_WAIT:-900}"
+RECOVER_WAIT="${CHAOS_RECOVER_WAIT:-1200}"
 RECOVER_SETTLE="${CHAOS_RECOVER_SETTLE:-180}"
 RECON_WAIT="${CHAOS_RECON_WAIT:-1800}"
 STEADY_MIN_AGE="${CHAOS_STEADY_MIN_AGE:-1800}"
