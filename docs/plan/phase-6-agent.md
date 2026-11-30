@@ -133,6 +133,8 @@ Agent 的开发分散在三个阶段：
 - **验证**：仓库根的 `make lint`（14 个模块 0 问题）和 `make test`（93 个包 ok，没有失败）过了，本机起的是 `make up-core`（没有 order 的主从，依赖主从的用例有没有被跳过没有逐个看）。这一遍是在加 `openaicompat` 之前开始跑的；加了之后 `retrieval` 单独又过了一遍 lint 和测试（11 个包）。CI 上还没有跑过。
 - **约 08:10 UTC 补**：主人写了 15 条查询、说第 11 节看过了、说按建议分四个提交并推送。查询标了相关文档（`queries/owner.yaml`，**标注主人还没有过目**），重跑了评测，结果在评测记录最后一节：10 条分不出高下；**5 条现有的语料答不了**（Go 运行时、MySQL 死锁、CLOSE_WAIT 没有 runbook；两条问设计的，ADR 不在语料里）。“6b 检索”的七项都勾了。提交和推送的结果看 `git log`；这个分支还没有开 PR，CI 只在有 PR 时跑。
 - **等主人定的（新的）**：①要不要把 `docs/adr/` 加成第三类内容；②要不要补三份不挂在告警上的 runbook（Go 运行时、MySQL 的锁、连接状态）；③`owner.yaml` 的标注过目；④要不要给这个分支开 PR（基于 `phase-10a`）。
+- **约 09:00 UTC 补**：主人回“都按建议做，标注我看过了，开 PR”。做了：`docs/adr/` 加成第三类内容（`retrieval.KindADR`，入库的白名单多一个目录，评测的查询可以写 `kinds`）；补了三份不挂在告警上的 runbook（`go-runtime.md`、`mysql-locks.md`、`tcp-connection-states.md`，Sonnet 子 Agent 写的，没有读 `chaos/` 和复盘）和 `docs/runbooks/README.md` 的一小节；主人的第 4、6、12 条进了 `owner.yaml`；加了 20 条问设计的查询（`design.yaml`）。重跑的结果在评测记录最后一节。上面“等主人定的（新的）”四条都关了。提交、推送、开了 PR（基于 `phase-10a`；10a 的 PR 合并后把目标改成它的目标）。CI 的结果看 PR。
+- **写 runbook 时发现的、系统里看着有问题的四处（都没有处理；前两处涉及订单和库存的事务，要在 4b 的线或者 `main` 上由 Fable 看）**：①锁等待超时（MySQL 1205）只有归档删除重试，order、inventory 的事务重试只认死锁（1213）；1205 在消费者里是普通错误，会无限重试、让分区停住（子 Agent 读代码得到的，主会话只核对了两处重试的参数，没有核对 1205 的全部路径）；②MySQL 的 chart 没有设 `innodb_print_all_deadlocks`，错过的死锁在错误日志里没有记录；③cdc 的 values 没有设 `DEBUG_MUTEX_FRACTION`、`DEBUG_BLOCK_RATE`；④`pkg/app/http.go` 只设了 `ReadHeaderTimeout`，读、写、空闲的时限都没有设，不知道是有意的还是遗漏。
 - **之后**（下面这一行里“主人的查询进评测”已经做了）：主人的查询进评测 → 定 Agent 用哪种做法 → 等 PR 22 合并后接进 `services/agent`（`knowledge_search` 工具，按类型分开查 runbook 和复盘，顺带处理那四个接口问题）。
 - **4b 的线上要补的**（这条线不改那两个文件）：`PROGRESS.md` 的“计划变更”记一笔“6b 的检索提前做”；`ROADMAP.md` 阶段 6 的状态。10a 断点里列的那一笔（阶段 6 用 Postgres 加 pgvector）也还没补。
 
