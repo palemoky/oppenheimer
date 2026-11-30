@@ -156,6 +156,14 @@ spec:
               - key: {{ base $path }}
                 path: {{ base $path }}
               {{- end }}
+        {{- with .Values.storage.tmpfs.sizeLimit }}
+        # 故障实验用：数据目录放在限了大小的 tmpfs 上（values.yaml 的 storage.tmpfs），名字和挂载点与卷模板一致。
+        - name: data
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ . | quote }}
+        {{- end }}
+{{- if not .Values.storage.tmpfs.sizeLimit }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -167,3 +175,4 @@ spec:
         resources:
           requests:
             storage: {{ .Values.storage.size }}
+{{- end }}

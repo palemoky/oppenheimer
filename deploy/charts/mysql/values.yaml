@@ -56,6 +56,12 @@ mysqld:
   # 常驻内存停在涨到过的高点上。调小它换来的是少留碎片，代价是线程多时抢 arena 的锁。
   # 只在量到这个问题的实例上设（mysql-main.yaml）。
   mallocArenaMax: ""
+  # 额外的 mysqld 参数，原样写进 server.cnf 的 [mysqld] 段，格式是 参数名: 值（按字母序输出）。
+  # 空着不渲染任何东西，现有实例的 ConfigMap 不变。给实验实例调小占用用，例如
+  # innodb-redo-log-capacity、max-binlog-size（deploy/cluster/mysql/mysql-scratch.yaml）。
+  # 写在 server.cnf 的最后，和前面同名的参数冲突时以这里为准。长期运行的实例要调的参数，
+  # 请像上面几个那样单独加一个带说明的 value，不要都塞进来。
+  extra: {}
 
 resources:
   memory: 1Gi
@@ -64,6 +70,19 @@ resources:
 storage:
   storageClass: local-path
   size: 20Gi
+  # 把数据目录放在限了大小的 tmpfs 上，只给故障实验用（阶段 4 第三档 T6“MySQL 磁盘写满”），默认空字符串 = 关闭。
+  # 背景：集群的卷是 local-path，不限大小，PVC 的 size 只是个数，写不满。tmpfs 写到 sizeLimit 返回 ENOSPC，
+  # 和真的盘满一样（普通 emptyDir 的 sizeLimit 不行：超了是 kubelet 把 Pod 驱逐）。
+  # 给了值（例如 1536Mi）时，StatefulSet 不渲染数据卷的 volumeClaimTemplates，改成同名（data）的
+  # emptyDir {medium: Memory, sizeLimit: <值>}；挂载点、init 容器都不变。注意：
+  #   - 数据不持久。Pod 一重启（包括容器被 OOMKilled 之后重启，不只是重建）数据就没了：
+  #     从库会重新 CLONE，主库重启等于一个空库。
+  #   - tmpfs 的用量算在容器的内存上限里。resources.memory 要不小于
+  #     缓冲池等 mysqld 自己的内存 + sizeLimit，否则写满之前就先 OOM。
+  #   - 长期运行的 release 不要开。
+  #   - storageClass 和 size 在这个模式下不用。
+  tmpfs:
+    sizeLimit: ""
 
 clusterDomain: cluster.local
 
