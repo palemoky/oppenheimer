@@ -34,13 +34,19 @@ type Service struct {
 	ids    IDGenerator
 	now    func() time.Time
 	logger *slog.Logger
+	// db 包住请求路径上对库的访问：熔断器加时限（mysqlx.Guard，ADR-0047）。
+	db *mysqlx.Guard
 }
+
+// dbTimeout 是请求路径上一次访问库的时限。要比调用方边车到 payment 的路由超时（3 秒，
+// deploy/cluster/mesh/payment.yaml）短，TestDBTimeoutIsShorterThanRoutes 核对。
+const dbTimeout = 2 * time.Second
 
 var _ paymentv1.PaymentServiceServer = (*Service)(nil)
 
 // New 返回 Service。now 是时钟，返回值会被转为 UTC。
 func New(st *store.Store, orders orderv1.OrderServiceClient, ids IDGenerator, now func() time.Time, logger *slog.Logger) *Service {
-	return &Service{store: st, orders: orders, ids: ids, now: now, logger: logger}
+	return &Service{store: st, orders: orders, ids: ids, now: now, logger: logger, db: mysqlx.NewGuard("payment-db", logger)}
 }
 
 // CreatePayment 实现 PaymentServiceServer。
@@ -59,7 +65,7 @@ func (s *Service) CreatePayment(ctx context.Context, req *paymentv1.CreatePaymen
 	}
 
 	// 先查本地：重复请求不必再打订单服务，订单此后变成什么状态也不影响已受理的支付单。
-	existing, err := s.store.GetByOrderID(ctx, req.GetOrderId())
+	existing, err := s.getByOrderID(ctx, req.GetOrderId())
 	switch {
 	case err == nil:
 		return s.existingPayment(existing, req.GetUserId())
@@ -120,13 +126,13 @@ func (s *Service) CreatePayment(ctx context.Context, req *paymentv1.CreatePaymen
 		Outcome:   outcome,
 		CreatedAt: s.clock(),
 	}
-	err = s.store.Insert(ctx, p)
+	err = s.db.Do(ctx, dbTimeout, func(ctx context.Context) error { return s.store.Insert(ctx, p) })
 	switch {
 	case err == nil:
 		return &paymentv1.CreatePaymentResponse{Payment: toProto(p)}, nil
 	case errors.Is(err, store.ErrDuplicate):
 		// 并发请求抢先创建了支付单，以它为准。
-		existing, err := s.store.GetByOrderID(ctx, req.GetOrderId())
+		existing, err := s.getByOrderID(ctx, req.GetOrderId())
 		if err != nil {
 			return nil, s.internal(ctx, "get payment after duplicate", err)
 		}
@@ -134,6 +140,16 @@ func (s *Service) CreatePayment(ctx context.Context, req *paymentv1.CreatePaymen
 	default:
 		return nil, s.internal(ctx, "insert payment", err)
 	}
+}
+
+// getByOrderID 经过 s.db 读一张支付单。没有这一张（store.ErrNotFound）是库的答复，原样返回。
+func (s *Service) getByOrderID(ctx context.Context, orderID int64) (store.Payment, error) {
+	var p store.Payment
+	err := s.db.Do(ctx, dbTimeout, func(ctx context.Context) (err error) {
+		p, err = s.store.GetByOrderID(ctx, orderID)
+		return err
+	})
+	return p, err
 }
 
 func (s *Service) existingPayment(p store.Payment, userID int64) (*paymentv1.CreatePaymentResponse, error) {
@@ -150,7 +166,7 @@ func (s *Service) GetPayment(ctx context.Context, req *paymentv1.GetPaymentReque
 	if req.GetOrderId() <= 0 || req.GetUserId() <= 0 {
 		return nil, errx.New(codes.InvalidArgument, errx.ReasonInvalidArgument, "order_id and user_id must be positive")
 	}
-	p, err := s.store.GetByOrderID(ctx, req.GetOrderId())
+	p, err := s.getByOrderID(ctx, req.GetOrderId())
 	if errors.Is(err, store.ErrNotFound) || (err == nil && p.UserID != req.GetUserId()) {
 		return nil, errx.New(codes.NotFound, errx.ReasonPaymentNotFound, "payment for order %d not found", req.GetOrderId())
 	}
@@ -173,19 +189,19 @@ func (s *Service) internal(ctx context.Context, op string, err error) error {
 	if cerr := s.callerGone(ctx, op, err); cerr != nil {
 		return cerr
 	}
+	// 自己的库用不了（熔断器没有放行、连不上、等到了 dbTimeout）：降级错误，不让调用方的边车把 payment 摘除（ADR-0047）。
+	// “什么都没有发生”对建支付单不一定成立（提交的应答丢了时可能已经建了）；一个订单只有一张支付单，
+	// 用户重试时走的是开头“先查本地”的那条路，拿到的是已有的那一张。
+	if errors.Is(err, mysqlx.ErrUnavailable) || mysqlx.Unavailable(err) {
+		s.logger.WarnContext(ctx, "payment database unavailable, degrading", "op", op, "error", err)
+		otelx.SetReason(ctx, errx.ReasonPaymentUnavailable)
+		return errx.Degraded(errx.ReasonPaymentUnavailable, "payment service unavailable, retry later")
+	}
 	// 请求的 ctx 还有效而错误是超时：某一跳自己的时限到了（数据库驱动的读超时、下游的按跳时限），
 	// 下游慢，稍后重试。
 	if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
 		s.logger.WarnContext(ctx, "dependency timed out", "op", op, "error", err)
 		return status.Error(codes.Unavailable, "a dependency timed out, retry later")
-	}
-	// 自己的库连不上（连接一级的错误、库明确说现在不接待）：降级错误，不让调用方的边车把 payment 摘除（ADR-0047）。
-	// “什么都没有发生”对建支付单不一定成立（提交的应答丢了时可能已经建了）；一个订单只有一张支付单，
-	// 用户重试时走的是开头“先查本地”的那条路，拿到的是已有的那一张。
-	if mysqlx.Unavailable(err) {
-		s.logger.WarnContext(ctx, "payment database unavailable, degrading", "op", op, "error", err)
-		otelx.SetReason(ctx, errx.ReasonPaymentUnavailable)
-		return errx.Degraded(errx.ReasonPaymentUnavailable, "payment service unavailable, retry later")
 	}
 	s.logger.ErrorContext(ctx, "internal error", "op", op, "error", err)
 	return status.Error(codes.Internal, "internal error")

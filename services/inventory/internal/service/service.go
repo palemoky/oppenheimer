@@ -61,8 +61,8 @@ type Service struct {
 	stockCache    *cache.Cache[*inventoryv1.GetStockResponse]
 	stockCacheTTL time.Duration
 
-	// dbBreaker 是请求路径上访问库的熔断器（见 dbCall）。后台任务（应用增量、闸门对账）不经过它。
-	dbBreaker *breaker.Breaker
+	// db 包住请求路径上对库的访问：熔断器加时限（见 dbCall）。后台任务（应用增量、闸门对账）不经过它。
+	db *mysqlx.Guard
 }
 
 // Option 是 New 的可选配置。
@@ -125,7 +125,7 @@ func New(st *store.Store, gate *stockgate.Gate, logger *slog.Logger, opts ...Opt
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.dbBreaker = s.newDBBreaker()
+	s.db = mysqlx.NewGuard("inventory-db", logger)
 	return s
 }
 

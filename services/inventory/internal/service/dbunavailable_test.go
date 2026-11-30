@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 )
 
 // 库连不上是降级错误（FAILED_PRECONDITION 加 INVENTORY_UNAVAILABLE），库答复的别的错误仍然是 INTERNAL，
@@ -68,76 +69,22 @@ func TestToStatusDatabaseUnavailable(t *testing.T) {
 	}
 }
 
-// dbCall：库挂住时在自己的时限内返回 errDBUnavailable（toStatus 答降级错误），连续失败后熔断器打开、不再碰库；
-// 冷却期过后放一个探测，成功就合上。调用方自己取消的不算库的失败。库答复的错误原样返回、算成功。
-func TestDBCall(t *testing.T) {
+// 经过 dbCall 的错误在 toStatus 里是降级错误：熔断器没有放行的、等到 dbCall 自己时限的。
+func TestToStatusGuardedCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := &Service{logger: slog.New(slog.DiscardHandler)}
-		s.dbBreaker = s.newDBBreaker()
+		s := &Service{logger: slog.New(slog.DiscardHandler), db: mysqlx.NewGuard("inventory-db", nil)}
 		ctx := t.Context()
 		hang := func(ctx context.Context) error { <-ctx.Done(); return fmt.Errorf("select stock: %w", ctx.Err()) }
-
-		// 库挂住：等满 dbCall 的时限，答降级错误。
-		start := time.Now()
-		for range 5 {
+		for i := range 6 { // 前五次等满时限，第六次熔断器已经打开
+			start := time.Now()
 			err := s.dbCall(ctx, dbTimeout, hang)
-			if !errors.Is(err, errDBUnavailable) {
-				t.Fatalf("hanging database: err = %v, want errDBUnavailable", err)
+			got := s.toStatus(ctx, "get stock", err)
+			if status.Code(got) != codes.FailedPrecondition || errx.Reason(got) != errx.ReasonInventoryUnavailable {
+				t.Fatalf("call %d: toStatus(%v) = %v, want INVENTORY_UNAVAILABLE", i, err, got)
 			}
-			if got := s.toStatus(ctx, "get stock", err); errx.Reason(got) != errx.ReasonInventoryUnavailable {
-				t.Fatalf("toStatus(%v) = %v, want INVENTORY_UNAVAILABLE", err, got)
+			if want := map[bool]time.Duration{true: dbTimeout, false: 0}[i < 5]; time.Since(start) != want {
+				t.Fatalf("call %d took %v, want %v", i, time.Since(start), want)
 			}
-		}
-		if got := time.Since(start); got != 5*dbTimeout {
-			t.Fatalf("five hanging calls took %v, want %v", got, 5*dbTimeout)
-		}
-
-		// 熔断器打开了：不调 fn，立刻返回。
-		called := false
-		start = time.Now()
-		err := s.dbCall(ctx, dbTimeout, func(context.Context) error { called = true; return nil })
-		if !errors.Is(err, errDBUnavailable) || called || time.Since(start) != 0 {
-			t.Fatalf("open breaker: err = %v, called = %v, took %v", err, called, time.Since(start))
-		}
-
-		// 冷却期过后放一个探测，成功就合上。
-		time.Sleep(dbBreakerCooldown)
-		if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { return nil }); err != nil {
-			t.Fatalf("probe after the cooldown: %v", err)
-		}
-		if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { return nil }); err != nil {
-			t.Fatalf("after the breaker closed: %v", err)
-		}
-
-		// 调用方自己取消：原样返回，不算库的失败（连续十次也不打开）。
-		for range 10 {
-			cctx, cancel := context.WithCancel(ctx)
-			cancel()
-			if err := s.dbCall(cctx, dbTimeout, hang); errors.Is(err, errDBUnavailable) || !errors.Is(err, context.Canceled) {
-				t.Fatalf("caller canceled: err = %v, want context.Canceled without errDBUnavailable", err)
-			}
-		}
-		// 库答复的错误（唯一键冲突）：原样返回，算成功。
-		dup := &mysql.MySQLError{Number: 1062}
-		for range 10 {
-			if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { return dup }); !errors.Is(err, dup) || errors.Is(err, errDBUnavailable) {
-				t.Fatalf("server answer: err = %v, want the MySQL error as is", err)
-			}
-		}
-		if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { return nil }); err != nil {
-			t.Fatalf("breaker should still be closed: %v", err)
-		}
-
-		// 连接被拒绝：立刻失败，也计入熔断器。
-		refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
-		for range 5 {
-			if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { return refused }); !errors.Is(err, errDBUnavailable) {
-				t.Fatalf("connection refused: err = %v, want errDBUnavailable", err)
-			}
-		}
-		called = false
-		if err := s.dbCall(ctx, dbTimeout, func(context.Context) error { called = true; return nil }); !errors.Is(err, errDBUnavailable) || called {
-			t.Fatalf("breaker should be open after five refusals: err = %v, called = %v", err, called)
 		}
 	})
 }

@@ -57,7 +57,7 @@ inventory 只有一个库（`mysql-main`，单实例）。库连不上时它返�
 
 判断“库连不上”的那段挪到了 `pkg/mysqlx.Unavailable`，三个服务共用。
 
-**没有做的**：payment、orderindex 只有第一版（认出连不上时答 `PAYMENT_UNAVAILABLE`、`ORDER_INDEX_UNAVAILABLE`，新加的两个降级原因码），按上面的结果它同样不够，而且没有上线；要照第二版做。第二版的时限是按现在的路由超时写死的，路由改了要跟着改，没有测试核对这两处。
+**之后（2026-12-01，主人回“payment 和 orderindex 照第二版做，测试也补上”）**：`dbCall` 提成了 `pkg/mysqlx.Guard`（熔断器加时限，返回 `mysqlx.ErrUnavailable`），三个服务共用。payment 的四处访问库（查支付单三处、建支付单一处）和 orderindex 的列表查询都经过它，时限 2 秒（它们的路由都是 3 秒），答 `PAYMENT_UNAVAILABLE`、`ORDER_INDEX_UNAVAILABLE`（新加的两个降级原因码）。payment 里这个判断排在“依赖超时答 `UNAVAILABLE`”之前：`ErrUnavailable` 里包着的超时是 Guard 自己的时限。三个服务各有一个测试核对“访问库的时限比 `deploy/cluster/mesh/` 里对应路由的超时短”（`pkg/testmesh` 读路由；把一条路由改短反向验过，测试会失败）。上线和验证的结果见下面“还没有验的”之后补的一条。
 
 ## 还没有验的
 
