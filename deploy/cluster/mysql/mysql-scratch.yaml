@@ -15,26 +15,25 @@ databases:
 cdc:
   enabled: false
 mysqld:
-  maxConnections: 100
+  maxConnections: 30
   # 缓冲池压小：实验要的是“盘”写满，不是内存紧张。
-  innodbBufferPoolSize: 192M
+  innodbBufferPoolSize: 64M
   extra:
     # redo 日志总容量（MySQL 默认 100M；写明是为了不随默认值变）。redo 文件按这个容量一次性建好，占满它。
-    innodb-redo-log-capacity: 100M
+    innodb-redo-log-capacity: 32M
     # binlog 单个文件的上限（默认 1G）。调小之后写满前能看到 binlog 轮转，也不会一个文件就占掉大半个盘。
-    max-binlog-size: 64M
+    max-binlog-size: 32M
     # tmpfs 不一定支持 O_DIRECT（内核 6.6 以前的 tmpfs 打开会 EINVAL），固定用 fsync，免得起不来。
     innodb-flush-method: fsync
 storage:
   tmpfs:
-    sizeLimit: 1536Mi
-# 内存上限 = tmpfs 1536Mi（写满时全算在这里）+ mysqld 自己约 700Mi，取 2304Mi。
-# mysqld 的部分是估的：缓冲池 192M + performance_schema 和各种固定开销约 350M（mysql-main 实测约 350 MiB，
-# 这里连接少，应该更小）+ 连接和排序缓冲约 100M + 余量。tmpfs 一旦写满再往里写就是 ENOSPC，不会超出 sizeLimit，
-# 所以写满时容器的用量约 1536 + 550，离 2304 有约 200Mi 的余量。内存 requests 等于 limits（chart 的做法），
-# 每个 Pod 占 2.25Gi，两个 Pod 在不同节点上。
+    sizeLimit: 448Mi
+# 大小是被节点的内存 requests 卡出来的（2026-11-30）：k3s-agent-2 上只剩约 1078Mi 可以申请，主从又必须在不同节点上，
+# 所以每个 Pod 最多 1024Mi。内存上限 1024Mi = tmpfs 448Mi（写满时全算在这里）+ mysqld 自己约 470Mi（装好后量的；缓冲池 64M、
+# performance_schema 和固定开销；估的，装好之后先用 kubectl top 量一次再往里写）。余量只有几十 Mi：
+# 写满时被 OOM 杀掉的话 tmpfs 跟着清空，证据就没了。
 resources:
-  memory: 2304Mi
+  memory: 1024Mi
   cpu: 100m
 backup:
   enabled: false
