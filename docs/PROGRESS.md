@@ -4,6 +4,24 @@
 
 ## 当前状态
 
+- **现在（2026-11-30 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人定了上一轮留下的三条，原话：“订单库设 mallocArenaMax: "4" 并滚动四个 Pod”“给 app 账号设连接上限”“支付结果和延迟关单的消费者也按库分区”。三条都做了，都没有提交；第 2 条的 `helm upgrade`、第 3 条的上线没有做，等主人说。**
+  - **①订单库的 `MALLOC_ARENA_MAX=4`（做完了）**：`deploy/cluster/mysql/mysql-order-{0,1}.yaml` 加了 `mallocArenaMax: "4"`。渲染结果和线上的比过，只多这一个环境变量。01:08:05 和 01:09:08 UTC 逐个 release 跑 `helm upgrade`（和 `middleware.sh mysql` 同样的参数，没有跑整个脚本，没有碰 `mysql-main`），StatefulSet 先滚从库再滚主库，每个 release 约 45 秒；之后 `durability.sh apply`（都没变）、`status.sh show`（主从角色对、复制追平）、`/proc/1/environ` 里有这个变量。
+    - 影响：每个库的主库各不可写约 20 秒。`mysql_up` 三个实例各有一两个点是 0。**`IngressGateway5xxHigh`（critical）01:14:33 响了约一分钟**（01:09:33 起 pending；只有探针流量，5 分钟窗口里几个 503 就过 1%），发到了 Telegram（Agent 的开关关着，没有触发诊断）；`MySQLDown`、`OrderLandingBreakerOpen` 只到 pending。业务 Pod 没有重启。**没有看探针失败了几轮。**
+    - 重启后常驻内存 760 到 815 MiB（重启前 2081 到 2434；缓冲池还没填满），**`ContainerMemoryNearLimit` 消了**，注入和恢复不用再带 `CHAOS_STEADY_SKIP=alerts`（下次注入前看一眼确认）。
+    - **没有验的**：它对“大事务回放之后不还”管不管用。要等缓冲池填满（跑一轮稳态压测）之后重做 `s027`，看 `mysql-order-0-1` 涨多少、回不回落。
+  - **②`app` 账号的连接上限（设了，helm 没升级）**：[ADR-0045](adr/0045-app-account-connection-cap.md)。`MAX_USER_CONNECTIONS = max_connections − 20`。chart：`deploy/charts/mysql/values.yaml` 的 `mysqld.reservedConnections`（默认 20）、`templates/accounts-job.yaml` 算出 `APP_MAX_USER_CONNECTIONS`、`files/accounts.sh` 多一条 `ALTER USER`。规则的注释、`MySQLDown` 的说明、两份手册跟着改了。
+    - **01:19 UTC 用同一条语句直接在三个主库上执行了**（`kubectl exec` 进去 `. /scripts/lib.sh; rsql 127.0.0.1 -e "ALTER USER 'app'@'%' WITH MAX_USER_CONNECTIONS n"`）：订单库 180、`mysql-main` 380；两台从库查到同样的值，复制正常，`mysql_up` 都是 1。当时 `app` 的连接 6、5、15 个。
+    - **`helm upgrade` 没有做，这是有意的**：`accounts.sh` 在 ConfigMap 里，Pod 模板带 `checksum/config`，升级会把五个 MySQL 的 Pod 再滚一遍（`mysql-main` 没有从库，约半分钟 inventory、payment 不可用）。主人只说了滚四个订单库的 Pod（第 1 条），主会话没有把它算成对再滚一遍的同意。**所以现在对任何一个 MySQL release 做 `helm upgrade`（包括 `middleware.sh mysql`、`make middleware-up`）都会重启它的 Pod。**
+    - 查过的：按错误号区分 1040、1203 的 Go 代码只有 order 的 `isServerRefusal`，两个都认，别处原样往上返回，不用改代码。
+    - **没有验的**：顶满时 `MySQLConnectionsHigh` 响、`MySQLDown` 不响、exporter 和 root 连得上（要重跑 `s023`，会响 critical，要主人同意）；hook Job 里的脚本没有在集群上跑过。
+  - **③支付结果、延迟关单按库分区（代码写了，没有上线）**：ADR-0044 最后一节“支付结果和延迟关单也按库分区（2026-11-30）”。
+    - 改动：`pkg/sharding`（`OrderPartition`、`Router.CheckPartitions`，`order.submit` 也改成调它）；`pkg/outbox`（`RelayConfig.Partition`，发送时由 topic 和 key 现算分区，outbox 表没有动）；`api/eventx`（`ParseOrderKey`）；`services/order`（`closePartition`、`Config.CloseDelayPartitions`；`main.go` 启动时读两个 topic 的分区数，延迟关单的交给 `service.New` 核对、支付结果的直接核对，不满足拒绝启动）；`services/payment`（`paymentEventsPartitioner` 接到中继上）。
+    - 测试：`services/order/internal/service/shard_partition_test.go`（两个对着真的 Kafka、MySQL、Redis 的隔离测试，**反向验过**：关掉指定分区后好库的订单 30 秒内已支付 0/120、关单 14/120）、`pkg/sharding`、`pkg/outbox`、payment 的 `main_test.go` 各有新用例。
+    - **没有做的**：没有提交（主人没有说）；没有上线（要提交后构建 order、payment 两个镜像并滚动，新旧并存是安全的，理由在 ADR 里）；没有在集群上量（要带负载重跑 `s023`，要主人同意）。
+  - **验证**：`make lint test` 全过（lint 12 个模块 0 问题，测试 75 个包 ok，带 `-race`，本机 compose 起着、k6 没在跑）；`make rules-test` 过了，规则已下发（`monitoring.sh rules`，只改了注释和 `MySQLDown` 的说明文字）。
+  - **集群现在**（01:20 看的）：15 个业务 Pod Running、重启 0；MySQL 五个实例 Ready（四个订单库的是 01:08 到 01:10 新起的）；没有进行中的运行，压测停了；本机 compose 起着。在响的应当只有 Watchdog；`SLOOrderCreateAvailabilityBurnSlow` 在 pending（第 1 条的重启留下的，会自己消）。Agent 的 webhook 仍然关着（下一条）。SKU 没有用，下次仍从 13284 起。
+  - **下一步**：①主人说提交就提交（三件事建议分三个提交）；②主人定什么时候 `helm upgrade` 三个 MySQL release（会滚动五个 Pod）；③提交后上线 order、payment（主人同意后），再带负载重跑 `s023`，一次验三件事：好库的支付和关单不受牵连、应用撞到的是 1203 且 `MySQLConnectionsHigh` 看得见、（另跑 `s027`）从库内存；④上一条的②到⑦里没有动的：`s020` 低流量情形、`make cluster-fault` 的 B、G、`s022` 重跑、B5 第三档、盲测。
+
 - **2026-11-30 约 01:00 UTC（在下一条之后；只动了告警到 Agent 的开关，4b 的进度看下一条）**：**主人要求故障实验先不花 token，Alertmanager 发给诊断 Agent 的第二个地址关掉了**（00:51 UTC 生效，核对过 Alertmanager 加载的配置里没有 `agent.monitoring`）。告警照常发到 `alertsink` 和 Telegram；Agent 的 Pod 还在跑，`/ask` 照常能用。
   - **开关改成从 `.env` 读**（主人定的）：`.env` 里 `AGENT_WEBHOOK=0`（现在的值）或 `1`，改完运行 `scripts/cluster/monitoring.sh alertmanager` 生效；命令行上的环境变量仍然优先。没写等于 0，不是 0 或 1 脚本报错。这样重跑 `alertmanager` 或 `up` 不会把开关悄悄改回去。改了 `scripts/cluster/monitoring.sh`（`cmd_alertmanager`）和四处提到旧用法的注释、文档。已提交并推送（`49c3bd0`，之后是改这一句的文档提交）。
   - 验过的：`.env` 里是 0 时下发的结果是关；值是 2 时报错。**`.env` 里写 1 这条路没有在集群上走过**（会重新开始花 token）。
@@ -21,6 +39,7 @@
     2. `MySQLConnectionsHigh`：建议补。每个实例上所有服务共用一个 `app` 账号，给它设 `MAX_USER_CONNECTIONS`（比 `max_connections` 少 20 上下）就行；要先查各服务撞到 1203 时的行为（现在只有 order 的 `hotRead` 认它），写一篇短的 ADR。**没有做**。
     3. Langfuse：建议现在不接。花费已经有指标和运行记录；这七天 1.87 美元是 69 次告警触发的诊断（故障实验带出来的），39 次到上限被截断。要省钱先在实验期间关掉告警触发、看截断的那些。等阶段的 Agent 开发开始、要比较提示词和做评测时再接。
   - **集群现在**（17:07 看的）：15 个 Pod Running、重启 0；没有进行中的运行；压测停了；本机 compose 起着。在响的：`ContainerMemoryNearLimit`（一直在）和 `s023` 留下的几条（`ConsumerDeadLettered`、两条 SLO 的中速和慢速燃烧，会自己消）。**SKU 用到 13283，下次从 13284 起。**
+  - **（2026-11-30：“等主人定的三条”里的 1、2 和下一步的⑤主人定了，做的结果在最上面一条）**
   - **下一步**：①主人定上面三条；②e2e 里重跑 `s020` 的低流量情形（ADR-0043 还没验的那一项）；③`make cluster-fault` 的 B、G（期望值还是按 5 秒写的）；④`s022` 重跑看 `InventoryStockPendingBacklog` 响不响；⑤支付结果、延迟关单两个消费者有和 ADR-0044 同样的问题，定不定要改；⑥B5 第三档逐个登记；⑦盲测（主人说先不做）。
 
 - **现在（2026-11-29 约 03:40 UTC，上一条；其中“没有提交”“等主人定”“下一步”到这里作废）**：**主人回了两次：先“先提交并推送”，再五条（查从库内存、补三处告警、问闸门 Redis 的收益、可以重跑 s018、可以先写第 2 处的设计和 ADR）。都做了，这一批改动没有提交。**
