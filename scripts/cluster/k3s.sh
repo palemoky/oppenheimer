@@ -111,8 +111,15 @@ sync_file() {
   if printf '%s\n' "$content" | rsh "$ip" "sudo cmp -s - $dest"; then
     return 1
   fi
-  printf '%s\n' "$content" | rsh "$ip" \
-    "sudo mkdir -p /etc/rancher/k3s && sudo install -m 600 -o root -g root /dev/stdin $dest"
+  # 一次 sudo 里做完，先写临时文件再改名（写到一半断了不会留下半个配置），失败就停。
+  # 原来的写法是“sudo mkdir && sudo install /dev/stdin”，2026-12-01 在三个节点上都报
+  # install: No such file or directory、文件没有写进去，而函数照样返回“变了”，后面带着旧配置重启了服务。
+  # 事后手工用同样的命令没有复现，原因没有查到；这里换了写法并且不再吞掉失败。
+  if ! printf '%s\n' "$content" | rsh "$ip" \
+    "sudo sh -c 'mkdir -p /etc/rancher/k3s && umask 077 && cat > \"\$1.tmp\" && mv \"\$1.tmp\" \"\$1\"' sh $dest"; then
+    echo "cannot write $dest on $ip" >&2
+    exit 1
+  fi
   return 0
 }
 

@@ -6,4 +6,10 @@ node-ip: __NODE_IP__
 kubelet-arg:
   - system-reserved=cpu=200m,memory=400Mi
   - kube-reserved=cpu=300m,memory=300Mi # agent 上没有控制面，预留比 server 少
-  - eviction-hard=memory.available<200Mi,nodefs.available<5%,imagefs.available<5%
+  # 驱逐线（ADR-0051）：硬线 1Gi、软线 2Gi 持续 90 秒。原来是 200Mi：2026-12-01 实测到不了那条线节点就先卡死了
+  # （“可用”的内存几乎全是页缓存，挤到剩 1 GB 上下时整机卡在回收里）。硬线会从可分配内存里扣掉，软线不扣。
+  # eviction-hard、eviction-soft 都是整体覆盖，磁盘的两项要一起写。
+  - eviction-hard=memory.available<1Gi,nodefs.available<5%,imagefs.available<5%
+  - eviction-soft=memory.available<2Gi
+  - eviction-soft-grace-period=memory.available=1m30s
+  - eviction-max-pod-grace-period=30
