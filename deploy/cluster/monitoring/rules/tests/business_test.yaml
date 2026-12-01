@@ -965,3 +965,42 @@ tests:
       - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
         eval_time: 15m
         exp_samples: []
+
+  # 关单前查到已支付（ADR-0049）。两种都要响：序列第一次出现（头一个点就是 3，increase 看不到）、已有的序列又涨了。
+  # 只有别的 outcome 在涨时不响。
+  - name: payment_applied_before_close_first_appearance
+    interval: 30s
+    input_series:
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="no_payment",k8s_pod_name="order-a"}'
+        values: '0+5x120'
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="succeeded",k8s_pod_name="order-a"}'
+        values: '_x40 3x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 19m
+        exp_samples: []
+      - expr: count by (severity) (ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 21m
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+      # 15 分钟的窗口过去之后自己消。
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 40m
+        exp_samples: []
+
+  - name: payment_applied_before_close_existing_counter
+    interval: 30s
+    input_series:
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="succeeded",k8s_pod_name="order-a"}'
+        values: '3x60 4x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 29m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 32m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+

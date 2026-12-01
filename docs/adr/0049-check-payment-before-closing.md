@@ -72,10 +72,10 @@
 
 ## 上线和验到的（2026-12-01）
 
-- 02:35 order 滚动到 `f5ed5dd-p4`。部署脚本是先滚动、后下发访问策略，所以新 Pod 起来的头十秒有两次取消被拒（`PERMISSION_DENIED`，按“问不到”答了 503），之后正常。**下次有新的调用边时先手工下发 `security/policies.yaml`，或者改脚本的顺序。**
+- 02:35 order 滚动到 `f5ed5dd-p4`。部署脚本是先滚动、后下发访问策略，所以新 Pod 起来的头十秒有两次取消被拒（`PERMISSION_DENIED`，按“问不到”答了 503），之后正常。之后改了脚本（`services.sh` 的 `deploy_releases`）：访问控制已经在用的命名空间里，滚动之前先下发一遍。改完没有再遇到新增调用边的部署，没有验过。
 - 带负载验了关单的那一条：压测中途在订单库 0 上把 3 张刚支付的订单手工改回待支付、删掉 `payment_results` 的行。`PaymentTotalsMismatch` 约 4 分钟后响；3 张订单在各自到期的那一刻（`paid_at` 比 `expire_at` 晚 7 到 260 毫秒）变回已支付，日志里 3 条 `applying it first`，告警自己消了，对账和 `load verify` 不报它们。同一段时间里 3867 次关单前的查询答的是“没有支付单”，0 次出错。
-- 取消的那一条只有单元测试和本机 e2e，没有在集群上造过“已支付丢了再取消”的情形。
-- `order_close_payment_checks_total{outcome="succeeded"}` 用 `increase()` 查是 0：这条序列是第一次出现，头一个点就是 3，`increase` 看不到。配告警时要用别的写法。
+- 取消的那一条 03:40 在集群上验了：经 gateway 下一张单、支付，在库里改回待支付，再调取消。答 409 `ORDER_NOT_CANCELLABLE`，订单变回已支付，`payment_results` 补回；对照的一张待支付订单照常取消，重复取消仍然 200。
+- `order_close_payment_checks_total{outcome="succeeded"}` 用 `increase()` 查是 0：这条序列是第一次出现，头一个点就是 3，`increase` 看不到。告警 `OrderPaymentAppliedBeforeClose`（warning，`rules/business.yaml`）照死信那几条的写法并上了“15 分钟前还没有这条序列”，下发后在上面那次取消的验证上响了。
 
 ## 还没有验的
 

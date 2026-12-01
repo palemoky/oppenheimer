@@ -135,29 +135,32 @@ spec:
             description: "同一组主从里一个实例在写行，另一个没有：从库没有在回放。复制线程的状态可能仍然是 Running（盘满时就是这样）。从库上的数据在变旧，这时主库再出事就要丢数据。先看从库的盘和线程在等什么。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-disk-full.md
 
-        # 清单里的从库没有延迟的序列，SQL 线程的状态也没有：exporter 不报了，或者连不上、或者复制被拆掉了。
+        # 清单里的一组主从没有任何实例在报延迟，SQL 线程的状态也没有：exporter 不报了，或者连不上、或者复制被拆掉了。
         # 与“复制停了”互补：线程状态在（值是 0）归那两条管。for 5m 是设计规定的。出处：设计 1.3 第 3 条。
-        # absent() 的结果带着等式匹配器里的 instance 标签，所以告警能指出是哪个从库。
+        # 按组（cluster 标签）判断，不写死哪个 Pod 是从库：2026-12-01 以前写的是 instance="...-1"，主库切到序号 1 之后
+        # 那个实例成了主库、没有复制的指标，这条就误响（两次切换演练都响了），而真正的从库（序号 0）没了反倒不响。
+        # 代价是告警只指出哪一组，不指出哪个实例；一组只有一个从库，看 middleware.sh mysql 的输出就知道是谁。
+        # 清单是写死的两组，加带从库的实例要同步改这里。absent() 的结果带着等式匹配器里的 cluster 标签。
         - alert: MySQLReplicaMetricsMissing
           expr: |
             (
-              absent(mysql_slave_status_seconds_behind_source{instance="mysql-order-0-1"})
+              absent(mysql_slave_status_seconds_behind_source{cluster="mysql-order-0"})
               and
-              absent(mysql_slave_status_replica_sql_running{instance="mysql-order-0-1"})
+              absent(mysql_slave_status_replica_sql_running{cluster="mysql-order-0"})
             )
             or
             (
-              absent(mysql_slave_status_seconds_behind_source{instance="mysql-order-1-1"})
+              absent(mysql_slave_status_seconds_behind_source{cluster="mysql-order-1"})
               and
-              absent(mysql_slave_status_replica_sql_running{instance="mysql-order-1-1"})
+              absent(mysql_slave_status_replica_sql_running{cluster="mysql-order-1"})
             )
           for: 5m
           labels:
             severity: warning
             component: mysql
           annotations:
-            summary: "MySQL 从库 {{ $labels.instance }} 的延迟和复制状态指标都没有了（absent = {{ $value }}）"
-            description: "该有主从延迟指标的从库 5 分钟没有延迟的序列，SQL 线程的状态也没有。可能是复制被拆了、从库没了，或者 exporter 读不到复制状态。“延迟大”的阈值规则在这种情况下不会响。出处：设计 1.3 第 3 条。"
+            summary: "MySQL {{ $labels.cluster }} 没有实例在报延迟和复制状态（absent = {{ $value }}）"
+            description: "这一组主从里 5 分钟没有任何实例报延迟的序列，SQL 线程的状态也没有。可能是复制被拆了、从库没了，或者 exporter 读不到复制状态。“延迟大”的阈值规则在这种情况下不会响。出处：设计 1.3 第 3 条。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
 
         # 连接数超过 max_connections 的 80%。出处：round-6 4.3（没有撞上，但配置上没有东西保证不撞：order 的连接池按副本数乘上去

@@ -6,7 +6,15 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-12-01 约 03:35 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，取消订单的洞也补上，现在可以上线验证”。都做了：三个改进项提交推送、上线、带负载验了一轮，全过。验证之后的文档改动没有提交。**
+- **现在（2026-12-01 约 03:50 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，留下的小项都改一下”。文档提交推送了（`37a19ac`）；五个小项改了四个半，改动没有提交。**
+  - 改了并且已经在集群上的：告警规则（`MySQLReplicaMetricsMissing` 按组判断、新告警 `OrderPaymentAppliedBeforeClose`，`make rules-test` 过了，已下发）；取消路径在集群上验了（计划文件 T5 的“留下的五个小项”）。
+  - 改了、不需要上线的：`scripts/cluster/services.sh` 滚动之前先下发访问控制（没有在真的部署里验过）。
+  - **改了、没有上线的：MySQL chart 的 Pod 模板校验和只算 `server.cnf` 和 `run-mysqld.sh`。集群上的三个 MySQL release 现在和仓库差这一个注解，下一次 `middleware.sh mysql` 会滚动重启五个 MySQL 的 Pod**（约 2 分钟，每个主库十几秒写不进去）。等主人定什么时候做。
+  - **没有提交的**（`git status`）：chart 的 `statefulset.yaml`、两个规则文件和它们的测试、`services.sh`、两篇 ADR、两个 runbook、计划文件、本文件。
+  - 集群、镜像同下一条；`OrderPaymentAppliedBeforeClose` 03:45 前后在响（验证造出来的，15 分钟后自己消）。本机 compose 起着，探针起着。**SKU 下次从 13564 起**（13563 上多了两张手工测试的订单，用户 549755990001）。
+  - **下一步**：①主人说提交、推送就做；②主人定 MySQL 那一轮重启的时间；③仍然没有动的：半同步多出来的 75 毫秒没有查原因、更高的压测档没有压；cdc 那条 `row updated without bumping version`；12 月 3 日看订单库内存的基线；阶段 6；④4b 实验清单里下一个没有勾的（计划文件里 goroutine 泄漏等代码缺陷类）。
+
+- **2026-12-01 约 03:35 UTC（上一条；其中“没有提交”“下一步”的①②到这里作废）**：**主人回“提交并推送，取消订单的洞也补上，现在可以上线验证”。都做了：三个改进项提交推送、上线、带负载验了一轮，全过。验证之后的文档改动没有提交。**
   - **提交并推送**：`2b1cc33`（三个改进项）、`f5ed5dd`（取消订单前也查支付单）。PR 22 在 `f5ed5dd` 上 CI 31 个 job 全过（`ci-watcher` 报的；`2b1cc33` 那次的 `faults` 是被新的推送取消的）。子 Agent 的 worktree 和分支删了。
   - **上线**：order `f5ed5dd-p4`（02:35）；MySQL 的 chart（02:37 到 02:39，五个 Pod 重启过）；告警规则下发了。**现在的镜像：order `f5ed5dd-p4`，gateway、inventory、payment、orderindex `d249525-p4`，cdc `76aa917`，agent `2ad4fab`。** 两个订单库半同步开着（`Rpl_semi_sync_source_status=ON`），自增步长 2/1、2/2。
   - **验证全过**（计划文件 T5 的“验证的结果”，`RUN_ID=p4-t5c-verify`）：带负载强制删订单库 1 的主库、不制造缺口，旧主库回来多出来的事务是 0 个，没有回放、没有删 PVC，`recon` 差异 0、`load verify` PASS（55982 单）；3 张手工改回待支付的已支付订单到期时自动变回已支付；`MySQLSemiSyncFellBack` 响了又消了。**半同步的代价**：落库延迟中位数 91 → 166 毫秒、p99 475 → 628 毫秒，受理不变（不是严格对照）。

@@ -73,9 +73,9 @@ tests:
   - name: replica_sql_stopped_fires
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x10 0x30'
-      - series: 'mysql_slave_status_replica_io_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_io_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x40'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaSQLThreadStopped",alertstate="firing"})
@@ -94,7 +94,7 @@ tests:
   - name: replica_sql_running_silent
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x40'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaSQLThreadStopped",alertstate="firing"})
@@ -105,7 +105,7 @@ tests:
   - name: replica_io_stopped_fires
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_replica_io_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_io_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x10 0x30'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaIOThreadStopped",alertstate="firing"})
@@ -118,7 +118,7 @@ tests:
   - name: replica_io_running_silent
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_replica_io_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_io_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x40'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaIOThreadStopped",alertstate="firing"})
@@ -129,7 +129,7 @@ tests:
   - name: replica_lag_high_fires
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10 60x30'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaLagHigh",alertstate="firing"})
@@ -194,7 +194,7 @@ tests:
   - name: replica_lag_spike_silent
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10 60x2 0x30'
     promql_expr_test:
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaLagHigh",alertstate="firing"})
@@ -206,72 +206,93 @@ tests:
   - name: replica_metrics_missing_fires
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x10'
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '1x80'
     promql_expr_test:
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 12m
         exp_samples: []
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 25m
         exp_samples:
-          - labels: '{alertname="MySQLReplicaMetricsMissing", instance="mysql-order-0-1"}'
+          - labels: '{alertname="MySQLReplicaMetricsMissing", cluster="mysql-order-0"}'
             value: 1
 
   # 清单里的第二个从库（mysql-order-1-1）的序列消失：同样在响，标签指出是它。
   - name: replica_metrics_missing_second_replica
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x80'
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x10'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '1x10'
     promql_expr_test:
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 25m
         exp_samples:
-          - labels: '{alertname="MySQLReplicaMetricsMissing", instance="mysql-order-1-1"}'
+          - labels: '{alertname="MySQLReplicaMetricsMissing", cluster="mysql-order-1"}'
             value: 1
 
   # 清单里的从库从来没有出现过（被拆了、没部署）：absent 也在响。
   - name: replica_metrics_never_existed
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '1x80'
     promql_expr_test:
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 25m
         exp_samples:
-          - labels: '{alertname="MySQLReplicaMetricsMissing", instance="mysql-order-0-1"}'
+          - labels: '{alertname="MySQLReplicaMetricsMissing", cluster="mysql-order-0"}'
             value: 1
+
+  # 主库切到了序号 1，从库是序号 0（2026-12-01 两次切换演练都是这个样子）：复制的指标由 mysql-order-1-0 报，不响。
+  - name: replica_metrics_follow_the_role_after_switchover
+    interval: 1m
+    input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '1x80'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '0x10 stale'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '1x10 stale'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0"}'
+        values: '_x12 0x70'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0"}'
+        values: '_x12 1x70'
+    promql_expr_test:
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+        eval_time: 40m
+        exp_samples: []
 
   # 两个从库的延迟和状态都在：不响。
   - name: replica_metrics_present_silent
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x80'
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '1x80'
     promql_expr_test:
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 30m
         exp_samples: []
 
@@ -279,18 +300,18 @@ tests:
   - name: replica_stopped_but_status_present_silent
     interval: 1m
     input_series:
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x10 0x70'
-      - series: 'mysql_slave_status_replica_io_running{job="mysql",instance="mysql-order-0-1"}'
+      - series: 'mysql_slave_status_replica_io_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '1x80'
-      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x80'
-      - series: 'mysql_slave_status_replica_sql_running{job="mysql",instance="mysql-order-1-1"}'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '1x80'
     promql_expr_test:
-      - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
         eval_time: 30m
         exp_samples: []
       - expr: count by (alertname, instance) (ALERTS{alertname="MySQLReplicaSQLThreadStopped",alertstate="firing"})

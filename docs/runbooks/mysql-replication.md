@@ -9,7 +9,7 @@
 - `MySQLReplicaSQLThreadStopped`：`mysql_slave_status_replica_sql_running == 0`，2 分钟。SQL 线程不再应用主库的变更。
 - `MySQLReplicaIOThreadStopped`：`mysql_slave_status_replica_io_running == 0`，2 分钟。收不到主库的 binlog。
 - `MySQLReplicaLagHigh`：`mysql_slave_status_seconds_behind_source > 30`，5 分钟。平时是 0（量到过）。
-- `MySQLReplicaMetricsMissing`：清单里的从库（`mysql-order-0-1`、`mysql-order-1-1`）的延迟序列**和**SQL 线程状态序列都没有（`absent`），5 分钟。清单是写死的，加从库要同步改规则。
+- `MySQLReplicaMetricsMissing`：清单里的一组主从（`mysql-order-0`、`mysql-order-1`）里**没有任何实例**在报延迟序列**和**SQL 线程状态序列（`absent`，按 `cluster` 标签），5 分钟。2026-12-01 以前写死的是 Pod `-1`，主库切到序号 1 之后会误响（两次切换演练都响了），改成了按组判断；告警只指出哪一组，哪个实例是从库看 `middleware.sh mysql`。清单是写死的两组，加带从库的实例要同步改规则。
 
 为什么是四条：SQL 线程停了以后 `Seconds_Behind_Source` 是 `NULL`，延迟序列直接消失，“延迟大”对最严重的情况不响。这是 3a 验证 7 里实际做过的实验（`STOP REPLICA SQL_THREAD`），见[3a 笔记第 11 节](../notes/3a-observability.md)。线程状态在、值是 0 的归前两条；两个都没有的归第四条。出处：[设计 1.3 第 3 条、4.4](../design/3c-slo-alerting.md)。
 

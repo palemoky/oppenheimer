@@ -26,8 +26,13 @@ spec:
       labels:
         {{- include "mysql.selectorLabels" . | nindent 8 }}
       annotations:
-        # 脚本和参数改了要滚动重启才生效。
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        # 只算 mysqld 启动时才读的两样：server.cnf（启动参数）和 run-mysqld.sh（入口脚本）。它们改了要滚动重启才生效。
+        # 其余的脚本（探针、status.sh、durability.sh、autoinc.sh、semisync.sh、init-replica.sh……）不算进来：
+        # 它们是挂进 Pod 的 ConfigMap 目录，改了之后 kubelet 约一分钟内换成新的，每次执行读的都是当时的文件，
+        # 不需要重启数据库。2026-12-01 以前算的是整个 ConfigMap，那天加两个脚本让五个 MySQL 的 Pod 全部重启了一轮，
+        # 单实例的 mysql-main 也在内。init-replica.sh 只在 Pod 启动时跑，下一次启动自然用新的。
+        {{- $cm := include (print $.Template.BasePath "/configmap.yaml") . | fromYaml }}
+        checksum/config: {{ printf "%s\n%s" (index $cm.data "server.cnf") (index $cm.data "run-mysqld.sh") | sha256sum }}
     spec:
       # 不要把 primaryOrdinal 放进 Pod 模板（包括环境变量和注解）：改它只应该改 Service，不能滚动重启主从。
       {{- with .Values.priorityClassName }}

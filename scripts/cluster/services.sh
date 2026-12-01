@@ -155,7 +155,8 @@ apply_mesh_rules() {
   echo "    $MESH_RULES applied to $NS"
 }
 
-# mTLS 严格模式和按身份的访问控制（deploy/cluster/mesh/security/）。在 release 全部滚动完之后调用。
+# mTLS 严格模式和按身份的访问控制（deploy/cluster/mesh/security/）。在 release 全部滚动完之后调用；
+# 已经在用的命名空间里滚动之前也调用一次（deploy_releases 里说了为什么）。
 # 文件里的 __NS__ 换成目标命名空间。e2e 的命名空间多一份：测试的发压 Pod 的身份和它调 inventory 的许可。
 apply_mesh_security() {
   local f files=("$MESH_SECURITY")
@@ -289,6 +290,15 @@ deploy_releases() { # [服务...]
   while IFS= read -r s; do list+=("$s"); done < <(ordered "$@")
 
   apply_mesh_rules
+  # 访问控制已经在这个命名空间里生效时，滚动之前先下发一遍：这次要是多了一条调用边（名单里多了一个身份），
+  # 新的调用方起来的那一刻就得已经被允许。只在滚动之后下发的话，新 Pod 的头十秒被拒绝（PERMISSION_DENIED）；
+  # 2026-12-01 order 开始调 payment 那次就是，两次取消订单被答成 503。
+  # 名单还不存在时（第一次安装，或者从手写边车换过来的途中）不提前下发：那时命名空间里可能还有不在网格里的 Pod，
+  # STRICT 的 mTLS 先到会把它们挡住，所以仍然是“全部滚动完再下发”（设计文档 2d 的“应用的时机”）。
+  # 名单已经在，说明上一次部署时全部服务都已经是 Istio 形态。滚动之后照旧再下发一遍。
+  if kubectl -n "$NS" get authorizationpolicy order-callers >/dev/null 2>&1; then
+    apply_mesh_security
+  fi
 
   for s in "${list[@]}"; do
     echo "==> $s (image tag $IMAGE_TAG)"
