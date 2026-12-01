@@ -6,7 +6,15 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-11-30 约 16:25 UTC，这一条最新；新会话从这里开始）**：**主人先回“上线 inventory 并重做验证，payment 和 orderindex 也改”，看到第一版没有用之后回“第二步可以先跑下对比一下效果看看”。都做了。这一轮的代码和文档都没有提交；线上的 inventory 是没有提交的代码构建出来的临时镜像。**
+- **现在（2026-12-01 约 00:45 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，payment 和 orderindex 照第二版做，测试也补上”。都做了，上线了，又验了一次；改动都提交推送了（看 `git log`）。**
+  - **提交**：`d1cac4e`（inventory 的第二版、payment 和 orderindex 的第一版）、`d249525`（`pkg/mysqlx.Guard`、payment 和 orderindex 的第二版、`pkg/testmesh` 和三个核对时限的测试），PR 22 在两个提交上 CI 都是 33 项全过（`ci-watcher` 报的，主会话核对了）。之后是记录这一轮的文档提交。
+  - **上线**：inventory、payment、orderindex 滚动到 `d249525-p4`（线上那个临时构建的 inventory 换掉了）；验证之后 gateway 也滚动到 `d249525-p4`（原因见下一条）。**现在的镜像：gateway、inventory、payment、orderindex `d249525-p4`，order `d41d053-p4`，cdc `76aa917`，agent `2ad4fab`。**
+  - **第四次实验（三个服务都是第二版，00:07:06 UTC 强制删 `mysql-main` 的 Pod）**：三个服务都是 0 次摘除，结束时没有告警在响，失败请求 2628 个（改之前约 7340），`wait-quiet`、对账、`load verify`（29384 单）都过。四次的数在 ADR-0047 的最后两节。
+  - **试出一个疏漏，补了，没有再验**：新加的两个降级原因码 gateway 的旧镜像不认，支付和商家列表的降级错误被答成 409（不是 503 加 `Retry-After`）。gateway 滚动到新镜像之后没有再做实验，只有 gateway 的单元测试。**以后新加降级原因码，gateway 要先上线或者一起上线。**
+  - **集群现在**（00:40 看的）：五个 MySQL 实例 1/1；探针起回来了，压测停了，本机 compose 起着；没有告警在响（没有再看一眼）。**SKU 下次从 13524 起。** Agent 的 webhook 仍然关着。
+  - **下一步**：①T5 后一半（手工切换），等主人有一个小时能在场；②可以顺带验的：下次有 `mysql-main` 不可用的实验时看支付、商家列表是不是 503；③第二版对盘卡顿的情形没有专门压过（2 秒的时限会不会误伤 `Reserve`）；④order 的镜像还是 `d41d053-p4`，它用的 `pkg` 是旧的（不影响：它不产生也不解析那两个新原因码）；⑤12 月 3 日前后看订单库内存的基线；⑥阶段 6：Agent 的轮数上限和提示词。
+
+- **2026-11-30 约 16:25 UTC（上一条；其中“没有提交”“临时镜像”“下一步”到这里作废）**：**主人先回“上线 inventory 并重做验证，payment 和 orderindex 也改”，看到第一版没有用之后回“第二步可以先跑下对比一下效果看看”。都做了。这一轮的代码和文档都没有提交；线上的 inventory 是没有提交的代码构建出来的临时镜像。**
   - **PR 22 在 `c16d105` 上 CI 33 项全过**（`ci-watcher` 报的，主会话核对了）。
   - **结论：光改错误码没有用，加了访问库的时限和熔断器之后有用。** 三次同样的实验（带账本压测、强制删 `mysql-main` 的 Pod、Pod 12 秒回来）的对照在 ADR-0047 的“两版和量到的”，过程在计划文件 T5 的 4a 下面。第二版：inventory 0 次被摘除，查库存和下单的失败从约 50 秒降到和库不在的时间差不多，失败请求 8821 → 3368；三轮的 `wait-quiet`、对账、`load verify` 都过。
   - **改了没有提交的**（`git status`，16 个路径）：`pkg/mysqlx/unavailable.go` 和测试（新）、`pkg/errx`（两个新的降级原因码）、inventory 的 `dbunavailable.go`、`service.go`、`gate.go` 和测试、payment 的 `service.go`、orderindex 的 `service.go`、`api/openapi/gateway.yaml`、`test/k6/lib/metrics.js`、gateway 的两个测试、ADR-0047 和索引、计划文件、本文件。全仓库 `make lint test` 过了（75 个包）。`make openapi` 跑过，生成的文件没有变化。
