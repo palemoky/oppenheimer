@@ -396,7 +396,7 @@
       - `MySQLReplicaMetricsMissing` 改成按一组主从判断（`cluster` 标签），不再写死 `-1` 是从库；加了“主库在序号 1”的单元测试。已下发。
       - 新告警 `OrderPaymentAppliedBeforeClose`（warning）：关单或取消前查出订单已经支付。两个单元测试；下发后在下一条的验证上响了。runbook 在 `payment-totals.md` 最后一节。
       - 取消路径在集群上验了（03:40）：一张已支付的订单在库里改回待支付再取消，答 409、订单变回已支付；对照的待支付订单照常取消。记录在 `tmp/p4-t5d-cancel/`。
-      - MySQL 的 Pod 模板校验和改成只算 `server.cnf` 和 `run-mysqld.sh`。**没有上线**：落地要再滚动重启五个 MySQL 的 Pod 一轮，等主人定时间；在那之前集群上的三个 MySQL release 和仓库差一个注解，下一次 `middleware.sh mysql` 会触发这次重启。
+      - MySQL 的 Pod 模板校验和改成只算 `server.cnf` 和 `run-mysqld.sh`。**主人回“MySQL的重启可以现在做”，03:45:48 到 03:47:43 `middleware.sh mysql` 上线了**：五个 Pod 依次重启，没有 `ANOMALY`，两个主库 `Rpl_semi_sync_source_status=ON`、`clients=1`，从库线程都在跑；三个 release 的渲染结果和集群上的一致（再跑不会重启）。自增步长是持久化过的，重启后服务重连直接拿到新值（outbox 只发奇数，不用再 `KILL`）。期间只有探针的流量，5 分钟里 83 个 503。
     - **没有查清的**：cdc 对回放进去的一个事务（15807029，`orders_5` 的“创建中→待支付”）报了一次 `row updated without bumping version`，而这个事务的版本号是从 0 变成 1 的，同样的 35 个里只有它报了；新告警 `MySQLReplicaNotApplying` 第一次在真实的情形下响了（01:00:16，旧主库只读、不复制的那一段），`MySQLReplicaMetricsMissing`、`DerivedDataCheckStalled` 也响了，都没有细看。
 - [x] **T6 MySQL 磁盘写满**（2026-11-30 在一个限了盘的临时实例上做了，结果在本项最后一条；登记时的标题是“现在的做法做不了，要主人先定方向”）。卷是 local-path，不限大小，PVC 的 20Gi 只是个数：把“盘”写满就是把节点的根分区（150 GB）写满，同一个节点上的 Kafka、Redis、另一个订单库的从库和 kubelet 的驱逐一起出事，那是 B6 的“节点磁盘压力”，不是“一个 MySQL 的盘满了”
   - 建议：在 `oppenheimer-e2e` 里另起一个用完就删的 MySQL（一主一从），数据目录放在限了大小的卷上（做法要先试：回环文件或者限大小的 tmpfs），看盘满时主库的写入是挂住还是报错、binlog 写不进去时的行为、从库的盘先满时复制怎么停、清 binlog 腾出空间之后能不能自己恢复。不碰长期运行的那一套的数据

@@ -6,7 +6,14 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-12-01 约 03:50 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，留下的小项都改一下”。文档提交推送了（`37a19ac`）；五个小项改了四个半，改动没有提交。**
+- **现在（2026-12-01 约 03:55 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，MySQL的重启可以现在做”。都做了。**
+  - **提交并推送**：`6189ad0`（五个小项），之后是记录这次重启的文档提交（看 `git log`）。CI 由 `ci-watcher` 在看，结果看 `gh pr checks 22`。
+  - **MySQL 的重启**（03:45:48 到 03:47:43，`middleware.sh mysql`）：五个 Pod 依次重启，没有 `ANOMALY`，两个订单库半同步 ON、从库线程在跑，outbox 只发奇数。**集群上的三个 MySQL release 和仓库一致，再 `middleware.sh mysql` 不会重启 Pod；以后改 chart 里的脚本（除了 `run-mysqld.sh`）也不会。**
+  - **T5 和它留下的事到这里全部做完**：三个改进项（ADR-0048、0049、0050）上线并验过，五个小项都落地了。经过在计划文件 T5 下面，从“4b 的结果”一直到“留下的五个小项”。
+  - **集群现在**（03:50 看的）：五个 MySQL 实例 1/1，主库都在序号 0；12 个业务 Pod 正常；探针起着，压测停了，本机 compose 起着。**镜像：order `f5ed5dd-p4`，gateway、inventory、payment、orderindex `d249525-p4`，cdc `76aa917`，agent `2ad4fab`。** 在响的：`OrderPaymentAppliedBeforeClose`（03:40 取消路径的验证造出来的，15 分钟的窗口过了自己消）、下单和支付的慢速燃烧（今天几轮演练留下的）、`KubeJobFailed`，没有再看一眼。**SKU 下次从 13564 起。** Agent 的 webhook 仍然关着。
+  - **下一步**：①没有动的：半同步让落库中位数多了约 75 毫秒，原因没有查，更高的压测档没有压；`services.sh` 的新顺序没有在真的部署里验过；cdc 那条 `row updated without bumping version`；②12 月 3 日前后看订单库内存的基线；③4b 实验清单里下一个没有勾的（计划文件里 goroutine 泄漏等代码缺陷类）；④阶段 6：Agent 的轮数上限和提示词。
+
+- **2026-12-01 约 03:50 UTC（上一条；其中“没有上线”“没有提交”“下一步”的①②到这里作废）**：**主人回“提交并推送，留下的小项都改一下”。文档提交推送了（`37a19ac`）；五个小项改了四个半，改动没有提交。**
   - 改了并且已经在集群上的：告警规则（`MySQLReplicaMetricsMissing` 按组判断、新告警 `OrderPaymentAppliedBeforeClose`，`make rules-test` 过了，已下发）；取消路径在集群上验了（计划文件 T5 的“留下的五个小项”）。
   - 改了、不需要上线的：`scripts/cluster/services.sh` 滚动之前先下发访问控制（没有在真的部署里验过）。
   - **改了、没有上线的：MySQL chart 的 Pod 模板校验和只算 `server.cnf` 和 `run-mysqld.sh`。集群上的三个 MySQL release 现在和仓库差这一个注解，下一次 `middleware.sh mysql` 会滚动重启五个 MySQL 的 Pod**（约 2 分钟，每个主库十几秒写不进去）。等主人定什么时候做。
