@@ -3,7 +3,7 @@
 适用于集群上一主一从的实例（`mysql-order-0`、`mysql-order-1`）。`mysql-main` 是单实例，没有可切换的对象。
 设计背景：设计文档 [2b-middleware.md](../design/2b-middleware.md) 的 3.3 和第 10 节的发现 2，决定见 ADR-0027。
 
-**状态**：第一节（计划内切换）2026-11-15 在 `mysql-order-1` 上演练过两趟，结果在设计文档 2b 第 10 节的发现 15；第二节（主库故障）还没有演练，放在阶段 4。
+**状态**：第一节（计划内切换）2026-11-15 在 `mysql-order-1` 上演练过两趟，结果在设计文档 2b 第 10 节的发现 15；第二节（主库故障）2026-12-01 在 `mysql-order-1` 上带负载演练过一趟（阶段 4 的 T5，过程和数字在 [计划文件](../plan/phase-4-chaos.md) T5 的“4b 的结果”），演练中改了第 3、4 步。
 
 ## 先弄清楚三件事
 
@@ -123,7 +123,7 @@ echo "SELECT CONCAT('KILL ', id, ';') FROM information_schema.processlist WHERE 
 
 ## 二、主库故障（主库的 Pod 或它所在的节点起不来）
 
-**没有演练过。** 这里是按上面三个事实推出来的步骤，阶段 4 做故障实验时照着走一遍并修正。
+**2026-12-01 演练过一趟**（带负载，人为让从库少收了约 2 秒、81 个事务）。提升加改 Service 一共 7 秒，写入约 20 秒后自己恢复，服务不用重启；难的不是切换，是第 4 步：丢掉的事务怎么办。
 
 先判断要不要切。主库的 Pod 被删、进程崩溃，它自己十几秒就回来了，数据在本地卷上，**什么都不用做**；切换反而会丢数据。只有它短时间内回不来（节点坏了、卷坏了）才切。
 
@@ -147,7 +147,16 @@ SQL
 
 记下这个 `gtid_executed`。主库上提交过、这里没有的事务，从这一刻起就是“可能丢了”的：服务收到过成功的答复，数据却不在新主库上。对订单库来说是“已受理并落库的订单不见了”，之后要靠对账（`recon`）和上游的重试找回来，这是异步复制的代价（要不丢就得半同步，见 ADR-0027 放弃了什么）。
 
-**3. 提升从库**（同第一节第 4 步，包括把落盘方式设回 1、1 的那两行），**改 `primaryOrdinal` 并部署**（同第 6 步）。核对会因为旧主库连不上而报异常，这时是预期的。
+**3. 提升从库**（同第一节第 4 步，包括把落盘方式设回 1、1 的那两行），**改 `primaryOrdinal`，只对这一个 release 部署**：
+
+```sh
+helm upgrade --install "$R" deploy/charts/mysql --namespace mysql -f "deploy/cluster/mysql/$R.yaml" --timeout 20m
+kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"     # role=primary，1/1
+```
+
+- **这里不要用 `middleware.sh mysql`**：它在 `helm upgrade` 之后等 `kubectl rollout status`，旧主库的 Pod 起不来时要等满 30 分钟才失败，后面的核对走不到。Service 在 `helm upgrade` 那一刻就改了，写入从这里恢复（演练时约 20 秒，连着旧 Pod 的连接已经断了，不用 `KILL`）。
+- 先确认这次 `helm upgrade` 只改两个 Service（`helm template` 和 `helm get manifest` 比一下）。StatefulSet 是 `OrderedReady`：序号 0 不就绪期间，序号 1 的 Pod 没了**不会被重建**，而它这时是唯一的一份数据，不能让部署顺带重启它。
+- 主库没了约 30 秒后从库也不就绪（IO 线程不是 ON），所以这个分片在提升之前读写都没有。
 
 **4. 旧主库回来之前，决定它以什么身份回来。** 两种：
 
@@ -158,12 +167,33 @@ SQL
   SELECT GTID_SUBTRACT(@@global.gtid_executed, '<新主库的 gtid_executed>');
   ```
 
-  结果为空：旧主库没有多出来的事务，按第一节第 5 步把它接成从库。结果不为空：那些就是没复制出去的事务。先把它们从旧主库的 binlog 里导出来留证（`mysqlbinlog --include-gtids`），再决定补写还是放弃；旧主库本身不能直接接成从库（两边已经分叉），要重新 CLONE。
-- 不要它的数据了（或者盘坏了）：删掉它的 PVC（`data-$R-$OLD`）再让 Pod 重建，init 容器看到空的数据目录会从新主库 CLONE 全量并配好复制。**删 PVC 是破坏性操作，先和主人确认**；有分叉的事务时先按上一条留证。
+  结果为空：旧主库没有多出来的事务，按第一节第 5 步把它接成从库。结果不为空：那些就是没复制出去的事务，往下看“多出来的事务”。
+
+  “立刻”要靠一个循环守着（每半秒试一次，连上就设）：它能连上之后 10 秒内就绪探针就会放行。演练时 1 秒内设上了，它没有就绪过。
+- 不要它的数据了（盘坏了，或者和新主库分叉了）：删掉它的 PVC（`data-$R-$OLD`）再删 Pod，init 容器看到空的数据目录会从新主库 CLONE 全量并配好复制。**删 PVC 是破坏性操作，先和主人确认**（PV 的回收策略是 `Delete`，删了盘上的数据就没了）；有分叉的事务时先按下面“多出来的事务”导出留证。演练时 7.5G 的库 CLONE 用了 30 秒，80 秒内作为从库就绪。
+
+**多出来的事务**（演练时的做法和踩到的坑）：
+
+1. **先导出留证。** 镜像里没有 `mysqlbinlog`，用本机的经 `port-forward` 远程读；事务在旧主库重启前的最后一个 binlog 文件里（`SHOW BINARY LOGS` 倒数第二个）：
+
+   ```sh
+   kubectl -n mysql port-forward "pod/$R-$OLD" 13306:3306 &
+   export MYSQL_PWD="$(kubectl -n mysql exec "$R-$OLD" -c mysql -- printenv MYSQL_ROOT_PASSWORD)"
+   mysqlbinlog --read-from-remote-server -h127.0.0.1 -P13306 -uroot --include-gtids='<多出来的>' \
+     --verbose --base64-output=DECODE-ROWS binlog.0000NN > extra-decoded.sql     # 给人看的
+   mysqlbinlog --read-from-remote-server -h127.0.0.1 -P13306 -uroot --include-gtids='<多出来的>' \
+     binlog.0000NN | grep -v '^#' > extra-raw.sql                                # 能回放的
+   ```
+
+   不去掉注释的话文件有几十 MB（整个 binlog 每个事件一行注释），经 `kubectl exec` 的标准输入灌会超时，本机的客户端也要读十几分钟。
+2. **逐行比两边现在的状态，不要直接回放。** 新主库没有停在原地：消费位点没提交的会被 Kafka 重投、在新主库上重做一遍；半截的订单会被超时扫描判成失败；待支付的到期会被关单。旧主库是只读的，从导出的内容里取出涉及的订单号，两边各查一次，比读 binlog 快。演练时 4 分钟后 43 张订单里：35 张新主库上没有（可以回放），5 张新主库已经自己处理了（跳过），3 张是“旧主库已支付、新主库待支付”。
+3. **回放只回放不冲突的**：`--include-gtids` 加 `--exclude-gtids`，灌进新主库，**不加 `--force`**（ROW 格式带完整的前镜像，冲突时报 1062、1032 停下；加了会把一个事务应用一半）。回放带着原来的 GTID，之后用 `GTID_SUBTRACT` 确认新主库只缺有意排除的那些。
+4. **带自增主键的表回放不了。** 事务里往 outbox 插的行用的自增号，新主库提升之后已经发给了别的事件，必然 1062。订单表用发号器的号，不撞。演练里“已支付”的事务（改订单、插 `payment_results`、插 outbox）就卡在这里，3 张订单到期后被超时关单，对账和 `load verify` 报了出来（支付成功、预占已确认、订单已关单），要按后镜像手工修。**这类事务要赶在支付超时（15 分钟）之前处理。**
+5. **只要跳过了任何一个事务，旧主库就不能直接接成从库**（那几行两边不一样，接上之后会在它上面报 1062），要重建，见下一条。一个冲突都没有、全部回放了，才可以按第一节第 5 步直接接上。
 
 从“旧主库回来”到“设成只读”之间有一个窗口：`-replica` Service 这时指向它，读从库的请求会读到旧数据。第 1 步的 cordon 就是为了让这个时刻由人来定。
 
-**5. 核对**：`scripts/cluster/middleware.sh mysql` 没有 `ANOMALY`，提交 values。
+**5. 核对**：两个 Pod 都就绪之后 `scripts/cluster/middleware.sh mysql` 没有 `ANOMALY`，提交 values（或者按第一节切回去，values 不变）。没有回放的事务会在 `gtid_executed` 里留下空洞，无害。
 
 ## 三、从库所在的节点非正常关机之后
 
