@@ -53,6 +53,9 @@ route:
   # 排队的 1024 不收紧：连接池是冷的时候（突发流量的头一批请求）每个请求都要先排队等连接建好，
   # 收得太紧会在最需要接住的时候拒绝请求。
   circuitBreaker: {maxParallelRequests: 1024, maxConnections: 4096, maxPendingRequests: 1024, connectionIdleTimeout: 30s}
+  # 连接超时 1 秒、入口自己每秒探一次每个副本的 /healthz（B6 的 K4，ADR-0054；各自管什么见 chart 模板里的说明）。
+  connectTimeout: 1s
+  healthCheck: {path: /healthz}
 
 # 按请求速率伸缩，CPU 兜底（设计文档 3a 的 3.8）。上面的 replicas 不再起作用。
 # 上限现在是 2，和下限相同：在这两个节点上伸缩实际是关着的，ScaledObject 留着是为了加节点之后只改一个数。

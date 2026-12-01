@@ -42,12 +42,51 @@ type Gate struct {
 	rdb    redis.Scripter
 	client redis.Cmdable
 	prefix string
+	// requestTime 为真时，“占用存在了多久”按调用方传进来的时间算（WithRequestTime）；默认按 Redis 自己的时钟。
+	requestTime bool
 }
+
+// Option 调整 Gate 的行为。
+type Option func(*Gate)
+
+// WithRequestTime 让“未认领的占用存在了多久”按调用方给的时间算：占用登记的是 HoldRequest.Now，
+// HoldsOlderThan 拿它的 now 参数来比。只给用可控时钟的测试用（要让时间一步跳过回收的宽限期）。
+//
+// 默认不是这样：登记和比较用的都是 Redis 的时钟（脚本里的 TIME），所以结果和任何一个调用方的时钟都无关。
+// 原来两头各用各的本机时钟（受理的副本写时间戳，跑回收任务的副本拿自己的时钟减宽限期去比），
+// 两个副本的时钟差超过宽限期时，回收任务会把另一个副本刚受理、还没被落库认领的占用当成孤儿收走：
+// 用户拿到过 202 的订单就没了（2026-12-01 的时钟偏移实验，ADR-0052）。
+func WithRequestTime() Option { return func(g *Gate) { g.requestTime = true } }
 
 // New 返回使用 rdb 的闸门。prefix 是所有 key 的前缀（配置 REDIS_PREFIX），
 // 用来让不同环境共用一个 Redis 而互不干扰。
-func New(rdb redis.UniversalClient, prefix string) *Gate {
-	return &Gate{rdb: rdb, client: rdb, prefix: prefix}
+func New(rdb redis.UniversalClient, prefix string, opts ...Option) *Gate {
+	g := &Gate{rdb: rdb, client: rdb, prefix: prefix}
+	for _, o := range opts {
+		o(g)
+	}
+	return g
+}
+
+// serverNowLua 是脚本的开头：把“闸门的现在”（毫秒）放进局部变量 gnow。调用方传了就用传的（WithRequestTime），
+// 传空串就取 Redis 的时钟。TIME 放在脚本最前面，在任何写入之前。
+// 用 %.0f 而不是 tostring：后者对大数会写成科学计数法，当 ZADD 的分数没问题，拼进区间的边界就不对了。
+const serverNowLua = `
+local function gate_now(arg)
+  if arg ~= '' then
+    return arg
+  end
+  local t = redis.call('TIME')
+  return string.format('%.0f', tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000))
+end
+`
+
+// gateNowArg 返回传给脚本的“闸门的现在”：默认是空串（让脚本取 Redis 的时钟）。
+func (g *Gate) gateNowArg(now time.Time) string {
+	if g.requestTime {
+		return strconv.FormatInt(now.UnixMilli(), 10)
+	}
+	return ""
 }
 
 // ---------- Hold ----------
@@ -104,7 +143,8 @@ type HoldRequest struct {
 	RequestHash []byte
 	// Items 不能为空，同一个 SKU 不能出现两次（调用方保证）。
 	Items []Item
-	// Now 是受理时间，记在占用上，回收任务据此判断占用存在了多久。
+	// Now 是受理时间，记在占用上（订单的创建时间、支付截止时间由它算出），积压的检查也拿它比。
+	// 回收任务判断“未认领的占用存在了多久”不看它，看的是 Redis 的时钟（见 WithRequestTime）。
 	Now time.Time
 	// IdempotencyTTL 是幂等键的保留时长，必须为正。
 	IdempotencyTTL time.Duration
@@ -213,14 +253,18 @@ const (
 //
 // ARGV: 前缀, 订单号, 用户, 幂等键, 请求哈希, 幂等键保留毫秒数, 受理时间毫秒, items 编码,
 // 队列长度上限（0 表示不限制）, 排队截止时间毫秒（0 表示不检查第二、三条）, MaxStale,
-// 队列名（空串表示不分队列）, 索引的清理截止时间毫秒（0 表示不清理）, 然后是成对的 sku, 数量。
+// 队列名（空串表示不分队列）, 索引的清理截止时间毫秒（0 表示不清理）, 闸门的现在毫秒（空串表示取 Redis 的时钟）,
+// 然后是成对的 sku, 数量。
+// gate:holds 的分数是闸门的现在，不是受理时间：回收任务拿它算占用存在了多久，两头必须是同一口钟。
+// 每条队列的索引（gate:holds:q:*）和占用上的 ts 仍然是受理时间，积压的检查是受理方拿自己的时钟比的。
 // 分队列时前两条数的是 gate:holds:q:<队列名>，否则是 gate:holds；第三条总是 gate:holds。
 // 清理索引是脚本里唯一发生在检查之前的写：它只删这份索引里的残留，不碰占用和库存，提前返回时留下它也没有害处。
 // 第三条拿心跳和排队截止时间比：心跳早于它，说明落库至少 MaxWait 没有认领过任何消息。
 // 返回值是两个元素（结果, 订单号或 SKU 或计数）；BACKLOG 多一个，是拒绝的那一条（BacklogRule 的取值）。
 // 它来自脚本本来就在走的分支，没有多读任何键。
-var holdScript = redis.NewScript(`
+var holdScript = redis.NewScript(serverNowLua + `
 local p, order, user, idem, hash = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]
+local gnow = gate_now(ARGV[14])
 local idemKey = p .. 'gate:idem:' .. user .. ':' .. idem
 
 local prev = redis.call('GET', idemKey)
@@ -233,9 +277,9 @@ if prev then
   return {'DUP', prevOrder}
 end
 
-local n = (#ARGV - 13) / 2
+local n = (#ARGV - 14) / 2
 for i = 0, n - 1 do
-  local sku, qty = ARGV[14 + 2 * i], tonumber(ARGV[15 + 2 * i])
+  local sku, qty = ARGV[15 + 2 * i], tonumber(ARGV[16 + 2 * i])
   local v = redis.call('HMGET', p .. 'gate:sku:' .. sku, 'avail', 'limit')
   if not v[1] then
     return {'NOT_LOADED', sku}
@@ -280,14 +324,14 @@ if ARGV[10] ~= '0' then
 end
 
 for i = 0, n - 1 do
-  local sku, qty = ARGV[14 + 2 * i], tonumber(ARGV[15 + 2 * i])
+  local sku, qty = ARGV[15 + 2 * i], tonumber(ARGV[16 + 2 * i])
   redis.call('HINCRBY', p .. 'gate:sku:' .. sku, 'avail', -qty)
   redis.call('HINCRBY', p .. 'gate:sku:' .. sku, 'held', qty)
   redis.call('HINCRBY', p .. 'gate:bought:' .. sku, user, qty)
 end
 redis.call('HSET', p .. 'gate:hold:' .. order,
   'user', user, 'items', ARGV[8], 'claimed', '0', 'ts', ARGV[7], 'idem', idem)
-redis.call('ZADD', p .. 'gate:holds', ARGV[7], order)
+redis.call('ZADD', p .. 'gate:holds', gnow, order)
 if ARGV[12] ~= '' then
   redis.call('HSET', p .. 'gate:hold:' .. order, 'q', ARGV[12])
   redis.call('ZADD', qk, ARGV[7], order)
@@ -328,10 +372,10 @@ func (g *Gate) Hold(ctx context.Context, req HoldRequest) (HoldResult, error) {
 		return HoldResult{}, err
 	}
 
-	args := make([]any, 0, 13+2*len(req.Items))
+	args := make([]any, 0, 14+2*len(req.Items))
 	args = append(args, g.prefix, req.OrderID, req.UserID, req.IdempotencyKey, hex.EncodeToString(req.RequestHash),
 		req.IdempotencyTTL.Milliseconds(), req.Now.UnixMilli(), encoded, req.Backlog.MaxQueue, cutoff, req.Backlog.MaxStale,
-		req.Queue, horizon)
+		req.Queue, horizon, g.gateNowArg(req.Now))
 	for _, it := range req.Items {
 		args = append(args, it.SKUID, it.Quantity)
 	}
@@ -611,10 +655,37 @@ func (g *Gate) PointIdempotency(ctx context.Context, userID int64, key string, o
 	return nil
 }
 
-// HoldsBefore 返回受理时间早于 before、**尚未被认领**的占用的订单号，最多 limit 个，最早的在前。
-// 回收任务用它找孤儿占用。
+// HoldsBefore 返回登记时间早于 before、**尚未被认领**的占用的订单号，最多 limit 个，最早的在前。
+// 登记时间默认是 Redis 的时钟，拿调用方的时钟去比只适合“列出全部”（before 给一个很远的将来）这种用法；
+// 要按存在了多久来筛，用 HoldsOlderThan。
 func (g *Gate) HoldsBefore(ctx context.Context, before time.Time, limit int) ([]int64, error) {
 	return g.listBefore(ctx, "gate:holds", before, limit)
+}
+
+// olderThanScript 列出登记时间早于“闸门的现在减 age”的未认领占用。
+// ARGV: 前缀, 闸门的现在毫秒（空串表示取 Redis 的时钟）, age 毫秒, 最多几个。
+var olderThanScript = redis.NewScript(serverNowLua + `
+local cutoff = string.format('%.0f', tonumber(gate_now(ARGV[2])) - tonumber(ARGV[3]))
+return redis.call('ZRANGEBYSCORE', ARGV[1] .. 'gate:holds', '-inf', '(' .. cutoff, 'LIMIT', 0, ARGV[4])
+`)
+
+// HoldsOlderThan 返回已经存在超过 age、**尚未被认领**的占用的订单号，最多 limit 个，最早的在前。
+// 回收任务用它找孤儿占用。
+//
+// “存在了多久”是拿 Redis 的时钟算的：占用登记时记的是 Redis 的时间，这里比的也是 Redis 的时间，
+// 和受理的副本、跑回收任务的副本各自的时钟都无关。now 只在 WithRequestTime 时用。
+//
+// 一处要知道的：闸门的 Redis 故障切换之后，比的是新主节点的时钟，占用是旧主节点登记的。
+// 两个 Redis 节点的时钟差超过宽限期时同样会误收，那是节点一级的时钟问题，靠节点时钟偏差的告警发现。
+func (g *Gate) HoldsOlderThan(ctx context.Context, now time.Time, age time.Duration, limit int) ([]int64, error) {
+	if g.requestTime {
+		return g.listBefore(ctx, "gate:holds", now.Add(-age), limit)
+	}
+	members, err := olderThanScript.Run(ctx, g.rdb, nil, g.prefix, "", age.Milliseconds(), limit).StringSlice()
+	if err != nil {
+		return nil, fmt.Errorf("stockgate: list holds older than %s: %w", age, err)
+	}
+	return parseIDs("gate:holds", members)
 }
 
 // ClaimedBefore 返回受理时间早于 before、已被认领而仍未结束的占用的订单号，最多 limit 个，最早的在前。
@@ -685,6 +756,10 @@ func (g *Gate) listBefore(ctx context.Context, key string, before time.Time, lim
 	if err != nil {
 		return nil, fmt.Errorf("stockgate: list %s: %w", key, err)
 	}
+	return parseIDs(key, members)
+}
+
+func parseIDs(key string, members []string) ([]int64, error) {
 	ids := make([]int64, 0, len(members))
 	for _, m := range members {
 		id, err := strconv.ParseInt(m, 10, 64)

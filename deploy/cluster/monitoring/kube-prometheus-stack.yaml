@@ -41,6 +41,8 @@ defaultRules:
   disabled:
     KubeCPUOvercommit: true
     KubeMemoryOvercommit: true
+    # 自带的 for 是 15 分钟，实验里控制面停 10 分钟没有响；在 rules/platform.yaml 里用同样的表达式重写，for 3 分钟。
+    KubeAPIDown: true
 windowsMonitoring:
   enabled: false
 

@@ -9,10 +9,11 @@ etcd-expose-metrics: true     # 阶段 3 要抓 etcd 的指标，现在不开以
 kubelet-arg:
   - system-reserved=cpu=200m,memory=400Mi
   - kube-reserved=cpu=300m,memory=800Mi
-  # 驱逐线（ADR-0051）：硬线 1Gi、软线 2Gi 持续 90 秒。原来是 200Mi：2026-12-01 实测到不了那条线节点就先卡死了
-  # （“可用”的内存几乎全是页缓存，挤到剩 1 GB 上下时整机卡在回收里）。硬线会从可分配内存里扣掉，软线不扣。
-  # eviction-hard、eviction-soft 都是整体覆盖，磁盘的两项要一起写。
+  # 驱逐线（ADR-0051）。两次实测（2026-12-01）：节点的 MemAvailable 降到约 1.0 GB 时突然卡死，那时 kubelet 自己算的
+  # 可用内存约 1.4Gi。所以真正起作用的是软线：2.5Gi 持续 30 秒，离卡死点约 1.1 GB，挡得住每秒三十几 MB 以内的增长。
+  # 硬线 1Gi 在卡死点以下，基本到不了，留着是因为再高就要从可分配内存里再扣（k3s-agent-2 的 requests 已经 97%）。
+  # 硬线从可分配内存里扣，软线不扣。eviction-hard、eviction-soft 都是整体覆盖，磁盘的两项要一起写。
   - eviction-hard=memory.available<1Gi,nodefs.available<5%,imagefs.available<5%
-  - eviction-soft=memory.available<2Gi
-  - eviction-soft-grace-period=memory.available=1m30s
+  - eviction-soft=memory.available<2500Mi
+  - eviction-soft-grace-period=memory.available=30s
   - eviction-max-pod-grace-period=30

@@ -6,7 +6,20 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-12-01 约 09:25 UTC，这一条最新；新会话从这里开始）**：**主人回“驱逐线调一下；K2、K3、K4 具体留的是什么（在对话里答了）；提交并推送；我准备出门了，K5等我回来再做”。都做了，提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**
+- **现在（2026-12-01 约 10:35 UTC，这一条最新；新会话从这里开始）**：**主人（出门前）对上一条列的十件事全部回了“做”：K2 三件、K3 三件（含重做 K3）、K4 三件、K1 的 `KubeAPIDown` 改短。代码和规则都写了、本地验过；重做 K3 时又把 `k3s-agent-1` 拖死了一次。这一轮的改动都没有提交、没有上线（主人没有说）。**
+  - **重做 K3（计划文件 K3 的“重做的结果”）**：a（每秒 4 MB）成功，软驱逐线起了作用，业务无感。**a2（每秒 13 MB）把节点又拖死了**：量到卡死点是节点的 `MemAvailable` 约 1.0 GB、kubelet 算的可用内存约 1.4Gi，硬线 1Gi 在它下面、到不了。Pod 自带的保险线定低了（主会话的错），而且用内存盘占内存，进程死了也不放。10:02 经虚拟机的 guest agent 删掉文件后节点恢复；**订单库 0 的主库 09:54 到 10:08 不在，约 14 分钟**（其中 5 分钟是节点带着内存压力的污点、有状态 Pod 调度不上去）。数据没有丢（`wait-quiet`、对账、`load verify` 都过；75 张受理了没落库、占用被回收）。b、c 没有做。**今天不再做内存的实验。**
+  - **驱逐的软线又调了一次并上线了**：`memory.available<2500Mi` 持续 30 秒（ADR-0051 的“重做 K3 之后改的”）。硬线 1Gi 没有动，实际只有软线起作用。没有重验。
+  - **写了、本地验过、没有上线的代码**（全仓库的 `make lint test` 没有跑，跑的是 `pkg` 和 `services/order` 两个模块，都过；`make e2e` 过；`make rules-test` 过）：
+    - 时钟回拨答降级 503（`services/order/internal/service/submit.go`，原因码还是 `ORDER_LANDING_UNAVAILABLE`）。
+    - 未认领的占用存在了多久按 Redis 的时钟算（[ADR-0052](adr/0052-hold-age-on-redis-clock.md)；`pkg/stockgate` 的 `HoldsOlderThan`、`WithRequestTime`，order 的 reaper）。
+    - 延迟关单去掉 10 次重试上限（order 的 `main.go`）。
+    - 节点号的租约按订单库各租一个（[ADR-0053](adr/0053-worker-id-lease-per-order-db.md)；`pkg/idgen` 的 `OpenRange`、`ByShard`，order 的 `openIDs`，开关 `WORKER_LEASE_PER_DB` 默认关）。**上线必须分两步：先上代码（开关关着），所有副本换完、再等几分钟，才能开开关；反过来可能发出重复的订单号。** `openIDs` 开着开关的那条路只有 `pkg/idgen` 的单元测试，没有在 e2e 或集群上走过。
+    - 告警（Sonnet 子 Agent 在 worktree 里写，提交 `419f42d`，主会话读了规则、`git cherry-pick -n` 并进工作区后改了两条）：`KubeAPIDown` 重写成 `absent(up{job="apiserver"} == 1)`、`for: 3m`（自带的在 values 里关掉）；`NodeMemoryAvailableLow`（2.5 GiB、2 分钟）、`NodeMemoryAvailableCritical`（1.5 GiB、30 秒）加一条抑制；`CrossNodeLinksDown`（推断型：MySQL 一侧和 Redis 一侧的跨节点复制链路同时断、节点都 Ready）；节点时钟的两条自带规则本来就在（`NodeClockSkewDetected`、`NodeClockNotSynchronising`，子 Agent 用 `helm template` 核对的，没有在集群上看），只补了手册。四份新手册。**规则没有下发到集群**（`monitoring.sh rules`；`KubeAPIDown` 那条还要 `helm upgrade` kps 才关得掉自带的）；Alertmanager 的 `inhibit-test` 没有跑。**worktree `.claude/worktrees/agent-a726d98964b701ea9` 和分支 `worktree-agent-a726d98964b701ea9` 还没有删**，提交之后删。
+  - **K4 的“入口后面一半端点连得上但不通”查了，没有改**（计划文件 K4 结果的 b）：入口对 gateway 的后端策略没有连接超时、请求超时、健康检查、摘除，挂住的请求撑爆并发上限，连好的那一半也被拒绝；网格的 DestinationRule 没有配连接超时。建议的改法写在那里，等主人定。
+  - **集群现在**（10:32 看的）：三个节点 Ready；五个服务各两个副本、分在两个工作节点；cdc、istiod、KEDA 在 `k3s-agent-1`；两个订单库主库在序号 0、半同步 ON；闸门主库 `redis-gate-1`；缓存主库 0、1、2 分在三个节点；探针起着，压测停了，本机 compose 起着。**在响的**：`ReconRunFailed`、`KubeJobFailed`（10:07 的 `recon-hourly-29935327` 因为库不在失败了；主会话想复跑并删掉失败的 Job，**被权限检查拦了，没有做**，等主人说；下一个整点的对账成功后前一条会消）、下单和支付可用性的中速燃烧（critical，事故留下的窗口，会自己消）。镜像没有变。**SKU 下次从 13684 起。** `k3s-agent-1` 上的 Pod（订单库 0 主库、订单库 1 从库、`kafka-dual-2`、`redis-gate-0`、`redis-cache-0`、`-5` 等）是 10:08 重建的。Agent 的 webhook 仍然关着。
+  - **下一步**：①主人说提交、推送就做（之后删 worktree 和分支）；②主人定上线：告警规则下发；order 的新镜像（四处代码改动，租约的开关先关着），上线后要不要用 K2 的办法（时钟回拨）重验前两处；③主人定失败的 Job 删不删；④K3 剩下的（b、c、新软线的验证）还做不做、怎么做（建议的条件写在计划文件 K3“重做的结果”的最后）；⑤入口和网格的连接超时、健康检查改不改；⑥K5、K6 等主人在场；⑦其余同下面几条“下一步”里还在的（盲测、12 月 3 日看订单库内存的基线并注意今天两次重启、阶段 6）。
+
+- **2026-12-01 约 09:25 UTC（上一条；其中“下一步”到这里作废）**：**主人回“驱逐线调一下；K2、K3、K4 具体留的是什么（在对话里答了）；提交并推送；我准备出门了，K5等我回来再做”。都做了，提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**
   - **驱逐线**：[ADR-0051](adr/0051-kubelet-eviction-thresholds.md)，三个节点硬线 `memory.available<1Gi`、软线 `<2Gi` 持续 90 秒，已上线并在 `configz` 上核对过。每个节点可分配内存少 824Mi，**`k3s-agent-2` 的内存 requests 到了 97%，只剩约 250Mi 能再调度**。**没有重做 K3 来验**（新的故障注入，等主人回来说）。
   - `scripts/cluster/k3s.sh` 的 `sync_file` 改了（写配置失败不再被吞掉；计划文件 K3 的结果里有经过）。第一次下发时三个节点的 k3s 带着旧配置各多重启了一次，没有损害。
   - **集群现在**（09:20 看的）：三个节点 Ready，没有不正常的 Pod；在响的只有 Watchdog 和下单、支付可用性的慢速燃烧（K3、K4 留下的长窗口，会自己消）。cdc、istiod、KEDA 回到了 `k3s-agent-1`；MetalLB 的 controller 还在 `k3s-server`。其余（镜像、SKU 下次从 13664 起、Agent 的 webhook 关着、探针起着、本机 compose 起着）同下一条。

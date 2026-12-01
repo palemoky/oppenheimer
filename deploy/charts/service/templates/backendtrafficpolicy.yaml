@@ -21,6 +21,20 @@
 # （Envoy 的默认值是 1 小时）。空闲超时要短于上游自己关闭空闲连接的时间，否则入口会把请求发到上游正在关的连接上；
 # gateway 的 HTTP 服务不主动关空闲连接（pkg/app/http.go 没有设 IdleTimeout）。
 #
+# 连接超时和主动健康检查（B6 的 K4，2026-12-01；ADR-0054）。两个工作节点互相不通的那 5 分钟里，入口后面的两个
+# gateway 副本有一个“连得上但不通”（包被丢，不是被拒绝）。当时这里两样都没有配：连接超时是 Envoy 的默认 10 秒，
+# 分到那个副本的请求每个挂 10 秒，同时挂着的约 2850 个，超过 maxParallelRequests，入口溢出，连好的那一半也被拒绝
+# （一半端点不通，失败的是八成五）。
+#   timeout.tcp.connectTimeout  连不上多久算失败。1 秒：同一个集群里建连是毫秒级的，1 秒已经是故障；和本机手写的
+#                               边车（deploy/envoy/ 的 connect_timeout: 1s）、网格的 DestinationRule 是同一个数。
+#   healthCheck.active          入口自己每秒对每个副本的业务端口发 GET /healthz，连续 3 次不通就不再选它，通 1 次放回。
+#                               kubelet 的探针是从 Pod 所在的节点发的，分区时它照样通过，端点不会被摘；只有站在入口
+#                               这个位置上探才看得见“从这里到不了”。
+#   panicThreshold: 0           健康的副本少于一半时 Envoy 默认无视健康状态照常转发（1d 5.3 的坑 1），关掉。
+# 没有配被动的摘除（healthCheck.passive）：它按 5xx 计数，gateway 在依赖坏了时答的带原因码的 503（降级）也是 5xx，
+# 订单库不在的时候两个副本会一起被摘掉，客户端拿到的从“503 加原因码”变成入口的裸 503。只算入口自己产生的错误
+# （splitExternalLocalOriginErrors）在 1d 5.3 的坑 3 里实测过不可靠。主动检查不看业务响应，没有这个问题。
+#
 # 不配重试：重试只有一层，在客户端（带幂等键），见 AGENTS.md 的重试规则。
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -39,9 +53,28 @@ spec:
     {{- with .Values.route.circuitBreaker.maxParallelRequests }}
     maxParallelRequests: {{ . }}
     {{- end }}
-  {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
+  {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.connectTimeout }}
   timeout:
+    {{- with .Values.route.connectTimeout }}
+    tcp:
+      connectTimeout: {{ . }}
+    {{- end }}
+    {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
     http:
       connectionIdleTimeout: {{ . }}
+    {{- end }}
+  {{- end }}
+  {{- with .Values.route.healthCheck }}
+  healthCheck:
+    panicThreshold: 0
+    active:
+      type: HTTP
+      http:
+        path: {{ required "route.healthCheck.path is required" .path }}
+        expectedStatuses: [200]
+      interval: {{ .interval | default "1s" }}
+      timeout: {{ .timeout | default "1s" }}
+      unhealthyThreshold: {{ .unhealthyThreshold | default 3 }}
+      healthyThreshold: {{ .healthyThreshold | default 1 }}
   {{- end }}
 {{- end }}

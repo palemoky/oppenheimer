@@ -126,6 +126,12 @@ route:
   # 可选的 maxParallelRequests：在途请求数的上限，不写是 1024。
   # 可选的 connectionIdleTimeout（比如 30s）：入口到这个服务的连接空闲多久关掉，不写是 Envoy 的默认值 1 小时。
   circuitBreaker: {}
+  # 入口连这个服务的连接超时（比如 1s），不写是 Envoy 的默认值 10 秒。要先有 circuitBreaker（同一个资源）。
+  connectTimeout: ""
+  # 入口对这个服务的主动健康检查，不写就不查：
+  #   healthCheck: {path: /healthz}
+  # 可选 interval、timeout（默认都是 1s）、unhealthyThreshold（默认 3）、healthyThreshold（默认 1）。查的是业务端口。
+  healthCheck: {}
 
 # 阶段 4 的“重启后还在”的那条路（设计 4b）：打开后，Pod 把命名空间里名为 startup-overrides 的 Secret（可以不存在）
 # 作为目录只读挂到 /etc/startup-overrides，并设 STARTUP_OVERRIDES_FILE 指向其中的 enabled 文件。

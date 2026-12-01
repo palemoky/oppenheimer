@@ -382,3 +382,233 @@ tests:
       - expr: count by (alertname) (ALERTS{alertname="AlertDeliveryStalled",alertstate="firing"})
         eval_time: 45m
         exp_samples: []
+
+  # apiserver 的 up 序列一直在：不响。
+  - name: kube_api_down_silent_when_present
+    interval: 1m
+    input_series:
+      - series: 'up{job="apiserver",instance="192.168.50.40:6443"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="KubeAPIDown",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+
+  # 最后一个样本在 t=5m，之后 5 分钟的回看窗口里序列还算在（到 10m 才 absent），再 for 3 分钟：11m 还在 pending，14m 在响。
+  - name: kube_api_down_fires_after_3m
+    interval: 1m
+    input_series:
+      - series: 'up{job="apiserver",instance="192.168.50.40:6443"}'
+        values: '1x5 _x25'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="KubeAPIDown",alertstate="firing"})
+        eval_time: 11m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertname="KubeAPIDown",alertstate="firing"})
+        eval_time: 14m
+        exp_samples:
+          - labels: '{alertname="KubeAPIDown"}'
+            value: 1
+
+  # 可用内存：3 GiB 不响；降到 2 GiB（低于 2.5 GiB、高于 1.5 GiB）只响 warning；降到 1 GiB 两条都响。
+  # 另一个节点一直是 3 GiB，不响。2 GiB = 2147483648，1 GiB = 1073741824，3 GiB = 3221225472。
+  - name: node_memory_available_tiers
+    interval: 30s
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{job="node-exporter",instance="192.168.50.41:9100"}'
+        values: '3221225472x20 2147483648x20 1073741824x20'
+      - series: 'node_memory_MemAvailable_bytes{job="node-exporter",instance="192.168.50.42:9100"}'
+        values: '3221225472x60'
+    promql_expr_test:
+      - expr: count by (alertname, instance) (ALERTS{alertname=~"NodeMemoryAvailable.*",alertstate="firing"})
+        eval_time: 9m
+        exp_samples: []
+      # t=10m 起 2 GiB，for 2 分钟：11m 还在 pending，13m warning 在响，critical 不响。
+      - expr: count by (alertname, instance) (ALERTS{alertname=~"NodeMemoryAvailable.*",alertstate="firing"})
+        eval_time: 11m
+        exp_samples: []
+      - expr: count by (alertname, instance) (ALERTS{alertname=~"NodeMemoryAvailable.*",alertstate="firing"})
+        eval_time: 13m
+        exp_samples:
+          - labels: '{alertname="NodeMemoryAvailableLow", instance="192.168.50.41:9100"}'
+            value: 1
+      # 约 t=21m 起 1 GiB，for 30 秒：23m 两条都在响。
+      - expr: count by (alertname, instance) (ALERTS{alertname=~"NodeMemoryAvailable.*",alertstate="firing"})
+        eval_time: 23m
+        exp_samples:
+          - labels: '{alertname="NodeMemoryAvailableLow", instance="192.168.50.41:9100"}'
+            value: 1
+          - labels: '{alertname="NodeMemoryAvailableCritical", instance="192.168.50.41:9100"}'
+            value: 1
+
+  # 只低 1 分钟的尖峰（不到 warning 的 2 分钟）：warning 不响。
+  - name: node_memory_available_short_dip_silent
+    interval: 30s
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{job="node-exporter",instance="192.168.50.41:9100"}'
+        values: '3221225472x10 2147483648x2 3221225472x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname=~"NodeMemoryAvailable.*",alertstate="firing"})
+        eval_time: 10m
+        exp_samples: []
+
+  # 跨节点的复制链路。每个用例都带三个节点的 kube_node_info 和 Ready 状态（NotReady 的用例把其中一个改成 0）。
+  # 只断一类（Redis 从库的链路断）：不响。
+  - name: cross_node_links_one_class_silent
+    interval: 1m
+    input_series:
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-3"}'
+        values: '0x20'
+      - series: 'mysql_slave_status_replica_io_running{cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-server"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-1"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-2"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-server",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: []
+
+  # 断两类（Redis 链路断加 MySQL IO 线程停），节点都 Ready：t=5m 起，for 1 分钟，5m 还不响，8m 响。
+  - name: cross_node_links_two_classes_fires
+    interval: 1m
+    input_series:
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-3"}'
+        values: '1x5 0x15'
+      - series: 'mysql_slave_status_replica_io_running{cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '1x5 0x15'
+      - series: 'kube_node_info{node="k3s-server"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-1"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-2"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-server",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="CrossNodeLinksDown"}'
+            value: 1
+
+  # 半同步退回异步加 Redis 链路断是两类，响；同一类里两个实例都断（两个 Redis 从库）只算一类，所以 t=5m 之前
+  # （只有 redis-cache-4 一直断、半同步和 redis-cache-3 还正常）不响。
+  - name: cross_node_links_semisync_plus_redis_fires
+    interval: 1m
+    input_series:
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x5 0x15'
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-3"}'
+        values: '1x5 0x15'
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-4"}'
+        values: '0x20'
+      - series: 'kube_node_info{node="k3s-server"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-1"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-2"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-server",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{alertname="CrossNodeLinksDown"}'
+            value: 1
+
+  # 断两类，但 k3s-agent-2 NotReady（Ready 的值是 0）：那是节点宕机，有别的告警，这条不响。
+  - name: cross_node_links_node_not_ready_silent
+    interval: 1m
+    input_series:
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-3"}'
+        values: '0x20'
+      - series: 'mysql_slave_status_replica_io_running{cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '0x20'
+      - series: 'kube_node_info{node="k3s-server"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-1"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-2"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-server",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: []
+
+  # 同一个从库自己出事：IO 线程停了，主库的半同步跟着退回异步。这是 MySQL 一侧的两类，Redis 好好的，不是网络，不响。
+  - name: cross_node_links_mysql_only_silent
+    interval: 1m
+    input_series:
+      - series: 'mysql_slave_status_replica_io_running{cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '0x20'
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '0x20'
+      - series: 'redis_master_link_up{cluster="redis-cache",instance="redis-cache-3"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-server"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-server",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-1"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x20'
+      - series: 'kube_node_info{node="k3s-agent-2"}'
+        values: '1x20'
+      - series: 'kube_node_status_condition{node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="CrossNodeLinksDown",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: []
+
+  # apiserver 的目标还在、只是抓不到（up 是 0）：控制面不在时服务发现刷新不了，实际多半是这种样子。满 3 分钟就响，不用等序列消失。
+  - name: kube_api_down_fires_when_up_is_zero
+    interval: 1m
+    input_series:
+      - series: 'up{job="apiserver",instance="192.168.50.40:6443"}'
+        values: '1x5 0x25'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="KubeAPIDown",alertstate="firing"})
+        eval_time: 7m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertname="KubeAPIDown",alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="KubeAPIDown"}'
+            value: 1

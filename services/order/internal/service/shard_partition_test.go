@@ -363,9 +363,8 @@ func (dueClock) After(time.Duration) <-chan time.Time { return time.After(10 * t
 //   - 1 号库的关单消息在消费者里重试；这期间 0 号库的订单全部按时关掉；
 //   - 1 号库恢复后它的订单也全部关掉，每张只写一条 closed 事件。
 //
-// 和线上不同的一处：线上关单消息重试 10 次就进死信（cmd/order 的 closeDelayMaxAttempts），之后由 sweeper 关；
-// 这里不设上限，让“坏库的消息占着 lane”一直成立，按 key 的哈希分区时 0 号库的订单就一张都关不掉，
-// 而不是“晚一些才关”，测试才分得出两种分区方式。
+// 和线上一样不设重试上限（2026-12-01 起；之前线上是 10 次后进死信）：“坏库的消息占着 lane”一直成立，
+// 按 key 的哈希分区时 0 号库的订单就一张都关不掉，测试才分得出两种分区方式。
 func TestCloseDelayPartitionsIsolateBrokenShard(t *testing.T) {
 	t.Parallel()
 	const partitions = eventx.CloseDelayPartitions

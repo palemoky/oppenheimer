@@ -303,7 +303,8 @@ func newEnvWith(t *testing.T, opts envOptions) *env {
 		}
 	}
 	rdb, prefix := testredis.New(t)
-	gate := stockgate.New(rdb, prefix)
+	// 测试用可控的时钟推进时间，占用存在了多久要跟着它走（线上按 Redis 的时钟）。
+	gate := stockgate.New(rdb, prefix, stockgate.WithRequestTime())
 	inv := newFakeInventory(gate)
 	inv.addSKU(skuA, priceA, 1000)
 	inv.addSKU(skuB, priceB, 1000)

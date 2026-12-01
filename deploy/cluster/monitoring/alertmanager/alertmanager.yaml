@@ -94,6 +94,9 @@ inhibit_rules:
   - source_matchers: [alertname = "ServerDiskCritical"]
     target_matchers: [alertname = "ServerDiskLow"]
     equal: [instance]
+  - source_matchers: [alertname = "NodeMemoryAvailableCritical"]
+    target_matchers: [alertname = "NodeMemoryAvailableLow"]
+    equal: [instance]
 
   # ---- 上游坏了，下游的不用再报 ----
   # MySQL 实例连不上：它自己的复制状态、延迟、连接数都跟着没有或不对。
