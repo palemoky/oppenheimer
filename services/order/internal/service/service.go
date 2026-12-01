@@ -1172,6 +1172,18 @@ func (s *Service) CancelOrder(ctx context.Context, req *orderv1.CancelOrderReque
 	// 不先查后改：直接做带前置条件的更新，并发的取消、支付、关单里只有一个能完成转换。
 	// 订单不属于该用户时更新不到任何行，下面按不存在作答。
 	ref := store.OrderRef{OrderID: req.GetOrderId(), UserID: req.GetUserId()}
+	// 取消之前先问支付服务这个订单有没有一笔成功的支付（ADR-0049，见 closecheck.go）：有就先把它记上，
+	// 订单变成已支付，下面的条件更新影响 0 行、答“不可取消”。问不到时答降级错误，不取消。
+	if err := s.settlePaymentBeforeCancel(ctx, ref); err != nil {
+		if errors.Is(err, errPaymentLookup) && ctx.Err() == nil {
+			otelx.SetReason(ctx, errx.ReasonPaymentUnavailable)
+			s.logger.WarnContext(ctx, "cannot check the payment before cancelling, cancel refused",
+				"order_id", req.GetOrderId(), "error", err)
+			return nil, errx.Degraded(errx.ReasonPaymentUnavailable,
+				"cannot verify the payment of order %d right now, retry later", req.GetOrderId())
+		}
+		return nil, s.internal(ctx, "cancel order", err, "order_id", req.GetOrderId())
+	}
 	now := s.now()
 	ev := newEvent(ref, now)
 	ev.Body = &eventv1.OrderEvent_Cancelled{Cancelled: &eventv1.OrderCancelled{}}

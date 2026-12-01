@@ -293,3 +293,133 @@ func TestCloseAndPaymentEventRaceEndsPaid(t *testing.T) {
 		wantReply(t, e.reply(t, int64(600+i)), nil, accepted, "")
 	}
 }
+
+// ---------- 取消 ----------
+
+// 取消一张“支付成功、结果没有记到订单上”的订单：不取消，订单变成已支付，答“不可取消”。
+func TestCancelAppliesSucceededPaymentFirst(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	o := e.mustPending(t, 1, "k")
+	e.payments.put(o, 701, paySucceeded)
+
+	_, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1))
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonOrderNotCancellable)
+	stored := e.load(t, o.GetOrderId())
+	wantStatus(t, stored, statusPaid)
+	if stored.PaymentID != 701 {
+		t.Errorf("payment_id = %d, want 701", stored.PaymentID)
+	}
+	e.wantEvents(t, o.GetOrderId(), "paid", "handled")
+	wantReply(t, e.reply(t, 701), nil, accepted, "")
+}
+
+// 没有成功的支付：照常取消。重复取消是幂等的，而且已经取消的订单不再去问支付服务。
+func TestCancelProceedsWithoutSucceededPayment(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	o := e.mustPending(t, 1, "k")
+	e.payments.put(o, 702, paymentv1.PaymentStatus_PAYMENT_STATUS_PENDING)
+	if _, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1)); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	wantStatus(t, e.load(t, o.GetOrderId()), orderv1.OrderStatus_ORDER_STATUS_CANCELLED)
+	e.wantEvents(t, o.GetOrderId(), "cancelled")
+	if n := e.payments.count(); n != 1 {
+		t.Errorf("payment lookups = %d, want 1", n)
+	}
+
+	e.payments.fail(errx.Degraded(errx.ReasonPaymentUnavailable, "down"))
+	if _, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1)); err != nil {
+		t.Fatalf("repeated cancel with payment service down: %v", err)
+	}
+	if n := e.payments.count(); n != 1 {
+		t.Errorf("payment lookups after repeated cancel = %d, want still 1", n)
+	}
+}
+
+// 问不到支付服务时待支付的订单取消不了：答降级错误 PAYMENT_UNAVAILABLE（不是 5xx 类的错误，
+// gateway 的边车不会因此把 order 算成失败），订单原样。支付服务回来之后能取消。
+func TestCancelRefusedWhilePaymentServiceIsUnreachable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	o := e.mustPending(t, 1, "k")
+	for _, down := range []error{
+		errx.Degraded(errx.ReasonPaymentUnavailable, "payment database is unavailable"),
+		errx.New(codes.Unavailable, "", "upstream connect error"),
+		context.DeadlineExceeded,
+	} {
+		e.payments.fail(down)
+		_, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1))
+		wantErr(t, err, codes.FailedPrecondition, errx.ReasonPaymentUnavailable)
+		if !errx.IsDegraded(err) {
+			t.Errorf("cancel err %v is not a degraded error", err)
+		}
+		wantStatus(t, e.load(t, o.GetOrderId()), statusPend)
+		e.wantEvents(t, o.GetOrderId())
+	}
+	e.payments.fail(nil)
+	if _, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1)); err != nil {
+		t.Fatalf("cancel after payment service is back: %v", err)
+	}
+}
+
+// 不是自己的订单、不存在的订单：不去问支付服务，和以前一样答“不存在”。
+func TestCancelDoesNotLookUpPaymentForOrdersItCannotCancel(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	o := e.mustPending(t, 1, "k")
+	e.payments.fail(errx.New(codes.Unavailable, "", "down"))
+	_, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 2))
+	wantErr(t, err, codes.NotFound, errx.ReasonOrderNotFound)
+	_, err = e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId()+12345, 1))
+	wantErr(t, err, codes.NotFound, errx.ReasonOrderNotFound)
+	if n := e.payments.count(); n != 0 {
+		t.Errorf("payment lookups = %d, want 0", n)
+	}
+	wantStatus(t, e.load(t, o.GetOrderId()), statusPend)
+}
+
+// 并发：每个订单都有一笔成功的支付，取消、到期关单、真正的支付结果消息一起到。每个订单都是已支付，
+// 没有一个被取消或关掉，paid 和答复各写一次。
+func TestCancelClosePaymentRaceEndsPaid(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	const n = 12
+	orders := make([]*orderv1.Order, n)
+	for i := range orders {
+		orders[i] = e.mustPending(t, 1, fmt.Sprintf("k%d", i))
+		e.payments.put(orders[i], int64(800+i), paySucceeded)
+	}
+	e.clock.Advance(DefaultPaymentTimeout + time.Second)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, o := range orders {
+		wg.Go(func() {
+			<-start
+			_, err := e.svc.CancelOrder(t.Context(), cancelReq(o.GetOrderId(), 1))
+			if errx.Reason(err) != errx.ReasonOrderNotCancellable {
+				t.Errorf("cancel order %d: %v, want ORDER_NOT_CANCELLABLE", o.GetOrderId(), err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if err := e.closeDue(t, o.GetOrderId()); err != nil {
+				t.Errorf("close due: %v", err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if err := e.svc.HandlePaymentEvent(t.Context(), paymentEvent(o.GetOrderId(), int64(800+i), o.GetTotal().GetAmount(), true)); err != nil {
+				t.Errorf("payment event: %v", err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, o := range orders {
+		wantStatus(t, e.load(t, o.GetOrderId()), statusPaid)
+		e.wantEvents(t, o.GetOrderId(), "paid", "handled")
+		wantReply(t, e.reply(t, int64(800+i)), nil, accepted, "")
+	}
+}

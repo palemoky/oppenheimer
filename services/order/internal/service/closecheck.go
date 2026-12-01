@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -10,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
+	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
@@ -41,13 +44,27 @@ import (
 // 现在是关单前查到支付成功、订单变成已支付。待出结果的支付不等：它可能一直没有结果，
 // 之后出了成功的结果，走的还是原来“订单不可支付，退款”的那条路。
 
-// PaymentLookup 是关单前查支付单用到的支付服务的那一个方法。
+// 用户主动取消走的是同一个检查（settlePaymentBeforeCancel）：取消的前置条件也是“待支付”，丢了“已支付”的订单
+// 一样会被取消掉。区别在于取消在用户请求的路径上：
+//   - 只有订单确实是这个用户的、而且是待支付时才问（先读一次订单行），别的情况取消本来就不会成功，不值得多一跳。
+//   - 问这一次最多等 cancelPaymentCheckTimeout（1 秒），比 gateway 到 order 这一跳的预算（3 秒）短得多：
+//     等不到时 order 自己答降级错误 PAYMENT_UNAVAILABLE（gateway 映射成 503，用户稍后重试），
+//     不让请求被 gateway 的边车截断、算成 order 的失败。
+//   - 所以支付服务不可用时，待支付的订单暂时取消不了。和关单一样：宁可晚取消，不取消收了钱的订单。
+
+// cancelPaymentCheckTimeout 是取消订单前查支付单最多等多久，见上。
+const cancelPaymentCheckTimeout = time.Second
+
+// errPaymentLookup 标记“没问到支付服务”（和“问到了、但把结果记到订单上时出错”区分开）。
+var errPaymentLookup = errors.New("payment lookup failed")
+
+// PaymentLookup 是关单、取消前查支付单用到的支付服务的那一个方法。
 type PaymentLookup interface {
 	GetPayment(ctx context.Context, in *paymentv1.GetPaymentRequest, opts ...grpc.CallOption) (*paymentv1.GetPaymentResponse, error)
 }
 
 var closeChecksCounter = otelx.Counter(meter, "order.close.payment_checks",
-	"Payment lookups made before closing an expired order, by what the payment service answered")
+	"Payment lookups made before closing or cancelling an order, by what the payment service answered")
 
 var (
 	closeCheckNone      = metric.WithAttributes(attribute.String("outcome", "no_payment"))
@@ -56,8 +73,29 @@ var (
 	closeCheckError     = metric.WithAttributes(attribute.String("outcome", "error"))
 )
 
+// settlePaymentBeforeCancel 在取消的条件更新之前调用，见文件开头。返回 nil 表示可以接着做取消的条件更新。
+func (s *Service) settlePaymentBeforeCancel(ctx context.Context, ref store.OrderRef) error {
+	if s.payments == nil {
+		return nil
+	}
+	o, err := s.store.GetOrder(ctx, ref.OrderID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load order %d before cancelling it: %w", ref.OrderID, err)
+	}
+	if o.UserID != ref.UserID || o.Status != orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, cancelPaymentCheckTimeout)
+	defer cancel()
+	return s.settlePaymentBeforeClose(cctx, ref)
+}
+
 // settlePaymentBeforeClose 在关单的条件更新之前调用。返回 nil 表示可以接着做关单的条件更新
 // （订单这时可能已经被这里置为已支付，条件更新自己会发现）；返回错误表示这一次不能关。
+// 没问到支付服务时返回的错误带 errPaymentLookup。
 func (s *Service) settlePaymentBeforeClose(ctx context.Context, ref store.OrderRef) error {
 	if s.payments == nil {
 		return nil
@@ -69,7 +107,7 @@ func (s *Service) settlePaymentBeforeClose(ctx context.Context, ref store.OrderR
 	}
 	if err != nil {
 		closeChecksCounter.Add(ctx, 1, closeCheckError)
-		return fmt.Errorf("look up the payment of order %d before closing it: %w", ref.OrderID, err)
+		return fmt.Errorf("%w: order %d: %w", errPaymentLookup, ref.OrderID, err)
 	}
 	p := resp.GetPayment()
 	if p.GetStatus() != paymentv1.PaymentStatus_PAYMENT_STATUS_SUCCEEDED {
@@ -79,12 +117,12 @@ func (s *Service) settlePaymentBeforeClose(ctx context.Context, ref store.OrderR
 	if p.GetPaymentId() <= 0 || p.GetOrderId() != ref.OrderID {
 		// 答非所问。不能据此关单，也不能据此置为已支付。
 		closeChecksCounter.Add(ctx, 1, closeCheckError)
-		return fmt.Errorf("payment service answered payment %d of order %d for order %d",
-			p.GetPaymentId(), p.GetOrderId(), ref.OrderID)
+		return fmt.Errorf("%w: payment service answered payment %d of order %d for order %d",
+			errPaymentLookup, p.GetPaymentId(), p.GetOrderId(), ref.OrderID)
 	}
 	closeChecksCounter.Add(ctx, 1, closeCheckSucceeded)
 	// 走到这里说明这笔支付成功了而订单还在待支付、已经到期：结果的消息还在路上，或者丢了。
-	s.logger.WarnContext(ctx, "order about to be closed has a succeeded payment, applying it first",
+	s.logger.WarnContext(ctx, "order about to be closed or cancelled has a succeeded payment, applying it first",
 		"order_id", ref.OrderID, "payment_id", p.GetPaymentId())
 	ev := &eventv1.PaymentEvent{
 		PaymentId: p.GetPaymentId(),
@@ -98,7 +136,7 @@ func (s *Service) settlePaymentBeforeClose(ctx context.Context, ref store.OrderR
 		}},
 	}
 	if err := s.HandlePaymentEvent(ctx, ev); err != nil {
-		return fmt.Errorf("apply succeeded payment %d before closing order %d: %w", p.GetPaymentId(), ref.OrderID, err)
+		return fmt.Errorf("apply succeeded payment %d of order %d: %w", p.GetPaymentId(), ref.OrderID, err)
 	}
 	return nil
 }

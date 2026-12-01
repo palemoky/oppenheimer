@@ -545,7 +545,7 @@ components:
           - `ARCHIVE_UNAVAILABLE`：已归档的订单暂时查不到。
           - `ORDER_SHARD_UNAVAILABLE`：这个用户的订单所在的订单库暂时不可用，查订单、订单列表查不到；
             别的用户不受影响。
-          - `PAYMENT_UNAVAILABLE`：支付服务暂时不可用，创建或查询支付单做不了。
+          - `PAYMENT_UNAVAILABLE`：支付服务暂时不可用，创建或查询支付单做不了；取消待支付的订单前要向它核对有没有已成功的支付，这时也取消不了。
           - `ORDER_INDEX_UNAVAILABLE`：商家订单列表暂时查不到。
           - `FEATURE_DISABLED`：这个功能被暂时关掉了（维护或保护核心功能）。目前可能被关掉的是下单、
             订单列表、商家订单列表、查库存；查单个订单、取消、支付不会被关掉。
