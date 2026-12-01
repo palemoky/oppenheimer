@@ -205,7 +205,9 @@ type Deps struct {
 	Gate      *stockgate.Gate
 	Sender    kafkax.Sender
 	Inventory inventoryv1.InventoryServiceClient
-	IDs       IDGenerator
+	// Payments 可选，超时关单前查支付单用（ADR-0049，见 closecheck.go）。为空时关单前不查，行为和以前一样。
+	Payments PaymentLookup
+	IDs      IDGenerator
 	// Logger 为空时用 slog.Default()。
 	Logger *slog.Logger
 	// OrderCache 可选，GetOrder 的查询缓存（设计文档 7.2.3），用 NewOrderCache 创建。
@@ -233,6 +235,7 @@ type Service struct {
 	gate      *stockgate.Gate
 	sender    kafkax.Sender
 	inventory inventoryv1.InventoryServiceClient
+	payments  PaymentLookup
 	// warmUps 合并对同一组 SKU 的并发预热，见 warmUp。
 	warmUps        singleflight.Group
 	ids            IDGenerator
@@ -354,6 +357,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		gate:           d.Gate,
 		sender:         d.Sender,
 		inventory:      d.Inventory,
+		payments:       d.Payments,
 		ids:            d.IDs,
 		logger:         logger,
 		paymentTimeout: cmp.Or(cfg.PaymentTimeout, DefaultPaymentTimeout),
@@ -1324,7 +1328,13 @@ func (s *Service) failCreating(ctx context.Context, ref store.OrderRef, reason s
 }
 
 // closeExpired 关闭超时未支付的订单并发 closed 事件。返回是否由本次完成了转换。
+//
+// 关之前先问支付服务这个订单有没有一笔成功的支付（ADR-0049，见 closecheck.go）：有就先把它记上，
+// 订单变成已支付，下面的条件更新影响 0 行；问不到就不关，返回错误。延迟关单和 sweeper 都走这里。
 func (s *Service) closeExpired(ctx context.Context, ref store.OrderRef, now time.Time) (bool, error) {
+	if err := s.settlePaymentBeforeClose(ctx, ref); err != nil {
+		return false, err
+	}
 	ev := newEvent(ref, now)
 	ev.Body = &eventv1.OrderEvent_Closed{Closed: &eventv1.OrderClosed{}}
 	return s.transition(ctx, ev, func(ctx context.Context, tx *store.Tx) (bool, error) {

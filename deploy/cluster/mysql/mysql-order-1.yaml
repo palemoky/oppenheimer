@@ -7,6 +7,10 @@ priorityClassName: middleware
 # 每秒只能回放约 87 个事务，100 单/秒起就落后；从库和另一个分片的主库又在同一个节点上抢刷盘的额度。
 # 代价和从库所在节点掉电之后要做的事见 ADR-0032。
 replicaDurability: relaxed
+# 半同步复制（ADR-0048），和 mysql-order-0 一样，原因和取舍见那里的注释和 ADR。
+semiSync:
+  enabled: true
+  timeoutMs: 1000
 serverIdBase: 21          # 和本机 compose 的 21、22 对应
 preferredNode: k3s-agent-2
 databases:

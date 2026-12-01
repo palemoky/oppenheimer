@@ -6,7 +6,23 @@
 
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
-- **现在（2026-12-01 约 01:40 UTC，这一条最新；新会话从这里开始）**：**主人说“我现在有时间，继续T5”。T5 后一半（4b：订单库 1 的主库长时间不在、照切换手册第二节手工切换）做完了，T5 勾了，B5 第三档六项全部做完。改了计划文件、切换手册、本文件，没有提交（主人没有说）。**
+- **现在（2026-12-01 约 03:00 UTC，这一条最新；新会话从这里开始）**：**主人回“提交并推送，3张订单手工改成已支付，三个改进项做一下吧”。文档提交推送了（`eefea82`，PR 22 CI 33 项全过，`ci-watcher` 报的，主会话核对了）；3 张订单修了、验了；三个改进项本地都做完了，没有提交、没有上线。**
+  - **3 张订单**：手工改成已支付（`tmp/p4-t5b-switch/repair-paid.sql`，带状态和版本号的前置条件），重跑对账差异 0、`load verify` PASS。`ReconRunFailed`、`KubeJobFailed` 应当在下一次每小时的对账之后消，没有再看。
+  - **三个改进项**（做法主人当场定的；计划文件 T5 下面有三个没有勾的 checkbox）：
+    - 超时关单前查支付单，查到支付成功就补成已支付：[ADR-0049](adr/0049-check-payment-before-closing.md)，`services/order/internal/service/closecheck.go`，新的一跳 order → payment（3 秒）。
+    - 主从错开自增步长：[ADR-0050](adr/0050-staggered-auto-increment.md)，chart 的 `files/autoinc.sh`。
+    - 订单库半同步复制、1 秒退回异步：[ADR-0048](adr/0048-semi-sync-replication.md)，chart 的 `files/semisync.sh`、告警 `MySQLSemiSyncFellBack`、切换手册和 `docs/runbooks/mysql-replication.md`。
+    - chart 的两项是 Sonnet 子 Agent 在 worktree 里写的（分支 `worktree-agent-a951ed1345320023e`，提交 `c9dec0e`），主会话看过 diff，用 `git cherry-pick -n` 并进了工作区。**worktree 和那个分支还没有删**，提交之后删。
+    - 全仓库 `make lint test`（75 个包）、`make rules-test`、`make envoy-validate`、`make e2e` 都过了。
+  - **没有提交的**（`git status`）：上面三项的代码、chart、网格和边车的配置、三篇 ADR、手册、runbook、计划文件、本文件。
+  - **上线要主人点头，顺序有讲究**（都没有做）：
+    1. 关单前查支付单：先 `services.sh` 下发网格的规则和授权（`deploy/cluster/mesh/payment.yaml`、`security/policies.yaml`），再构建、滚动 order。反过来的话 order 问不到 payment，关单全部停住（本机 e2e 里试出来过）。
+    2. MySQL：`middleware.sh mysql` 会滚动重启五个 Pod（两个订单库各先从库后主库，`mysql-main` 也重启），每个主库十几到二十几秒写不进去。之后看 `status.sh` 里每个实例的自增步长、两个主库 `Rpl_semi_sync_source_status = ON`。
+    3. 验证（故障注入和发压，逐项要同意）：告警的两个指标名在不在；开着半同步压一轮和之前的数对比；带负载再强制删一次主库、不制造缺口，看还丢不丢；造一张“支付成功、订单待支付”的订单看它到期时是不是变成已支付。
+  - **集群现在**：没有变，同下一条（五个 MySQL 实例正常，主库都在序号 0；镜像没有变；SKU 下次从 13544 起；Agent 的 webhook 关着；探针起着；本机 compose 起着，`envoy-order` 重建过）。
+  - **下一步**：①主人说提交、推送就做（之后删 worktree 和分支）；②主人定上线和验证做不做、什么时候做；③用户主动取消有和超时关单同样的洞，没有做，等主人定；④下一条“下一步”里的④⑤⑥仍然在。
+
+- **2026-12-01 约 01:40 UTC（上一条；其中“没有提交”“这 3 张没有修”“下一步”的①②③到这里作废）**：**主人说“我现在有时间，继续T5”。T5 后一半（4b：订单库 1 的主库长时间不在、照切换手册第二节手工切换）做完了，T5 勾了，B5 第三档六项全部做完。改了计划文件、切换手册、本文件，没有提交（主人没有说）。**
   - **主人当场定的**：开始；人为制造约 2 秒的复制缺口；多出来的事务补写；看过导出的内容后定了“70 个不冲突的回放、3 张已支付的不动看系统怎么报”；同意删旧主库的 PVC 重建。
   - **结果**（计划文件 T5 的“4b 的结果”，带一张四种结局的表）：压测 00:45:49 到 01:15:50（`RUN_ID=p4-t5b-switch`）。00:50:52 强制删主库，`MySQLDown` 2 分 22 秒后响，提升加改 Service 7 秒，库 1 读写不可用一共约 3 分钟，库 0 不受影响，服务没有重启。丢了 81 个事务（43 张订单）：35 张用 binlog 回放补回去了，5 张新主库已经自己处理了（跳过），**3 张支付成功的订单回放不了（outbox 的自增号在新主库上被占了），到期后被超时关单**。旧主库删 PVC 重新 CLONE（30 秒），之后切回序号 0。
   - **对账和 `load verify` 都失败，报的正好是那 3 张**（订单 915403748549722133、915403852035784705、915404211940556817：支付成功、预占已确认、订单已关单），别的没有差异。**这 3 张没有修**，所以 `ReconRunFailed`、`KubeJobFailed` 会一直响到修好为止。后镜像在 `tmp/p4-t5b-switch/extra-decoded.sql`（不入库，本机上）。

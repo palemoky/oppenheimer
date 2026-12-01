@@ -70,6 +70,7 @@ SQL
 
 - 落盘的两行必须在放开写入**之前**：订单库的从库平时不逐次刷盘（ADR-0032），带着那个设置当主库，答复过成功的事务在节点掉电时会丢。两个变量是动态的，立刻生效。
 - 忘了这两行的话，第 6 步的核对会报 `ANOMALY: durability is 2/0, a primary here should have 1/1`，那时在新主库上执行 `/scripts/durability.sh apply` 补上。
+- **半同步复制（ADR-0048，两个订单库开着）跟着角色走，这里不用手工设**：第 6 步的 `middleware.sh mysql` 会对每个 Pod 执行 `/scripts/semisync.sh apply`，把新主库设成等确认的一侧、旧主库设成确认的一侧并重启它的接收线程。第 4 步到第 6 步之间这个分片是异步复制，计划内切换里这几秒没有写入，无所谓。自增步长（ADR-0050）只跟序号走，切换不用动。
 
 从这一刻起它按状态算是主库，但 `-primary` 还指着旧主库（没有端点），所以还没有流量。
 
@@ -154,6 +155,7 @@ helm upgrade --install "$R" deploy/charts/mysql --namespace mysql -f "deploy/clu
 kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"     # role=primary，1/1
 ```
 
+- **提升之后在新主库上执行 `/scripts/semisync.sh apply`**（`kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/semisync.sh apply`）：被提升的实例上“等从库确认”那一侧是关的。它这时没有从库，第一次提交会等满 1 秒、退回异步，`MySQLSemiSyncFellBack` 会响到旧主库重建成从库为止，这是对的：这个分片此刻只有一份数据。
 - **这里不要用 `middleware.sh mysql`**：它在 `helm upgrade` 之后等 `kubectl rollout status`，旧主库的 Pod 起不来时要等满 30 分钟才失败，后面的核对走不到。Service 在 `helm upgrade` 那一刻就改了，写入从这里恢复（演练时约 20 秒，连着旧 Pod 的连接已经断了，不用 `KILL`）。
 - 先确认这次 `helm upgrade` 只改两个 Service（`helm template` 和 `helm get manifest` 比一下）。StatefulSet 是 `OrderedReady`：序号 0 不就绪期间，序号 1 的 Pod 没了**不会被重建**，而它这时是唯一的一份数据，不能让部署顺带重启它。
 - 主库没了约 30 秒后从库也不就绪（IO 线程不是 ON），所以这个分片在提升之前读写都没有。
@@ -189,7 +191,8 @@ kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"   
 2. **逐行比两边现在的状态，不要直接回放。** 新主库没有停在原地：消费位点没提交的会被 Kafka 重投、在新主库上重做一遍；半截的订单会被超时扫描判成失败；待支付的到期会被关单。旧主库是只读的，从导出的内容里取出涉及的订单号，两边各查一次，比读 binlog 快。演练时 4 分钟后 43 张订单里：35 张新主库上没有（可以回放），5 张新主库已经自己处理了（跳过），3 张是“旧主库已支付、新主库待支付”。
 3. **回放只回放不冲突的**：`--include-gtids` 加 `--exclude-gtids`，灌进新主库，**不加 `--force`**（ROW 格式带完整的前镜像，冲突时报 1062、1032 停下；加了会把一个事务应用一半）。回放带着原来的 GTID，之后用 `GTID_SUBTRACT` 确认新主库只缺有意排除的那些。
 4. **带自增主键的表回放不了。** 事务里往 outbox 插的行用的自增号，新主库提升之后已经发给了别的事件，必然 1062。订单表用发号器的号，不撞。演练里“已支付”的事务（改订单、插 `payment_results`、插 outbox）就卡在这里，3 张订单到期后被超时关单，对账和 `load verify` 报了出来（支付成功、预占已确认、订单已关单），要按后镜像手工修。**这类事务要赶在支付超时（15 分钟）之前处理。**
-5. **只要跳过了任何一个事务，旧主库就不能直接接成从库**（那几行两边不一样，接上之后会在它上面报 1062），要重建，见下一条。一个冲突都没有、全部回放了，才可以按第一节第 5 步直接接上。
+5. **半同步开着、而且出事时没有退回异步（`MySQLSemiSyncFellBack` 没有在响）的话，多出来的事务可以直接放弃**：它们是主库写进了 binlog、还在等从库确认时被杀的，客户端没有收到过成功。不用分辨、不用回放，旧主库直接重建。出事时已经退回异步，或者说不清的，照上面四条做。（ADR-0048；这一条是推出来的，没有演练过。）
+6. **只要跳过了任何一个事务，旧主库就不能直接接成从库**（那几行两边不一样，接上之后会在它上面报 1062），要重建，见下一条。一个冲突都没有、全部回放了，才可以按第一节第 5 步直接接上。
 
 从“旧主库回来”到“设成只读”之间有一个窗口：`-replica` Service 这时指向它，读从库的请求会读到旧数据。第 1 步的 cordon 就是为了让这个时刻由人来定。
 
@@ -222,6 +225,9 @@ kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"   
 | 核对报 `neither primary nor replicating` | 切换做了一半：设了只读、还没配复制，或者提升了一半。对照第一节看停在哪一步 |
 | 核对报 `replicating from ... expected ...` | 改了 values 但没改复制源，或者反过来 |
 | 核对报 `durability is ..., a primary here should have 1/1` | 提升时漏了设回落盘方式。在那个 Pod 里执行 `/scripts/durability.sh apply` |
+| 核对报 `auto_increment_increment/offset is ...` | 自增步长没有按序号错开（ADR-0050）。在那个 Pod 里执行 `/scripts/autoinc.sh apply`；只对之后新建的连接生效 |
+| 核对报 `semi-sync settings are ...` | 半同步的开关和角色不符（ADR-0048）。在那个 Pod 里执行 `/scripts/semisync.sh apply` |
+| 核对里有 `NOTE: semi-sync is enabled ... is OFF` | 主库：从库没有在确认，已经退回异步（从库停了、接收线程断了），从库回来自己恢复。从库：打开之后接收线程没有重启过，执行 `/scripts/semisync.sh apply` |
 | 核对报 `durability is 1/1, a replica here should have 2/0` | 从库是手工接上的，没有经过 `middleware.sh mysql`。重跑它，或者在那个 Pod 里执行 `/scripts/durability.sh apply` |
 | `-primary` 没有端点 | 它指向的实例不就绪：只读又没复制，或者 Pod 不在 |
 | 建库建账号的 hook 失败，日志里是 `more than one writable instance` | 有两个可写的实例。hook 拒绝往任何一个里写，这是有意的 |

@@ -875,7 +875,7 @@ cdc 没有 gRPC 调用，不需要边车。
 | `max_requests`（同时在途） | gateway → order 512；其余 128 | 5.1 的问题 2：给每条边的资源占用封顶 |
 | `max_pending_requests`、`max_connections` | 与 `max_requests` 相称 | HTTP/2 下一条连接跑很多流，连接数给得小 |
 | `max_retries` | 0 | 同步链路不重试（5.6） |
-| 路由的 `timeout` | gateway → 各下游 3 秒；order → inventory、payment → order 1 秒（2026-11-21 起 order 调 `Reserve` 单独一条 3 秒的路由，见 ADR-0020 的补充） | 这一跳的预算；也是慢下游能被熔断的唯一途径（5.3 的坑 2） |
+| 路由的 `timeout` | gateway → 各下游 3 秒；order → inventory、payment → order 1 秒（2026-11-21 起 order 调 `Reserve` 单独一条 3 秒的路由，见 ADR-0020 的补充）；order → payment 3 秒（2026-12-01 加的边，只有超时关单前查支付单，ADR-0049） | 这一跳的预算；也是慢下游能被熔断的唯一途径（5.3 的坑 2） |
 | 连续失败几次摘除 | 5 | 上游报错、连接失败、路由超时都算 |
 | 摘除多久 | 5 秒，上限也是 5 秒 | 摘除时间是基数乘以被摘除的次数（实测第二次是 10 秒），默认的上限按文档是 300 秒；杀进程测试里服务被反复杀，不想让恢复时间越来越长 |
 | `max_ejection_percent` | 100 | 坑 1 |

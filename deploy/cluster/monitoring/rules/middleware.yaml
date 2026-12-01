@@ -93,6 +93,27 @@ spec:
             description: "从库在追，但落后超过 30 秒。读从库的接口会读到旧数据（订单列表、对账）；落后继续拉大会变成数据风险。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
 
+        # 半同步复制开着（rpl_semi_sync_source_enabled = 1），但状态是关（rpl_semi_sync_source_status = 0）：已经退回异步，
+        # 主库提交不再等从库确认，这时主库出事，还没复制出去的事务会丢。ADR-0048。
+        # 退回异步是故意的取舍：从库停了或网络断了，主库等满 timeout（1 秒）之后不再等，写入不会卡死；所以这是 warning，不是 critical。
+        # 从库回来、重新连上之后状态自己回到开，告警随之恢复。持续 1 分钟才响，过滤掉短暂的抖动。
+        # 只有主库上 source_enabled 是 1（从库上是 0），所以只会报主库；mysql-main 没开插件，没有这两个指标。
+        # 指标名按 mysqld_exporter 的惯例（mysql_global_variables_*、mysql_global_status_*，ON/OFF 转成 1/0）和上面
+        # mysql_global_variables_max_connections 的写法；没有在集群里的真实 exporter 上核对过名字，只有单元测试。
+        - alert: MySQLSemiSyncFellBack
+          expr: |
+            mysql_global_variables_rpl_semi_sync_source_enabled == 1
+            and on (cluster, instance)
+            mysql_global_status_rpl_semi_sync_source_status == 0
+          for: 1m
+          labels:
+            severity: warning
+            component: mysql
+          annotations:
+            summary: "MySQL 主库 {{ $labels.instance }} 的半同步已退回异步"
+            description: "半同步复制开着，但主库没有从库在确认：提交不再等从库，主库此时宕机会丢掉还没复制出去的事务。常见原因是从库停了、IO 线程断了或网络不通；从库恢复之后会自己回到半同步。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
+
         # 同一组实例里有一个在写行、另一个 5 分钟一行都没写：复制卡住了，哪怕线程的状态还是 Running。
         # 出处：阶段 4 的 T6（2026-11-30，限了盘的临时实例）：从库的盘满时 IO 线程等空间、回放线程卡在提交上，
         # 两个线程的状态都是 ON、错误号 0，SHOW REPLICA STATUS 自己也挂住，上面三条都不一定响。

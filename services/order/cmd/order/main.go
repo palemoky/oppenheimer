@@ -21,6 +21,7 @@ import (
 	"github.com/palemoky/oppenheimer/api/eventx"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
+	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/cache"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
@@ -134,6 +135,17 @@ const (
 	reserveHopTimeout   = reserveHopBudget + grpcx.SidecarMargin
 )
 
+// paymentHopBudget 是 order 调 payment 这一跳的预算（deploy/envoy/order.yaml 的 to_payment、
+// deploy/cluster/mesh/payment.yaml 的 from-order 两条出站路由的 timeout），有测试核对。
+// 这一跳只有“超时关单前查支付单”（ADR-0049），在延迟关单的消费者和 sweeper 里，没有用户在等，
+// 和 Reserve 一样按“区分慢和坏”定，取 3 秒。下限：必须比 payment 访问自己的库的时限（2 秒，ADR-0047）长，
+// 库挂住时 payment 要来得及自己答出降级错误，否则被边车截断的请求算它的 5xx（payment 那边有测试核对每条路由）。
+// 上限：查这一次加上之后的订单库事务要在 service.DefaultEventTimeout 之内，有测试核对。
+const (
+	paymentHopBudget  = 3 * time.Second
+	paymentHopTimeout = paymentHopBudget + grpcx.SidecarMargin
+)
+
 // reserveMethod 是 Reserve 的完整方法名：进程里按它取时限，两份边车配置里按它（HTTP/2 的 :path）匹配路由。
 const reserveMethod = inventoryv1.InventoryService_Reserve_FullMethodName
 
@@ -209,6 +221,7 @@ type config struct {
 	closeConcurrency   int
 	workerID           int64
 	inventoryAddr      string
+	paymentAddr        string
 	paymentTimeout     time.Duration
 	idempotencyTTL     time.Duration
 	sweeper            service.SweeperConfig
@@ -245,6 +258,7 @@ func loadConfig() (config, error) {
 		httpAddr:      cmp.Or(os.Getenv("HTTP_ADDR"), ":8081"),
 		grpcAddr:      cmp.Or(os.Getenv("GRPC_ADDR"), ":9081"),
 		inventoryAddr: cmp.Or(os.Getenv("INVENTORY_ADDR"), "127.0.0.1:9082"),
+		paymentAddr:   cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083"),
 		kafkaPrefix:   os.Getenv("KAFKA_PREFIX"),
 		redisAddr:     cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
 		redisPrefix:   os.Getenv("REDIS_PREFIX"),
@@ -650,6 +664,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	defer conn.Close()
+	// 超时关单前查支付单（ADR-0049）。拨号是惰性的，payment 此刻不在也照样启动；它不在的时候关单会等它回来。
+	payConn, err := grpcx.Dial(cfg.paymentAddr, grpcx.WithHopTimeout(paymentHopTimeout))
+	if err != nil {
+		return err
+	}
+	defer payConn.Close()
 
 	rctx, rcancel := context.WithTimeout(ctx, redisStartTimeout)
 	defer rcancel()
@@ -767,6 +787,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Gate:       gate,
 		Sender:     producer,
 		Inventory:  inventoryv1.NewInventoryServiceClient(conn),
+		Payments:   paymentv1.NewPaymentServiceClient(payConn),
 		IDs:        ids,
 		Logger:     logger,
 		OrderCache: orderCache,

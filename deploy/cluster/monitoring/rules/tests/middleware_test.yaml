@@ -141,6 +141,55 @@ tests:
           - labels: '{alertname="MySQLReplicaLagHigh", instance="mysql-order-0-1"}'
             value: 1
 
+  # 半同步退回异步：开着（enabled=1）且状态是关（0）持续 1 分钟才响，标签指出是哪个实例；
+  # 状态是 1 的主库、没开半同步的从库（enabled=0，状态也是 0）都不响。
+  - name: semisync_fell_back_fires
+    interval: 30s
+    input_series:
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x3 0x17'
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0"}'
+        values: '1x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-0"}'
+        values: '1x20'
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '0x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '0x20'
+    alert_rule_test:
+      # 状态从 1.5 分钟起是 0；2 分钟时才掉了 30 秒，还不响。
+      - eval_time: 2m
+        alertname: MySQLSemiSyncFellBack
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MySQLSemiSyncFellBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: mysql
+              job: mysql
+              cluster: mysql-order-0
+              instance: mysql-order-0-0
+            exp_annotations:
+              summary: "MySQL 主库 mysql-order-0-0 的半同步已退回异步"
+              description: "半同步复制开着，但主库没有从库在确认：提交不再等从库，主库此时宕机会丢掉还没复制出去的事务。常见原因是从库停了、IO 线程断了或网络不通；从库恢复之后会自己回到半同步。"
+              runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
+
+  # 状态只掉了 30 秒就回来（从库重连）：不响。
+  - name: semisync_blip_silent
+    interval: 30s
+    input_series:
+      - series: 'mysql_global_variables_rpl_semi_sync_source_enabled{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x20'
+      - series: 'mysql_global_status_rpl_semi_sync_source_status{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-0"}'
+        values: '1x3 0 1x16'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MySQLSemiSyncFellBack
+        exp_alerts: []
+
   # 延迟只冒了 2 分钟的尖：不响；一直是 0 也不响。
   - name: replica_lag_spike_silent
     interval: 1m

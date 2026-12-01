@@ -173,19 +173,21 @@ func newShardDBs(t testing.TB, router *sharding.Router) []*sql.DB {
 }
 
 type env struct {
-	dbs     []*sql.DB // 下标是库号
-	router  *sharding.Router
-	store   *store.Store
-	rdb     redis.UniversalClient
-	prefix  string
-	gate    *stockgate.Gate
-	sender  *fakeSender
-	inv     *fakeInventory
-	clock   *fakeClock
-	relays  []*fakeRelay // 下标是库号
-	svc     *Service
-	sweeper *Sweeper
-	reaper  *Reaper
+	dbs    []*sql.DB // 下标是库号
+	router *sharding.Router
+	store  *store.Store
+	rdb    redis.UniversalClient
+	prefix string
+	gate   *stockgate.Gate
+	sender *fakeSender
+	inv    *fakeInventory
+	// payments 是关单前查支付单用的假支付服务（closecheck_test.go），默认一张支付单都没有。
+	payments *fakePayments
+	clock    *fakeClock
+	relays   []*fakeRelay // 下标是库号
+	svc      *Service
+	sweeper  *Sweeper
+	reaper   *Reaper
 	// replicas 是 store 的“从库”（见 envOptions），没有从库时为空。
 	replicas []*sql.DB
 	marks    *readmark.Marks
@@ -328,13 +330,14 @@ func newEnvWith(t *testing.T, opts envOptions) *env {
 		relays[i] = &fakeRelay{}
 	}
 	sender := &fakeSender{}
-	e := &env{dbs: dbs, router: router, relays: relays, replicas: replicas, marks: marks}
+	pays := newFakePayments()
+	e := &env{dbs: dbs, router: router, relays: relays, replicas: replicas, marks: marks, payments: pays}
 	var cold *store.Cold
 	if opts.cold {
 		e.coldDB = testdb.NewTemplate(t, order.ArchiveMigrations, order.ArchiveMigrationsDir, order.NewArchiveMigrationData())
 		cold = store.NewCold(e.coldDB)
 	}
-	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
+	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, Payments: pays, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
 		Clock:            clock.Now,
 		OrderEventsTopic: testEventsTopic,
 		SubmitTopic:      testSubmitTopic,

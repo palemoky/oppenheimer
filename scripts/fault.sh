@@ -110,7 +110,7 @@ start_svc() {
     inventory) env MYSQL_DSN="$(dsn_at "$MYSQL_PORT" inventory_db)" WORKER_ID=1 "$BIN/inventory" >>"$RUN_DIR/inventory.log" 2>&1 & ;;
     order) env MYSQL_DSNS="$(dsn_at 3311 order_db_0),$(dsn_at 3321 order_db_1)" \
       MYSQL_REPLICA_DSNS="$(dsn_at 3312 order_db_0),$(dsn_at 3322 order_db_1)" \
-      ARCHIVE_DSN="$(dsn_at "$MYSQL_PORT" order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$SC_ORDER_INVENTORY" \
+      ARCHIVE_DSN="$(dsn_at "$MYSQL_PORT" order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$SC_ORDER_INVENTORY" PAYMENT_ADDR="$SC_ORDER_PAYMENT" \
       $ORDER_ENV "$BIN/order" >>"$RUN_DIR/order.log" 2>&1 & ;;
     payment) env MYSQL_DSN="$(dsn_at "$MYSQL_PORT" payment_db)" WORKER_ID=3 ORDER_ADDR="$SC_PAYMENT_ORDER" \
       "$BIN/payment" >>"$RUN_DIR/payment.log" 2>&1 & ;;

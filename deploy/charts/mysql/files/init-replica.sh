@@ -155,6 +155,15 @@ start_temp "$D" "$W/data.sock" --skip-networking
 # 落盘方式：从库按 values 的 replicaDurability（lib.sh 的 durability_want）。同样用 SET PERSIST，理由同上。
 # 显式写两个值，不依赖默认值：这份数据是从主库克隆来的，mysqld-auto.cnf 上面已经删了，但不靠这一点。
 dur="$(durability_want replica)"
+# 自增步长：只跟序号走（lib.sh 的 autoinc_want），克隆来的是主库的值（主库上是它自己序号的），这里改回自己的。
+ai="$(autoinc_want "$ord")"
+# 半同步（values 里打开时）：按从库设，和 semisync.sh apply 对从库做的一样。插件在 server.cnf 里加载，临时实例读的是同一份。
+# 这里不用管接收线程要不要重启：复制线程这时还没启动（--skip-replica-start），主容器起来之后第一次启动就按这个值走。
+semi=""
+if semisync_enabled; then
+  read -r semi_src semi_rep <<<"$(semisync_want replica)"
+  semi="SET PERSIST rpl_semi_sync_source_enabled = $semi_src; SET PERSIST rpl_semi_sync_replica_enabled = $semi_rep;"
+fi
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --no-defaults -S "$W/data.sock" -uroot <<SQL
 RESET REPLICA ALL;
 CHANGE REPLICATION SOURCE TO
@@ -164,6 +173,9 @@ CHANGE REPLICATION SOURCE TO
   SOURCE_CONNECT_RETRY = 10, SOURCE_RETRY_COUNT = 1000000;
 SET PERSIST innodb_flush_log_at_trx_commit = ${dur% *};
 SET PERSIST sync_binlog = ${dur#* };
+SET PERSIST auto_increment_increment = ${ai% *};
+SET PERSIST auto_increment_offset = ${ai#* };
+$semi
 SET PERSIST read_only = ON;
 SET PERSIST super_read_only = ON;
 SQL

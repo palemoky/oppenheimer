@@ -16,6 +16,17 @@ primaryOrdinal: 0
 #            它的数据和它自己的 binlog 可能互相对不上，这个从库必须从主库重建（docs/infra/mysql-switchover.md 第三节）。
 replicaDurability: strict
 
+# 半同步复制（ADR-0048）。默认关；打开的是两个订单分片（deploy/cluster/mysql/mysql-order-*.yaml），mysql-main 是单实例，没有从库可等。
+# 打开之后：
+#   - server.cnf 里每个实例都加载 semisync_source.so 和 semisync_replica.so（改了要滚动重启才生效）。
+#   - 主库提交要等从库确认收到 binlog（AFTER_SYNC，等 1 个从库），等不到就在 timeoutMs 之后退回异步，不会一直卡住；
+#     从库回来之后自己恢复。设置跟着实例当前的角色走，不跟序号走（files/semisync.sh）。
+#   - 打开之后再关回去：脚本不会去清已经 SET PERSIST 进数据目录的设置（关着时 semisync.sh 什么都不做），要手工处理。
+# timeoutMs 是主库等从库确认的最长时间（毫秒），也是从库不可达时每次提交多出来的延迟的上限，只有退回异步的那一次会等满。
+semiSync:
+  enabled: false
+  timeoutMs: 1000
+
 # 有状态中间件的优先级（deploy/cluster/middleware/priorityclass.yaml，由 middleware.sh 先建好）。
 # 内存 requests 等于 limits 但 CPU 不设 limits，QoS 是 Burstable 而不是 Guaranteed，靠优先级排在业务服务之后被驱逐。
 priorityClassName: ""

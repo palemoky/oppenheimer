@@ -1,6 +1,6 @@
 # MySQL 主从复制
 
-覆盖的告警：`MySQLReplicaSQLThreadStopped`（critical）、`MySQLReplicaIOThreadStopped`（critical）、`MySQLReplicaLagHigh`（warning）、`MySQLReplicaMetricsMissing`（warning）
+覆盖的告警：`MySQLReplicaSQLThreadStopped`（critical）、`MySQLReplicaIOThreadStopped`（critical）、`MySQLReplicaLagHigh`（warning）、`MySQLReplicaMetricsMissing`（warning）、`MySQLSemiSyncFellBack`（warning，见最后一节）
 
 ## 这条告警在说什么
 
@@ -73,3 +73,33 @@
 
 （还没有真的响过）
 - 2026-11-23：`MySQLReplicaSQLThreadStopped`、`MySQLReplicaIOThreadStopped`（和 `MySQLDown`）加了 `namespace`、`pod`、`statefulset` 三个标签和 `keep_firing_for: 5m`。复制停了之后从库的 Pod 是 NotReady，chart 自带的 `KubePodNotReady`、`KubeStatefulSetReplicasMismatch` 15 分钟后会跟着成立，现在被这几条抑制，不再另发通知（在 Alertmanager 里看得到，标着 inhibited）。复制恢复之后这几条的“恢复”通知晚 5 分钟到，是有意的：源要比被它压着的晚走。
+
+## `MySQLSemiSyncFellBack`：半同步退回了异步
+
+2026-12-01 加的（ADR-0048），**规则和半同步本身都还没有上线，下面是按设计和容器里的实验写的，没有在集群上响过。**
+
+**在说什么。** 两个订单库的主库提交时要等从库确认收到（半同步）。从库 1 秒不确认，主库就不再等、退回异步；这条告警是“主库上半同步开着（`mysql_global_variables_rpl_semi_sync_source_enabled == 1`）而实际状态是关（`mysql_global_status_rpl_semi_sync_source_status == 0`）”持续 1 分钟。
+
+**影响。** 业务没有影响：写入照常，只是退回的那一刻在途的提交各等了 1 秒。丢的是保证：这段时间主库再出事，没复制出去的事务会丢（就是没开半同步时的样子）。所以是 warning；它和 `MySQLDown`、`MySQLReplicaIOThreadStopped` 一起响时，先处理那两条。
+
+**先看什么。**
+
+```sh
+scripts/cluster/middleware.sh mysql     # 只读地核对；主库那一行有 Rpl_semi_sync_source_status、clients，退回时多一行 NOTE
+```
+
+主库上 `Rpl_semi_sync_source_clients` 是 0：没有半同步的从库连着。看从库：Pod 在不在、接收线程在不在跑（上面几条告警）、`Rpl_semi_sync_replica_status` 是不是 ON。
+
+**常见的原因。**
+
+| 原因 | 处理 |
+|---|---|
+| 从库的 Pod 不在、在重启、在重建（CLONE） | 等它回来；追上之后主库自己回到半同步，约 1 秒 |
+| 从库的接收线程断了 | 按本文前面 `MySQLReplicaIOThreadStopped` 处理 |
+| 刚做过切换：新主库还没有从库，或者旧主库接成从库之后没有打开确认的一侧 | 旧主库接回来之后跑 `scripts/cluster/middleware.sh mysql`（它对每个 Pod 执行 `/scripts/semisync.sh apply`） |
+| 从库在、线程在跑，但 `Rpl_semi_sync_replica_status` 是 OFF | 运行时打开之后接收线程没有重启。在从库的 Pod 里执行 `/scripts/semisync.sh apply` |
+| 从库回放不落后但确认慢（盘或网络卡），反复退回又恢复 | 看 `Rpl_semi_sync_source_no_tx` 涨得多快、节点的磁盘和网络；这种情况每退回一次写入卡 1 秒 |
+
+**怎么确认恢复了。** 主库上 `Rpl_semi_sync_source_status = ON`、`clients = 1`，告警自己消。
+
+**怎么人为触发它。** 在从库上 `STOP REPLICA IO_THREAD`，一分钟后响；`START REPLICA IO_THREAD` 之后恢复。属于故障注入，先登记、先问。
