@@ -30,6 +30,9 @@
 #   healthCheck.active          入口自己每秒对每个副本的业务端口发 GET /healthz，连续 3 次不通就不再选它，通 1 次放回。
 #                               kubelet 的探针是从 Pod 所在的节点发的，分区时它照样通过，端点不会被摘；只有站在入口
 #                               这个位置上探才看得见“从这里到不了”。
+#   timeout.http.requestTimeout 一个请求从发给上游到收完响应最多多久，到了入口答 504。它管的是连接超时管不到的那种：
+#                               连接早就建好了、请求发出去之后对面不通了。要比上游自己的总时限长，让上游先答
+#                               （gateway 是 3 秒，这里 5 秒），否则客户端拿不到带原因码的响应。
 #   panicThreshold: 0           健康的副本少于一半时 Envoy 默认无视健康状态照常转发（1d 5.3 的坑 1），关掉。
 # 没有配被动的摘除（healthCheck.passive）：它按 5xx 计数，gateway 在依赖坏了时答的带原因码的 503（降级）也是 5xx，
 # 订单库不在的时候两个副本会一起被摘掉，客户端拿到的从“503 加原因码”变成入口的裸 503。只算入口自己产生的错误
@@ -53,15 +56,20 @@ spec:
     {{- with .Values.route.circuitBreaker.maxParallelRequests }}
     maxParallelRequests: {{ . }}
     {{- end }}
-  {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.connectTimeout }}
+  {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.connectTimeout .Values.route.requestTimeout }}
   timeout:
     {{- with .Values.route.connectTimeout }}
     tcp:
       connectTimeout: {{ . }}
     {{- end }}
-    {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
+    {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.requestTimeout }}
     http:
+      {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
       connectionIdleTimeout: {{ . }}
+      {{- end }}
+      {{- with .Values.route.requestTimeout }}
+      requestTimeout: {{ . }}
+      {{- end }}
     {{- end }}
   {{- end }}
   {{- with .Values.route.healthCheck }}

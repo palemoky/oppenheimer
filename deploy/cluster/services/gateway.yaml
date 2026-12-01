@@ -55,6 +55,8 @@ route:
   circuitBreaker: {maxParallelRequests: 1024, maxConnections: 4096, maxPendingRequests: 1024, connectionIdleTimeout: 30s}
   # 连接超时 1 秒、入口自己每秒探一次每个副本的 /healthz（B6 的 K4，ADR-0054；各自管什么见 chart 模板里的说明）。
   connectTimeout: 1s
+  # 请求超时 5 秒：gateway 的每个接口都在 3 秒的总时限之内（grpcx.DefaultCallTimeout，没有长轮询），5 秒还没答就是到不了。
+  requestTimeout: 5s
   healthCheck: {path: /healthz}
 
 # 按请求速率伸缩，CPU 兜底（设计文档 3a 的 3.8）。上面的 replicas 不再起作用。
