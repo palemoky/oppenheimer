@@ -26,7 +26,7 @@
 主人对 K6 留下的四件事定了五条：改 `ApplyPending`、调小 `MetadataMinAge` 并手工做首选 leader 选举来证实、在集群上试补 0 的开关、`phase-4d` 提交开 PR、把不靠盲测的类别先做掉。前四条做完了，登记、假设和结果在[计划文件](plan/phase-4-chaos.md)的“K6 之后的三项验证”。
 
 - **`ApplyPending` 改了并上线了**（`0cba649`，[设计 1d 的 3.11](design/1d-protection.md)）：加锁的扫描以 `MAX(id)` 为上界，三条语句用优化器提示定死索引。mixed 下一批的 p99 从 1.40 秒到 198 毫秒。秒杀那一档没有在集群上验。
-- **`MetadataMinAge` 没有用，撤回了**（`8e4601f`）。两轮各六回手工选举：发布每回都卡 1 秒上下、偶尔 2.4 秒，改前改后一样，没有失败。更像是 broker 一侧副本拉取失败后的 1 秒退避（推断）。**K6b 的 22 个 503 没有复现，原因仍然没有查到。**
+- **`MetadataMinAge` 没有用，撤回了**（`7c375f3`）。两轮各六回手工选举：发布每回都卡 1 秒上下、偶尔 2.4 秒，改前改后一样，没有失败。更像是 broker 一侧副本拉取失败后的 1 秒退避（推断）。**K6b 的 22 个 503 没有复现，原因仍然没有查到。**
 - **补 0 的开关管用，留着了**：Prometheus 开了 `created-timestamp-zero-ingestion`，gateway 开了 `OTEL_GO_X_PER_SERIES_START_TIMESTAMPS`。新 Pod 的头一批和晚出现的错误码现在都算得进 `increase`。
 - **第五条做了不用动集群的部分**：清单里勾了七项（节点压力驱逐、“综合”三项本来就做过；`s014`、`s015`、`s027` 按已有的试跑记录补了复盘，在 `docs/postmortems/`）。
 
