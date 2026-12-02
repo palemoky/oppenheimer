@@ -110,7 +110,7 @@ func runWatchChanges(ctx context.Context, logger *slog.Logger, args []string) er
 			return nil, fmt.Errorf("%s has an empty DSN", name)
 		}
 		// 各分区的批和复查会同时查；点查很快，连接不用多。
-		db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: strings.TrimSpace(dsn), MaxOpenConns: 8})
+		db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: strings.TrimSpace(dsn), MaxOpenConns: 8, ReadTimeout: reconReadTimeout})
 		if err != nil {
 			return nil, fmt.Errorf("connect %s: %w", name, err)
 		}

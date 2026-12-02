@@ -64,6 +64,34 @@ type Config struct {
 	ConnMaxIdleTime time.Duration
 	// Role 默认 RolePrimary。同一个进程里对同名的库开了不止一个池时（主库加从库）必须区分开。
 	Role Role
+	// ReadTimeout 是等服务端应答的上限（驱动的 readTimeout，每次读一个包重新计时），默认 DefaultReadTimeout，负数表示不设。
+	// 它是兜底：对端整个没了由 keepalive 和 TCP_USER_TIMEOUT 在十来秒内发现（dial.go），这里管的是
+	// “机器还在、mysqld 不应答”（进程被冻住、盘卡死）时不带 ctx 的 Commit、Rollback。
+	// 一条语句合法地执行超过这个时间的池要调大或者关掉（对账的大查询）。
+	ReadTimeout time.Duration
+	// WriteTimeout 是把一个包写进套接字的上限，默认 DefaultWriteTimeout，负数表示不设。写只会在发送缓冲区满时阻塞，
+	// 正常是微秒级的。
+	WriteTimeout time.Duration
+}
+
+const (
+	// DefaultReadTimeout 比 InnoDB 等行锁的上限（innodb_lock_wait_timeout，50 秒）长：等锁等到服务端自己报 1205 是合法的应答，
+	// 不能被客户端先掐掉（掐掉的连接上事务还开着，要等服务端发现连接断了才回滚）。
+	DefaultReadTimeout = 60 * time.Second
+	// DefaultWriteTimeout 见 Config.WriteTimeout。
+	DefaultWriteTimeout = 10 * time.Second
+)
+
+// timeoutOrDefault：0 用默认值，负数是不设（驱动里 0 表示没有超时）。
+func timeoutOrDefault(d, def time.Duration) time.Duration {
+	switch {
+	case d == 0:
+		return def
+	case d < 0:
+		return 0
+	default:
+		return d
+	}
 }
 
 // Open 打开连接池并验证连通性。
@@ -83,6 +111,36 @@ func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	return db, nil
 }
 
+// driverConfig 把 cfg 变成交给驱动的配置：DSN 里写的加上这里强制的和默认的。
+func driverConfig(cfg Config) (*mysql.Config, error) {
+	parsed, err := mysql.ParseDSN(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("mysqlx: parse dsn: %w", err)
+	}
+	parsed.ParseTime = true
+	parsed.Loc = time.UTC
+	if parsed.Params == nil {
+		parsed.Params = map[string]string{}
+	}
+	parsed.Params["time_zone"] = "'+00:00'"
+	parsed.ClientFoundRows = false
+	if parsed.Timeout == 0 {
+		parsed.Timeout = 5 * time.Second
+	}
+	// 对端不应答时多久放手（ADR-0056）：建连时给套接字设好 keepalive 和 TCP_USER_TIMEOUT，再加读写超时兜底。
+	// DSN 里自己写了 readTimeout、writeTimeout 的以 DSN 为准。
+	if parsed.Net == "tcp" && parsed.DialFunc == nil {
+		parsed.DialFunc = dialFunc(parsed.Timeout)
+	}
+	if parsed.ReadTimeout == 0 {
+		parsed.ReadTimeout = timeoutOrDefault(cfg.ReadTimeout, DefaultReadTimeout)
+	}
+	if parsed.WriteTimeout == 0 {
+		parsed.WriteTimeout = timeoutOrDefault(cfg.WriteTimeout, DefaultWriteTimeout)
+	}
+	return parsed, nil
+}
+
 // OpenLazy 和 Open 一样配置连接池，但不验证连通性：数据库此刻连不上也返回连接池，第一次使用时才建连接。
 //
 // 给可选的依赖用（从库、冷库，设计文档 1d 的 6.10）：它们在运行中坏了都能降级，启动时坏着也不该让服务起不来。
@@ -97,19 +155,9 @@ func OpenLazy(cfg Config) (*sql.DB, error) {
 		// 指标的标签只能是有限的枚举，不接受随手写的值。
 		return nil, fmt.Errorf("mysqlx: unknown role %q", role)
 	}
-	parsed, err := mysql.ParseDSN(cfg.DSN)
+	parsed, err := driverConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("mysqlx: parse dsn: %w", err)
-	}
-	parsed.ParseTime = true
-	parsed.Loc = time.UTC
-	if parsed.Params == nil {
-		parsed.Params = map[string]string{}
-	}
-	parsed.Params["time_zone"] = "'+00:00'"
-	parsed.ClientFoundRows = false
-	if parsed.Timeout == 0 {
-		parsed.Timeout = 5 * time.Second
+		return nil, err
 	}
 
 	connector, err := mysql.NewConnector(parsed)
@@ -351,19 +399,28 @@ func (l getLockLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
 		return err
 	}
 	// GET_LOCK 返回 1 表示拿到，0 表示超时，NULL 表示出错（例如被 KILL）。
-	var got sql.NullInt64
+	// 分成每次最多 lockWaitChunk 的几段来等：一次等满 60 秒的话，这条语句会撞上连接的读超时（DefaultReadTimeout），
+	// 报出来的是“连接坏了”而不是“没拿到锁”。
 	secs := max(1, int(l.timeout/time.Second))
-	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, ?)", name, secs).Scan(&got); err != nil {
-		return fmt.Errorf("mysqlx: get migration lock %q: %w", name, err)
+	for waited := 0; waited < secs; {
+		chunk := min(lockWaitChunk, secs-waited)
+		var got sql.NullInt64
+		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, ?)", name, chunk).Scan(&got); err != nil {
+			return fmt.Errorf("mysqlx: get migration lock %q: %w", name, err)
+		}
+		switch {
+		case !got.Valid:
+			return fmt.Errorf("mysqlx: get migration lock %q: GET_LOCK returned NULL", name)
+		case got.Int64 == 1:
+			return nil
+		}
+		waited += chunk
 	}
-	switch {
-	case !got.Valid:
-		return fmt.Errorf("mysqlx: get migration lock %q: GET_LOCK returned NULL", name)
-	case got.Int64 != 1:
-		return fmt.Errorf("%w %q after %ds", ErrMigrationLockTimeout, name, secs)
-	}
-	return nil
+	return fmt.Errorf("%w %q after %ds", ErrMigrationLockTimeout, name, secs)
 }
+
+// lockWaitChunk 是等迁移锁时每一次 GET_LOCK 的秒数，要明显小于连接的读超时。
+const lockWaitChunk = 5
 
 func (getLockLocker) SessionUnlock(ctx context.Context, conn *sql.Conn) error {
 	name, err := migrationLockName(ctx, conn)
