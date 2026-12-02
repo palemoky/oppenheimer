@@ -141,7 +141,7 @@ require_tag() {
 
 # 业务服务的优先级类（deploy/cluster/services/priorityclass.yaml，ADR-0058）。集群级的对象，Pod 引用它，要先于它们存在。
 apply_priority_class() {
-  echo "==> priority class for deferrable services"
+  echo "==> priority class for the order path services"
   kubectl apply -f "$ROOT/deploy/cluster/services/priorityclass.yaml" >/dev/null
 }
 

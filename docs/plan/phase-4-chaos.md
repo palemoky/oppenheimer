@@ -692,6 +692,11 @@
     - **④其余**：`MySQLDown` 06:26:20（2 分 40 秒），06:26:26、06:26:30 两个库提升完，下单 06:26:57 恢复（**3 分 17 秒**）。查库存答旧数约 1.53 万次。**两个旧主库多出来的事务都是 0 个**，直接接成从库。订单库 0 的从库重建；`redis-gate-1` 的 AOF 又坏了（它这次是从库，挪到卷里的 `broken-k9/`）；cdc 的 `order-0` 临时换源 17 秒追平；开机到修完 3 分钟。告警：`OrderLandingBreakerOpen` 93 秒，`KubeNodeNotReady` 3 分 17 秒，`OrderAdmitRateDropped` 3 分 40 秒，`CDCPipelineFailing` 5 分 32 秒。压测结束后两个库切回序号 0，五个服务各挪一个副本回 `k3s-agent-2`。
     - **没有验到的**：单副本期间的 429（按地址限流）照旧，下单约每秒 22 单，替身起来之后才回到 40；两个副本都在一个节点上的那 8 分钟没有专门看够不够用。
     - 记录在 `tmp/p4-k9-poweroff/` 和 `tmp/k6/p4-k9-poweroff/`。SKU 用到 13803。
+- [x] **优先级换一种做法（ADR-0058 改写）**（2026-12-02 登记并做了；主人当天对“gateway、order、inventory 略高并设 `preemptionPolicy: Never`，payment、orderindex、cdc 回默认值”回了“换，放进 PR 22”）。不是故障实验，只是六个服务各滚动一次，没有发压。
+  - **为什么换**：原来的 `service-deferrable`（-100）靠抢占腾位置，但 K8、K9 里抢占一次也没有发生（赶走也放不下），起作用的只有排队的先后；留着它的风险是节点再紧时一次普通的发布赶走只有一个副本的 cdc，别人的 0 优先级的 Pod 也能赶走这三个服务。理由和放弃的东西在 [ADR-0058](../adr/0058-deferrable-services-priority.md)。
+  - **做了什么**：`deploy/cluster/services/priorityclass.yaml` 换成 `service-order-path`（100，`Never`）；gateway、order、inventory 的 values 加上，payment、orderindex、cdc 的去掉。渲染结果和集群上的 release 逐行比过，每个服务只差 `priorityClassName` 这一行。各用自己现在的镜像 `services.sh deploy`（08:03 到 08:05 UTC，`maxUnavailable: 0`），之后删了没有 Pod 在用的 `service-deferrable`。
+  - **核对**：gateway、order、inventory 的六个 Pod 是 `priority: 100`、`preemptionPolicy: Never`，另外五个 Pod 是 0；五个服务仍然两个节点各一个副本，cdc 落在 `k3s-agent-1`。滚动的几分钟里探针每分钟 60 次全部成功，入口没有 5xx。
+  - **没有验的**：“放不下时不抢占”靠的是 Kubernetes 对 `Never` 的定义，没有造一次放不下的场面；排队的先后要下一次“一个工作节点不在”才看得到（K6 不关节点，看不到）。
 - [ ] **K6 叠加三种**（清单里“综合”的三项，顺带是 B5 留下来的“热 key”）。脚本一次只支持一个进行中的运行，这三个都用第三档的做法手工做（不进场景池），不改脚本。用的都是已经单独做过、主人知道内容的故障
   - a. **秒杀期间叠加**：秒杀压测（所有人抢一个 SKU，4000 请求/秒，在 3b 量到的拐点以下）卖到一半时切断闸门 Redis 的主节点（T2 的做法）。T2 的结论是“这个流量下窗口小到没撞上”，这次每秒的预扣多两个数量级，是超卖的真考验；同时看单个 key 的流量集中在闸门和缓存的一个分片上是什么样（`redis-cli --hotkeys` 要 LFU，缓存是 LRU，用不了，换别的办法找）。秒杀的 k6 脚本带不带账本没有核对，**先读脚本**；不带的话靠对账和库存的恒等式
   - b. **发布期间叠加**：稳态压测下滚动重启五个服务（`kubectl rollout restart`，一次一个副本、`maxUnavailable: 0`），滚到一半时停一个 Kafka broker（T1 的做法）。两件事单独做都是零失败，假设叠起来还是零失败

@@ -21,6 +21,3 @@ expandEnv:
   - name: MYSQL_DSN
     value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/payment_db"
   # 不设 WORKER_ID：节点号启动时从自己的库里租（ADR-0028），每个副本各一个。
-
-# 一个工作节点不在、另一个装不下全部服务时，让位给下单路径上的 gateway、order、inventory（ADR-0058）：支付回来得晚一点，订单停在待支付，15 分钟内补上不丢。
-priorityClassName: service-deferrable

@@ -32,7 +32,7 @@ strategy: RollingUpdate
 minReadySeconds: 5
 # 要大于 DRAIN_DELAY 加停止时限（20 秒）加边车退出的时间（设计文档 8.1）。不用 preStop。
 terminationGracePeriodSeconds: 45
-# 优先级。空着就是默认的 0。可以晚一点回来的服务写 service-deferrable（负的，ADR-0058；
+# 优先级。空着就是默认的 0。下单同步路径上的服务写 service-order-path（略高、不抢占，ADR-0058；
 # 类在 deploy/cluster/services/priorityclass.yaml，services.sh 部署前建好）。
 priorityClassName: ""
 # 5 秒：Istio 下端点的变化经 xDS 推送，实测 Pod 收到 SIGTERM 之后 0.5 秒内就不再有新请求进来（设计文档 2d 第 10 节）。

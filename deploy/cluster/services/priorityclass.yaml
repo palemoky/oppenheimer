@@ -1,16 +1,16 @@
-# 可以晚一点回来的业务服务的优先级（ADR-0058），由 scripts/cluster/services.sh 在部署任何服务之前建好。
+# 下单同步路径上的业务服务（gateway、order、inventory）的优先级（ADR-0058），由 scripts/cluster/services.sh 在部署任何服务之前建好。
 #
-# 它是负的：比没有写 priorityClassName 的 Pod（优先级 0）低。两个用处，都只在一个工作节点不在、另一个装不下全部的时候起作用：
-#   - 调度器按优先级从高到低排队。gateway、order、inventory（下单的同步路径上的三个，优先级 0）先挑位置，
-#     payment、orderindex、cdc（这一级）后挑。
-#   - 位置不够时，前面三个可以抢占这一级的 Pod。
-# 为什么是“把后面三个调低”而不是“把前面三个调高”：入口的 Envoy、istiod、KEDA 这些别人的 chart 装的 Pod 也是 0，
-# 调高前三个的话它们也会成为被抢占的对象，下单的入口比 payment 少一个副本要紧得多。调低这三个，能被抢占的只有它们自己。
-# 中间件是 1000000（deploy/cluster/middleware/priorityclass.yaml），照旧排在所有业务服务前面。
+# 它比没有写 priorityClassName 的 Pod（优先级 0）高一点，并且不抢占。只在一个工作节点不在、另一个装不下全部的时候起作用：
+#   - 调度器按优先级从高到低排队。这三个先挑位置，payment、orderindex、cdc（不写，优先级 0）后挑。
+#   - preemptionPolicy: Never：位置不够时它们只排队等，不会把别的 Pod 赶走。排队的先后不受这个字段影响。
+# 为什么不抢占：抢占的对象是所有优先级更低的 Pod，包括只有一个副本的 cdc、别人的 chart 装的入口 Envoy、istiod、KEDA
+# （都是 0）。节点紧的时候一次普通的滚动发布就可能赶走其中一个，这比 gateway 的新副本晚几十秒调度上要紧。
+# 中间件是 1000000（deploy/cluster/middleware/priorityclass.yaml），照旧排在所有业务服务前面，它能抢占。
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
-  name: service-deferrable
-value: -100
+  name: service-order-path
+value: 100
+preemptionPolicy: Never
 globalDefault: false
-description: 可以晚一点回来的业务服务（payment、orderindex、cdc）。节点装不下时让位给下单路径上的 gateway、order、inventory。
+description: 下单同步路径上的业务服务（gateway、order、inventory）。节点装不下全部服务时先于其他业务服务调度，不抢占。

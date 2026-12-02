@@ -5,6 +5,8 @@
 # 用 kubectl port-forward 访问。探针打的是对外的 8080（/healthz、/readyz 在对外端口的 mux 上）。
 replicas: 2
 ports: {http: 8080, grpc: 0}
+# 一个工作节点不在、另一个装不下全部服务时，先于 payment、orderindex、cdc 调度；不抢占（ADR-0058）。
+priorityClassName: service-order-path
 # CPU requests 按实测定（2026-11-22，3b 的记录 round-8-cpu-requests.md）：取“2 个副本、混合读写拐点（1907 请求/秒）
 # 的八成（1526）”时每个 Pod 的用量，再乘 0.9。量到的是业务容器 0.70 到 0.79 核、边车 0.39 到 0.48 核。原来的 200m 加 50m
 # 只有实际的两成。requests 管三件事，都要它接近实际：调度器按它摆 Pod（写小了它以为节点很空）；HPA 的 CPU 百分比

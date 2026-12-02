@@ -17,6 +17,3 @@ secretEnv:
 expandEnv:
   - name: MYSQL_DSNS
     value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_1"
-
-# 一个工作节点不在、另一个装不下全部服务时，让位给下单路径上的 gateway、order、inventory（ADR-0058）：商家列表读的是索引，晚一点只是旧。
-priorityClassName: service-deferrable
