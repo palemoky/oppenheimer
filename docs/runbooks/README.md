@@ -140,6 +140,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [node-clock.md](node-clock.md) | `NodeClockSkewDetected`、`NodeClockNotSynchronising`（chart 自带，手册补处理办法） |
 | [cross-node-links.md](cross-node-links.md) | `CrossNodeLinksDown` |
 | [kube-api-down.md](kube-api-down.md) | `KubeAPIDown`（自带的已关，重写成 3 分钟） |
+| [node-down.md](node-down.md) | `KubeNodeNotReady`（自带的已关，重写成 2 分钟） |
 | [container-memory.md](container-memory.md) | `ContainerOOMKilled`、`ContainerMemoryNearLimit` |
 | [ingress-placement.md](ingress-placement.md) | `IngressEnvoyOnServerNode` |
 | [alertmanager-notifications.md](alertmanager-notifications.md) | `AlertDeliveryStalled`（chart 自带的 `AlertmanagerFailedToSendAlerts`、`AlertmanagerClusterFailedToSendAlerts` 也看这份） |

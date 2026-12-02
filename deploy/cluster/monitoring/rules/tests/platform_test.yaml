@@ -410,6 +410,36 @@ tests:
           - labels: '{alertname="KubeAPIDown"}'
             value: 1
 
+  # 节点一直 Ready（status="true" 的序列是 1）：不响。
+  - name: kube_node_not_ready_silent_when_ready
+    interval: 1m
+    input_series:
+      - series: 'kube_node_status_condition{job="kube-state-metrics",node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname="KubeNodeNotReady",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+
+  # k3s-agent-1 在 t=6m 起变成 NotReady（status="true" 的序列从 1 变成 0），另一个节点一直 Ready。
+  # for 2 分钟：7m 还在 pending，9m 在响。响的只有 k3s-agent-1，标签里带 node。
+  - name: kube_node_not_ready_fires_after_2m
+    interval: 1m
+    input_series:
+      - series: 'kube_node_status_condition{job="kube-state-metrics",node="k3s-agent-1",condition="Ready",status="true"}'
+        values: '1x5 0x25'
+      - series: 'kube_node_status_condition{job="kube-state-metrics",node="k3s-agent-2",condition="Ready",status="true"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: ALERTS{alertname="KubeNodeNotReady",alertstate="firing"}
+        eval_time: 7m
+        exp_samples: []
+      - expr: ALERTS{alertname="KubeNodeNotReady",alertstate="firing"}
+        eval_time: 9m
+        exp_samples:
+          - labels: 'ALERTS{alertname="KubeNodeNotReady",alertstate="firing",component="node",condition="Ready",job="kube-state-metrics",node="k3s-agent-1",severity="critical",status="true"}'
+            value: 1
+
   # 可用内存：3 GiB 不响；降到 2 GiB（低于 2.5 GiB、高于 1.5 GiB）只响 warning；降到 1 GiB 两条都响。
   # 另一个节点一直是 3 GiB，不响。2 GiB = 2147483648，1 GiB = 1073741824，3 GiB = 3221225472。
   - name: node_memory_available_tiers

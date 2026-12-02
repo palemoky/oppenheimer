@@ -13,7 +13,7 @@
 
 ## 影响
 
-warning：还有时间，但已经没有余量。critical：随时可能卡死。卡死的节点不应答 ssh 和 kubectl，上面的 Pod 全部不可用，node-exporter 也答不了，所以最后一个样本之后告警会因为数据消失而结束（节点不在的告警 `TargetDown`、`KubeNodeNotReady` 要等 10 到 15 分钟）。如果是 agent，MySQL 或 Kafka 的 broker 跟着掉，订单落库停住；如果是 k3s-server，控制面不在，见 [kube-api-down.md](kube-api-down.md)。
+warning：还有时间，但已经没有余量。critical：随时可能卡死。卡死的节点不应答 ssh 和 kubectl，上面的 Pod 全部不可用，node-exporter 也答不了，所以最后一个样本之后告警会因为数据消失而结束（节点不在的告警：`KubeNodeNotReady` 约 3 分钟后响，见 [node-down.md](node-down.md)；`TargetDown` 要等 10 分钟以上）。如果是 agent，MySQL 或 Kafka 的 broker 跟着掉，订单落库停住；如果是 k3s-server，控制面不在，见 [kube-api-down.md](kube-api-down.md)。
 
 时限：warning 当场看；critical 现在就处理，三十秒不会等你。
 

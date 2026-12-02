@@ -251,6 +251,28 @@ spec:
             description: "没有一个 up{job=\"apiserver\"} 为 1 的目标（抓不到，或者序列消失了）。只有一个控制面节点，apiserver 不在时 kubectl 用不了、不调度、CronJob 不触发、各个控制器（envoy-gateway、KEDA、Strimzi）连不上自己退出；已经在跑的数据面不受影响。出处：2026-12-01 的控制面停机实验（K1）。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/kube-api-down.md
 
+        # 自带的 KubeNodeNotReady（for 15m）在 values 里关掉了，这里重写，for 缩短成 2 分钟。
+        # 原因：2026-12-02 的实验（K5）把工作节点 k3s-agent-1 强制断电 15 分钟，没有一条告警直接说“一个节点没了”：
+        # 自带的这条 for 是 15 分钟，刚好没够着；最早响的是 MeshEndpointEjected（断电后 1 分 18 秒）、
+        # MySQLSemiSyncFellBack（1 分 26 秒）、MySQLDown（2 分 25 秒），TargetDown 要 10 分 53 秒。
+        # 节点是断电后约 53 秒变成 NotReady 的。
+        # 为什么是 2 分钟：节点失联约 50 秒后才 NotReady，再加 2 分钟约 3 分钟通知，和 KubeAPIDown 的 3 分钟同一个量级。
+        # k3s 重启时节点 20 秒内回到 Ready，够不着这条。
+        # 表达式：节点断电后 Ready 条件是 Unknown，status="true" 的那条序列是 0，所以这个写法同时覆盖 False 和 Unknown。
+        # 和自带的比，去掉了“and kube_node_spec_unschedulable == 0”：手册里的处理办法是先 cordon 再切换，
+        # 带着这个条件，cordon 一下告警就结束了，而节点还没回来。
+        # 代价：节点重启（手工重启虚拟机、升级内核）超过 2 分钟会响一次。
+        - alert: KubeNodeNotReady
+          expr: kube_node_status_condition{job="kube-state-metrics",condition="Ready",status="true"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            component: node
+          annotations:
+            summary: "节点 {{ $labels.node }} 已经 2 分钟不是 Ready"
+            description: "节点的 Ready 条件不是 true（False，或者失联后的 Unknown）。这个节点上的本地盘有状态 Pod（MySQL、Redis、Kafka）换不了节点，只能等它回来或者切到另一个节点上的副本；300 秒后其余 Pod 被驱逐，另一个工作节点的内存 requests 已经接近满，多半装不下，会一直 Pending。出处：2026-12-02 的工作节点断电实验（K5）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/node-down.md
+
     - name: platform.monitoring
       interval: 30s
       rules:

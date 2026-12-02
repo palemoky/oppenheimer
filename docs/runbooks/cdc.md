@@ -37,7 +37,10 @@ cdc 服务（Deployment `cdc`，命名空间 `oppenheimer`，1 个副本）从�
 - **orderindex 或 cdc 被停了。** 3a 做过：停 orderindex（缩到 0）加 `STOP REPLICA SQL_THREAD`，2 分钟后恢复，`orderindex.cdc-orders` 的积压在 30 秒内回到 0，探针 0 失败（3a 笔记“验证 7”）。
 - **源库没有写入，指标虚高。** 探针停了（`probe-stop`）而没有别的流量时 `cdc_lag_ms` 一直涨。处理：`scripts/cluster/services.sh probe-start`，或按设计的意思静默：`scripts/cluster/monitoring.sh silence 'alertname=CDCLagging' 2h '探针停了，源库没有写入'`。
 - **从库复制停了或落后。** cdc 读从库的 binlog，从库没追上，cdc 也追不上。看 [3a 笔记](../notes/3a-observability.md) 的复制三条告警。
-- **位点在源库上已被清掉。** `gtid_purged` 里有位点之后的事务时 cdc 拒绝启动并报错，由人决定是否重做全量（1c 设计 4.7；自动重做会把“binlog 保留期配短了”这种问题盖住）。重做全量：`-reset-checkpoint=<管道名>`（给位点写墓碑后退出，下次启动时重做全量，`services/cdc/cmd/cdc/main.go`），下游不用清，重复的映像会被版本号挡掉。全量读要在 binlog 保留期（1 天）内读完。命令的具体调用方式（在集群里怎么执行）没有找到记录，没有验证过。
+- **位点在源库上已被清掉。** `gtid_purged` 里有位点之后的事务时这条管道拒绝启动并报错（`binlog after checkpoint ... has been purged`），由人决定怎么办（1c 设计 4.7；自动重做会把“binlog 保留期配短了”这种问题盖住）。最常见的来由是源库（订单库的从库）被重建了：新从库是 CLONE 出来的，它的 binlog 从 CLONE 那一刻开始。两种办法：
+  - **临时换源（先试这个）。** 缺的那一段事务多半还在这个分片另一个实例（主库）的 binlog 里。把 `deploy/cluster/services/cdc.yaml` 里这条管道的地址临时改成主库的 Pod，`IMAGE_TAG=<现在的 tag> scripts/cluster/services.sh deploy cdc`，看日志里这条管道 `loaded checkpoint` 之后 `capture lag` 的 `max` 回到几秒以内，再把地址改回去、再部署一次。位点是 GTID 集合，换实例照样续读；行版本号在行自己身上，不跟着源走。先核对主库的 `gtid_purged` 包含在位点里（报错信息里有位点），不包含就只能重做全量。2026-12-02 的 K5 这样做过：两次部署各约 10 秒，追平约 10 秒，对账的索引一项差异 0。
+  - **重做全量。** `-reset-checkpoint=<管道名>`（给位点写墓碑后退出，下次启动时重做全量，`services/cdc/cmd/cdc/main.go`），下游不用清，重复的映像会被版本号挡掉。全量读要在 binlog 保留期（1 天）内读完；一个订单库约一千万行。命令在集群里怎么执行没有做过。
+- **一条管道一直起不来，另一条是好的。** ADR-0055 之后一条管道失败不再让进程退出：Pod 是 Running 的，日志里每隔最多 30 秒一条 `pipeline failed, restarting after backoff`（带 `pipeline` 和 `error`），`cdc.pipeline.failures` 在涨，这条管道的 `cdc_lag_ms` 没有值（`CDCPipelineMissing` 约 15 分钟后响）。按 `error` 的内容对照本节其他几条处理；修好之后它在下一轮自己起来，不用重启 Pod。
 - **cdc 的 Pod 不在。** `CDCPipelineMissing`，看 Pod 的事件和上次终止的原因。cdc 只有 1 个副本，没有高可用（ADR-0014），挂掉期间索引不更新，重启后从位点追上。
 - **指标送不出去。** Collector 的问题时 `ServiceMetricsMissing` 也会响，见 [service-metrics-missing.md](service-metrics-missing.md)。
 - 订单库加分片后管道清单没跟着改（规则注释）：新分片的落后不会被 `CDCPipelineMissing` 发现。

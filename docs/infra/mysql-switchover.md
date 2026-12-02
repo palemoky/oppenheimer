@@ -3,7 +3,7 @@
 适用于集群上一主一从的实例（`mysql-order-0`、`mysql-order-1`）。`mysql-main` 是单实例，没有可切换的对象。
 设计背景：设计文档 [2b-middleware.md](../design/2b-middleware.md) 的 3.3 和第 10 节的发现 2，决定见 ADR-0027。
 
-**状态**：第一节（计划内切换）2026-11-15 在 `mysql-order-1` 上演练过两趟，结果在设计文档 2b 第 10 节的发现 15；第二节（主库故障）2026-12-01 在 `mysql-order-1` 上带负载演练过一趟（阶段 4 的 T5，过程和数字在 [计划文件](../plan/phase-4-chaos.md) T5 的“4b 的结果”），演练中改了第 3、4 步。
+**状态**：第一节（计划内切换）2026-11-15 在 `mysql-order-1` 上演练过两趟，结果在设计文档 2b 第 10 节的发现 15；第二节（主库故障）2026-12-01 在 `mysql-order-1` 上带负载演练过一趟（阶段 4 的 T5，过程和数字在 [计划文件](../plan/phase-4-chaos.md) T5 的“4b 的结果”），演练中改了第 3、4 步；2026-12-02 节点断电时在 `mysql-order-0` 上又做了一趟（阶段 4 的 K5），第二节的“节点不在时”几条和第三节是那次补的。
 
 ## 先弄清楚三件事
 
@@ -119,7 +119,7 @@ echo "SELECT CONCAT('KILL ', id, ';') FROM information_schema.processlist WHERE 
 ### 切换之后要知道的
 
 - **CDC 的源是写死的 Pod（`<release>-1`），不跟着 `-replica` Service 走。** 所以计划内切换之后它读的还是同一个实例，只是这个实例从从库变成了主库：不存在“换源”，位点和行版本号都不受影响。2c 验证过：切到序号 1 之后 cdc 没有报错，新写的订单几十毫秒内进了商家索引，索引总行数等于两个订单库之和（34138）。代价是这段时间 cdc 在读主库的 binlog，多一个 dump 线程的负担；演练完切回去就恢复了。
-- **真正的“CDC 换源”（让它去读另一个实例）仍然没有验证。** 需要它的情形是 cdc 读的那个实例坏了或要下线；那时要改 `deploy/cluster/services/cdc.yaml` 里的地址，按 GTID 续读在原理上可行，行版本号的正确性见 ADR-0014 的后果一节。留给阶段 4 的主库故障实验。
+- **真正的“CDC 换源”（让它去读另一个实例）2026-12-02 做过一次**（阶段 4 的 K5）。需要它的情形是 cdc 读的那个实例坏了、被重建了或要下线：改 `deploy/cluster/services/cdc.yaml` 里的地址再部署，它按 GTID 集合在新的实例上续读。那次是从重建的从库临时换到主库、追平后换回，对账的索引一项差异 0。做法在 [cdc 的 runbook](../runbooks/cdc.md)。
 - **节点的分布变了。** 两个分片的主库原来分在两个 agent 上（一个 agent 挂了只丢一个分片的主库）；切过一个之后两个主库在同一个 agent 上。演练完切回去。
 
 ## 二、主库故障（主库的 Pod 或它所在的节点起不来）
@@ -130,7 +130,8 @@ echo "SELECT CONCAT('KILL ', id, ';') FROM information_schema.processlist WHERE 
 
 **1. 确认旧主库真的不在了，并且在你处理完之前不会自己回来。** 这是最要紧的一步：旧主库的 `super_read_only` 是关的，它一回来就是一个可写的实例，而且就绪探针会让它通过。
 
-- 节点失联：`kubectl cordon` 那个节点，Pod 回不来。
+- 节点失联：`kubectl cordon` 那个节点，Pod 回不来。节点回来时 kubelet 先把卡在 Terminating 的旧 Pod 收掉，StatefulSet 重建的 Pod 因为 cordon 停在 Pending，什么时候让它起来由你定。
+- **节点不在和 Pod 被删不一样：连着旧主库的连接是挂住的，不是断开的。** 断电、拔线的节点不会回 RST，服务这边正在执行的语句要等到超时才报错；没有超时的（`COMMIT`）要等 TCP keepalive，约 150 秒。2026-12-02 的 K5 里一条卡住的 `COMMIT` 让另一个分片的落库也停了两分半（计划文件 K5 结果的②）。所以节点不在时，下面“写入约 20 秒后自己恢复”不一定成立，提升之后要看 `order.submit` 的消费组是不是在消费。
 - 能连上旧主库的话走第一节，不走这里。
 
 **2. 让从库把已经收到的事务应用完，再看它有多少。** 从库的 IO 线程已经断了，但它收到的事务不一定都应用了：收到的在中继日志里（`Retrieved_Gtid_Set`），应用了的才进 `gtid_executed`。这时提升会把“已经到了从库、只是还没应用”的事务也丢掉。等到前者被后者包含：
@@ -151,9 +152,11 @@ SQL
 **3. 提升从库**（同第一节第 4 步，包括把落盘方式设回 1、1 的那两行），**改 `primaryOrdinal`，只对这一个 release 部署**：
 
 ```sh
-helm upgrade --install "$R" deploy/charts/mysql --namespace mysql -f "deploy/cluster/mysql/$R.yaml" --timeout 20m
+helm upgrade --install "$R" deploy/charts/mysql --namespace mysql -f "deploy/cluster/mysql/$R.yaml" --no-hooks --timeout 5m
 kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"     # role=primary，1/1
 ```
+
+- **`--no-hooks`**：chart 有一个建库建账号的 post-upgrade hook，它要调度一个 Pod（内存 requests 128Mi）。一个工作节点不在时，剩下那个节点的内存 requests 在 99% 上下，这个 Pod 调度不上，helm 会一直等到超时。库和账号这时都已经在了，不需要它；事后的 `middleware.sh mysql` 会再跑一遍。
 
 - **提升之后在新主库上执行 `/scripts/semisync.sh apply`**（`kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/semisync.sh apply`）：被提升的实例上“等从库确认”那一侧是关的。它这时没有从库，第一次提交会等满 1 秒、退回异步，`MySQLSemiSyncFellBack` 会响到旧主库重建成从库为止，这是对的：这个分片此刻只有一份数据。
 - **这里不要用 `middleware.sh mysql`**：它在 `helm upgrade` 之后等 `kubectl rollout status`，旧主库的 Pod 起不来时要等满 30 分钟才失败，后面的核对走不到。Service 在 `helm upgrade` 那一刻就改了，写入从这里恢复（演练时约 20 秒，连着旧 Pod 的连接已经断了，不用 `KILL`）。
@@ -193,7 +196,7 @@ kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"   
    - **回放不会替你发现所有冲突。** 报错停下的只有两种：插入时主键已经存在（1062）、要改要删的行不存在（1032）。**行在、只是别的列已经变了的 UPDATE 不报错，直接盖过去**：表有主键时回放只按主键找行，不核对前镜像里的其他列。演练里就发生了一次：一张订单在回放的间隙被新主库的超时扫描判成“失败”，紧接着回放的“创建中→待支付”把它盖回了待支付，版本号没有变；事后是从 cdc 的 `row updated without bumping version` 那条日志查出来的（2026-12-01，计划文件 T5 的“三项调查”）。
    - 所以第 2 步的比对是唯一的防线，而且它和回放之间不能隔太久：**文件先去掉注释，一次灌完**（演练里没去注释，70 个事务拖了几分钟才陆续进去，冲突就出在这几分钟里）；灌完把涉及的订单两边再比一遍；cdc 的日志里搜 `row updated without bumping version`。
 4. **带自增主键的表回放不了。** 事务里往 outbox 插的行用的自增号，新主库提升之后已经发给了别的事件，必然 1062。订单表用发号器的号，不撞。演练里“已支付”的事务（改订单、插 `payment_results`、插 outbox）就卡在这里，3 张订单到期后被超时关单，对账和 `load verify` 报了出来（支付成功、预占已确认、订单已关单），要按后镜像手工修。**这类事务要赶在支付超时（15 分钟）之前处理。**
-5. **半同步开着、而且出事时没有退回异步（`MySQLSemiSyncFellBack` 没有在响）的话，多出来的事务可以直接放弃**：它们是主库写进了 binlog、还在等从库确认时被杀的，客户端没有收到过成功。不用分辨、不用回放，旧主库直接重建。出事时已经退回异步，或者说不清的，照上面四条做。（ADR-0048；这一条是推出来的，没有演练过。）
+5. **半同步开着、而且出事时没有退回异步（`MySQLSemiSyncFellBack` 没有在响）的话，多出来的事务可以直接放弃**：它们是主库写进了 binlog、还在等从库确认时被杀的，客户端没有收到过成功。不用分辨、不用回放，旧主库直接重建。出事时已经退回异步，或者说不清的，照上面四条做。（ADR-0048；这一条是推出来的。2026-12-02 的 K5 是半同步下第一次真的断电：570 请求/秒下旧主库回来后多出来的事务是 **0 个**，所以没有东西要放弃，也没有重建，按第一节第 5 步直接接成了从库。“有多出来的、直接放弃”这条路仍然没有走过。）
 6. **只要跳过了任何一个事务，旧主库就不能直接接成从库**（那几行两边不一样，接上之后会在它上面报 1062），要重建，见下一条。一个冲突都没有、全部回放了，才可以按第一节第 5 步直接接上。
 
 从“旧主库回来”到“设成只读”之间有一个窗口：`-replica` Service 这时指向它，读从库的请求会读到旧数据。第 1 步的 cordon 就是为了让这个时刻由人来定。
@@ -202,7 +205,9 @@ kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"   
 
 ## 三、从库所在的节点非正常关机之后
 
-**没有演练过**，放在阶段 4 的节点掉电实验里。背景和理由在 ADR-0032。
+**2026-12-02 演练过一趟**（阶段 4 的 K5：`k3s-agent-1` 强制断电 15 分钟，上面是订单库 1 的从库）。从删 PVC 到新从库就绪约 2 分钟；第 4 步的 cdc 真的续不上了，用的是临时换源。背景和理由在 ADR-0032。
+
+**先后顺序：节点回来之前先 `kubectl cordon` 它，删 PVC 在 uncordon 之前做。** 节点一回来、Pod 一调度上去，从库就带着断电前的盘启动并续上复制，`-replica` Service 和 cdc 立刻开始读它。cordon 着的时候 StatefulSet 重建的 Pod 是 Pending、卷没有挂载，这时删 PVC 和 Pod，uncordon 之后它起来就是空盘。演练时是这样做的。
 
 订单库的从库提交时不逐次刷盘（`innodb_flush_log_at_trx_commit=2`、`sync_binlog=0`）。从库所在的节点掉电、内核崩溃、虚拟机被强制关闭之后，它的数据和它自己的 binlog 可能互相对不上，其中一种情况不报错：复制照常在跑，数据却少了几个事务。**所以不看复制的状态，一律重建。** mysqld 被杀、被 OOMKill、Pod 被删除、节点正常重启（先 drain）不需要：数据在页缓存里，没有丢。
 
@@ -216,7 +221,7 @@ kubectl -n mysql exec "$R-$NEW" -c mysql -- /scripts/status.sh show "$R-$NEW"   
    ```
 
 3. 核对：`scripts/cluster/middleware.sh mysql` 没有 `ANOMALY`，从库 `flush_log_at_trx_commit/sync_binlog=2/0`、两个线程在跑。
-4. 看 CDC。它的位点是 GTID 集合，从库重建后按集合续读。只有一种情况续不上：重建时 CDC 落后，它缺的事务已经不在新从库的 binlog 里（新从库的 `gtid_purged` 是 CLONE 那一刻的全部事务）。那时 cdc 启动报 `binlog after checkpoint ... has been purged`，按提示用 `-reset-checkpoint` 重做全量。
+4. 看 CDC。它的位点是 GTID 集合，从库重建后按集合续读。只有一种情况续不上：重建时 CDC 落后，它缺的事务已经不在新从库的 binlog 里（新从库的 `gtid_purged` 是 CLONE 那一刻的全部事务）。**节点断电时这是必然的**：cdc 的位点停在断电那一刻，从库是之后才 CLONE 的。那时这条管道报 `binlog after checkpoint ... has been purged`。不用重做全量：缺的那一段在主库的 binlog 里，照 [cdc 的 runbook](../runbooks/cdc.md) 里“临时换源”做（把这条管道的源临时指向主库，追平后改回来；演练时两次部署各约 10 秒）。主库的 binlog 里也没有了才用 `-reset-checkpoint` 重做全量。
 5. 这个从库在出事之后、重建之前做出来的备份不可信，在 NAS 上删掉或者记下来不要用。
 
 ## 出了岔子怎么看
