@@ -99,7 +99,12 @@ prometheus:
     tsdb:
       outOfOrderTimeWindow: 5m
     # exemplar：直方图的点上带 trace id，Grafana 里从延迟的图跳到链路。
-    enableFeatures: [exemplar-storage]
+    # created-timestamp-zero-ingestion（实验性的，2026-12-02 起试）：一条新序列的第一个样本之前，在它的起始时间补一个 0。
+    # 不补的话 rate、increase 看不见新序列的第一个值：滚动之后新 Pod 头一个导出间隔里的错误在面板和告警里是 0
+    # （阶段 4 的 K6b、K6c 撞上的）。OTLP 推上来的点带着 SDK 给的起始时间，v3.13.5 里这条路是通的
+    # （storage/remote 的 OTLP 写入走 AppenderV2，tsdb/head_append_v2.go 在这个开关打开时补）。
+    # 起始时间比 TSDB 能接受的最早时间还早的（约一小时以前）不补。
+    enableFeatures: [exemplar-storage, created-timestamp-zero-ingestion]
     exemplars:
       maxSize: 100000
     # 默认只认带这个 release 标签的 ServiceMonitor、PodMonitor、规则。关掉之后集群里所有命名空间的都认，
