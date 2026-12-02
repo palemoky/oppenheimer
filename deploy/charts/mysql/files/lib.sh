@@ -33,6 +33,13 @@ rsql() {
   MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --no-defaults -h "$host" -P 3306 -uroot --connect-timeout=5 "$@"
 }
 
+# 用 root 经管理端口连本机的实例（server.cnf 的 admin-address，只听 127.0.0.1:33062）。管理端口上的连接不计入
+# max_connections，连接被占满时探针和进去排查的人还连得上；要 SERVICE_CONNECTION_ADMIN 权限，app 账号连不了。
+# 实例是改配置之前起的（还没重启）时这个端口没人听，调用方要自己退回 rsql。
+asql() {
+  MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --no-defaults -h 127.0.0.1 -P 33062 -uroot --connect-timeout=5 "$@"
+}
+
 # 一个实例当前的角色，只看它自己的状态，不看标签：
 #   primary  可写，且没有配置复制
 #   replica  配置了复制（不管线程是否在跑）
