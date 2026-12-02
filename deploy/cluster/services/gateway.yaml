@@ -57,7 +57,7 @@ route:
   connectTimeout: 1s
   # 请求超时 5 秒：gateway 的每个接口都在 3 秒的总时限之内（grpcx.DefaultCallTimeout，没有长轮询），5 秒还没答就是到不了。
   requestTimeout: 5s
-  healthCheck: {path: /healthz}
+  healthCheck: {path: /healthz, localOriginFailures: 3}
 
 # 按请求速率伸缩，CPU 兜底（设计文档 3a 的 3.8）。上面的 replicas 不再起作用。
 # 上限现在是 2，和下限相同：在这两个节点上伸缩实际是关着的，ScaledObject 留着是为了加节点之后只改一个数。
