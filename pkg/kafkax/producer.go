@@ -59,19 +59,9 @@ func NewProducer(ctx context.Context, cfg Config) (*Producer, error) {
 }
 
 // producerOpts 是生产者固定使用的选项，消费者的 client 也会带上（用于发死信）。
-// producerMetadataMinAge 是两次元数据查询之间最短隔多久（franz-go 默认 5 秒）。
-//
-// 分区的 leader 换了之后，生产请求收到“不是 leader”，客户端要刷新元数据才知道新的 leader 是谁，
-// 而这次刷新要等到离上一次查询满这个间隔。等的时候发往那个分区的记录都压在缓冲里。默认的 5 秒比下单
-// 同步路径上给 order 的 3 秒时限还长：2026-12-02 一次首选 leader 选举时，发布卡了 2.4 到 3.6 秒，
-// 超过 3 秒的请求被调用方放弃，同一个分区里排在它们后面的记录跟着一起失败（阶段 4 的 K6b，22 个下单 503）。
-// 500 毫秒让一次 leader 变更的代价远小于一跳的时限；代价是 broker 出事时每个客户端最多每秒查两次元数据。
-const producerMetadataMinAge = 500 * time.Millisecond
-
 func producerOpts() []kgo.Opt {
 	return []kgo.Opt{
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.MetadataMinAge(producerMetadataMinAge),
 		kgo.RecordPartitioner(pinPartitioner{inner: kgo.StickyKeyPartitioner(nil)}),
 	}
 }
