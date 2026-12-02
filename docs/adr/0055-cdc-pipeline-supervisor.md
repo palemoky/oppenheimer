@@ -25,7 +25,7 @@ cdc 是一个进程、每个订单库一条流水线（现在是 `order-0`、`or
 
 ## 放弃了什么
 
-- **失败的流水线不再让 Pod 崩溃重启**，`KubePodCrashLooping` 这类平台告警看不到它了。能发现它的是：`CDCPipelineMissing`（流水线不在跑时它的 `cdc.lag_ms` 没有值，约 15 分钟后响）、`CDCLagging` 不会响（没有值）、商家索引的核对（`DerivedDataCheckStalled`）、ERROR 日志、`cdc.pipeline.failures` 在涨。**没有给 `cdc.pipeline.failures` 配告警**，等主人定（比 `CDCPipelineMissing` 快得多：两三分钟就能响）。
+- **失败的流水线不再让 Pod 崩溃重启**，`KubePodCrashLooping` 这类平台告警看不到它了。能发现它的是：`CDCPipelineMissing`（流水线不在跑时它的 `cdc.lag_ms` 没有值，约 15 分钟后响）、`CDCLagging` 不会响（没有值）、商家索引的核对（`DerivedDataCheckStalled`）、ERROR 日志、`cdc.pipeline.failures` 在涨。2026-12-02 主人定了给它配告警：`CDCPipelineFailing`（5 分钟里失败 3 次以上，约两分钟响）。
 - 进程重启能顺带治好的毛病（进程里的状态坏了）现在治不了。流水线每一轮都是新建的，连接、位点都重新来，留在进程里的只有每条流水线自己的 Kafka 生产者；它出问题时要人重启 Pod。
 - 没有做“每条流水线一个 Deployment”。那样隔离得更彻底（连 Kafka 生产者、内存都分开），代价是订单库加分片时要多部署一个东西、多一份配置。两条流水线、一个进程几十 MB 的规模，不值得。
 

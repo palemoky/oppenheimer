@@ -642,6 +642,22 @@ spec:
             description: "这条管道没有在跑，或者 cdc 的指标送不出来。商家索引停在它停下的那一刻。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/cdc.md
 
+        # 一条管道反复起不来（ADR-0055）：管道失败后由监督者在进程里退避重启，Pod 不再崩溃，平台的 CrashLooping 告警看不到它；
+        # CDCPipelineMissing 要等它的延迟序列过期再加 for，约 15 分钟。这条看失败的次数，两三分钟就响。
+        # 5 分钟里失败 3 次以上：退避是 1、2、4、8、16、30、30 秒，一直起不来的管道 5 分钟里有十次上下；
+        # 源库重启一下、断线重连失败一轮这种只有一两次，不报。计数器在进程重启后从头算，第一次失败时序列才出现，
+        # increase 不算序列出现的那一个点，所以实际要第 4 次失败才够数，约一分钟。
+        - alert: CDCPipelineFailing
+          expr: sum by (pipeline) (increase(cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer"}[5m])) >= 3
+          for: 1m
+          labels:
+            severity: warning
+            service: cdc
+          annotations:
+            summary: "CDC 的 {{ $labels.pipeline }} 反复起不来（5 分钟里失败 {{ $value | printf \"%.0f\" }} 次）"
+            description: "这条管道每一轮都以错误结束，监督者在退避重启它。进程和别的管道不受影响，但这个订单库的商家索引停在它停下的那一刻。原因在 cdc 的日志里：搜 pipeline failed, restarting after backoff，看 error 字段（源库连不上、位点在源上已被清掉、发 Kafka 失败）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/cdc.md
+
     # ---- 保护机制在起作用 ----
     - name: business.protection
       rules:

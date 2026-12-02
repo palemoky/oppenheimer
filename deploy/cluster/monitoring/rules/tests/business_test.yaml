@@ -434,6 +434,28 @@ tests:
         eval_time: 25m
         exp_samples: []
 
+  # o1. CDC 的 order-0 反复起不来（t=5m 起每 30 秒失败一次），order-1 在 t=2m 失败过两次就好了：只报 order-0。
+  # 8m 时 order-0 的 5 分钟窗口里约 6 次，for 1 分钟已满。order-1 的两次不够 3 次，一直不报。
+  - name: o1_cdc_pipeline_failing
+    interval: 30s
+    input_series:
+      - series: 'cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer",pipeline="order-0"}'
+        values: '0x10 1+1x30'
+      - series: 'cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer",pipeline="order-1"}'
+        values: '0x4 1 2x35'
+    promql_expr_test:
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 5m30s
+        exp_samples: []
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{pipeline="order-0"}'
+            value: 1
+
   # o2. CDC 的 order-0 落后 365.4 秒：通知里的时长是人读的（“6m 5s”），不是毫秒数。order-1 正常，不报。
   - name: o2_cdc_lagging_text
     interval: 30s

@@ -1,6 +1,6 @@
 # CDC 落后，或管道没有在报延迟
 
-覆盖的告警：`CDCLagging`（warning）、`CDCLaggingTooLong`（critical）、`CDCPipelineMissing`（warning）
+覆盖的告警：`CDCLagging`（warning）、`CDCLaggingTooLong`（critical）、`CDCPipelineMissing`（warning）、`CDCPipelineFailing`（warning）
 
 规则：[business.yaml](../../deploy/cluster/monitoring/rules/business.yaml) 的 `business.pipeline` 组。出处：[ADR-0014](../adr/0014-cdc-merchant-index.md)、[1c 设计](../design/1c-sharding.md) 4.5、4.7、[round-9](../notes/3b-rounds/round-9-soak.md) 3.4 节、[3a 笔记](../notes/3a-observability.md)。
 
@@ -11,6 +11,7 @@ cdc 服务（Deployment `cdc`，命名空间 `oppenheimer`，1 个副本）从�
 - **`CDCLagging`**：`max by (pipeline) (cdc_lag_ms) / 1000` 超过 60（秒），持续 5 分钟。除以 1000 是为了让通知里的值是秒，写成“落后 6m 5s”这种（原来是“365.4k 毫秒”）。
 - **`CDCLaggingTooLong`**：同样按秒，超过 3600（1 小时），持续 5 分钟（critical），通知写“落后 …，binlog 只保留 1 天”。binlog 只留 1 天（2026-11-22 起，round-9 3.4），再落后下去位点对应的 binlog 会被源库清掉，那之后只能重做全量。
 - **`CDCPipelineMissing`**：`order-0` 或 `order-1` 的 `cdc_lag_ms` 序列消失，持续 10 分钟（`for`）。通知写“至少 15 分钟没有报延迟”：cdc 停了之后序列还要约 5 分钟才从查询结果里消失（指标是推上来的，Prometheus 对不再更新的序列回看 5 分钟），`absent()` 那时才成立，再加 10 分钟（实测从停掉到通知约 16 分钟）。cdc 挂了、这条管道退出了或指标送不出来。延迟的规则这时没有值不会响，所以按管道清单显式查；订单库加分片时这里要跟着加。
+- **`CDCPipelineFailing`**：`increase(cdc_pipeline_failures_total[5m])` 按管道求和达到 3，持续 1 分钟。一条管道每一轮都以错误结束、监督者在退避重启它（ADR-0055）。一直起不来的管道约两分钟后响，比 `CDCPipelineMissing` 早十几分钟；只失败一两次的（源库重启、断线重连失败一轮）不报。处理见下面“一条管道一直起不来，另一条是好的”。
 
 这个指标在源库没有写入时一直涨，直接设阈值会在空闲时误报；探针每秒一单保证了两个分片一直有写入，所以前两条依赖探针（探针停了见 [probe.md](probe.md)）。设计第 2 节第 7 项：没有做源库心跳，因为探针已经解决了它要解决的问题。
 
@@ -40,7 +41,7 @@ cdc 服务（Deployment `cdc`，命名空间 `oppenheimer`，1 个副本）从�
 - **位点在源库上已被清掉。** `gtid_purged` 里有位点之后的事务时这条管道拒绝启动并报错（`binlog after checkpoint ... has been purged`），由人决定怎么办（1c 设计 4.7；自动重做会把“binlog 保留期配短了”这种问题盖住）。最常见的来由是源库（订单库的从库）被重建了：新从库是 CLONE 出来的，它的 binlog 从 CLONE 那一刻开始。两种办法：
   - **临时换源（先试这个）。** 缺的那一段事务多半还在这个分片另一个实例（主库）的 binlog 里。把 `deploy/cluster/services/cdc.yaml` 里这条管道的地址临时改成主库的 Pod，`IMAGE_TAG=<现在的 tag> scripts/cluster/services.sh deploy cdc`，看日志里这条管道 `loaded checkpoint` 之后 `capture lag` 的 `max` 回到几秒以内，再把地址改回去、再部署一次。位点是 GTID 集合，换实例照样续读；行版本号在行自己身上，不跟着源走。先核对主库的 `gtid_purged` 包含在位点里（报错信息里有位点），不包含就只能重做全量。2026-12-02 的 K5 这样做过：两次部署各约 10 秒，追平约 10 秒，对账的索引一项差异 0。
   - **重做全量。** `-reset-checkpoint=<管道名>`（给位点写墓碑后退出，下次启动时重做全量，`services/cdc/cmd/cdc/main.go`），下游不用清，重复的映像会被版本号挡掉。全量读要在 binlog 保留期（1 天）内读完；一个订单库约一千万行。命令在集群里怎么执行没有做过。
-- **一条管道一直起不来，另一条是好的。** ADR-0055 之后一条管道失败不再让进程退出：Pod 是 Running 的，日志里每隔最多 30 秒一条 `pipeline failed, restarting after backoff`（带 `pipeline` 和 `error`），`cdc.pipeline.failures` 在涨，这条管道的 `cdc_lag_ms` 没有值（`CDCPipelineMissing` 约 15 分钟后响）。按 `error` 的内容对照本节其他几条处理；修好之后它在下一轮自己起来，不用重启 Pod。
+- **一条管道一直起不来，另一条是好的。** ADR-0055 之后一条管道失败不再让进程退出：Pod 是 Running 的，日志里每隔最多 30 秒一条 `pipeline failed, restarting after backoff`（带 `pipeline` 和 `error`），`cdc.pipeline.failures` 在涨（`CDCPipelineFailing` 约两分钟后响），这条管道的 `cdc_lag_ms` 没有值（`CDCPipelineMissing` 约 15 分钟后响）。按 `error` 的内容对照本节其他几条处理；修好之后它在下一轮自己起来，不用重启 Pod。
 - **cdc 的 Pod 不在。** `CDCPipelineMissing`，看 Pod 的事件和上次终止的原因。cdc 只有 1 个副本，没有高可用（ADR-0014），挂掉期间索引不更新，重启后从位点追上。
 - **指标送不出去。** Collector 的问题时 `ServiceMetricsMissing` 也会响，见 [service-metrics-missing.md](service-metrics-missing.md)。
 - 订单库加分片后管道清单没跟着改（规则注释）：新分片的落后不会被 `CDCPipelineMissing` 发现。
