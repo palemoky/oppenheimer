@@ -533,6 +533,8 @@ inventory 的测试由 Opus 子 Agent 修正和铺开（只许改测试文件）
 
 **验证**：`TestAppliersKeepUpWithSteadyWrites`（每秒 300 行、事务各开 15 毫秒、两个应用者；改之前最慢的一批 4.0 秒、积压 1193 行，改之后通过），`TestApplyStatementsUseTheirIndexesOnAnEmptyTable`（空表上三条语句的 `EXPLAIN`），`TestLockPendingOfSKUStopsAtTheBound`。去掉提示和上界后三个用例都失败。
 
+**集群上（2026-12-02，mixed 每秒 40 行增量）**：一批的耗时 p99 从 1.40 秒到 198 毫秒，平均从 209 到 74 毫秒；`DELETE` 从平均 19 毫秒、每删一行检查 1.64 行，到 0.12 毫秒、1.00 行。剩下的几十毫秒是取行时等 id 不超过上界、还没提交的预占事务。秒杀那一档还没有在集群上验。
+
 **放弃了什么**：`SKIP LOCKED` 也能让扫描不等在途的插入，但它同样会跳过另一个应用者锁住的行，先后被打乱得更多（3.7 试过，害处是误报）。给应用者的会话设很短的 `innodb_lock_wait_timeout` 能截住第 3 层，但连接是池里共用的，会话变量会留在连接上，没有做。
 
 ## 4. 步骤二：网关限流
