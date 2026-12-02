@@ -52,6 +52,17 @@ spec:
               value: {{ join " " .Values.databases | quote }}
             - name: CDC_ENABLED
               value: {{ .Values.cdc.enabled | quote }}
+            # app 账号的连接上限，0 表示不限。见 values.yaml 的 mysqld.reservedConnections。
+            {{- $reserved := int .Values.mysqld.reservedConnections }}
+            {{- $appMax := 0 }}
+            {{- if gt $reserved 0 }}
+            {{- $appMax = sub (int .Values.mysqld.maxConnections) $reserved }}
+            {{- if le $appMax 0 }}
+            {{- fail (printf "mysqld.reservedConnections (%d) must be less than mysqld.maxConnections (%d)" $reserved (int .Values.mysqld.maxConnections)) }}
+            {{- end }}
+            {{- end }}
+            - name: APP_MAX_USER_CONNECTIONS
+              value: {{ $appMax | quote }}
             - name: WAIT_SECONDS
               value: {{ .Values.accountsJob.waitSeconds | quote }}
           resources:

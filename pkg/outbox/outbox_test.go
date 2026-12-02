@@ -341,6 +341,59 @@ func TestFlushPublishesAndMarks(t *testing.T) {
 	}
 }
 
+// 配了 Partition 的中继：它说 ok 的消息带着指定的分区发出去，说不 ok 的不指定（照旧按 key 的哈希）；
+// 没配的中继一条都不指定。防止：钩子的两个返回值接反、对所有 topic 都指定、或者没配时把 0 号分区当成指定的。
+func TestFlushPinsPartitionWhenConfigured(t *testing.T) {
+	db := newDB(t)
+	s := newFakeSender()
+	var calls []string
+	r := newRelay(t, db, s, func(c *RelayConfig) {
+		c.Partition = func(topic string, key []byte) (int32, bool) {
+			calls = append(calls, topic+"/"+string(key))
+			if topic != "payments" {
+				return 0, false
+			}
+			return int32(len(key)), true //nolint:gosec // 测试里的短 key
+		}
+	})
+	commitAdd(t, db,
+		Message{Topic: "payments", Key: []byte("abc"), Payload: []byte("p1")},
+		Message{Topic: "orders", Key: []byte("o-1"), Payload: []byte("p2")},
+		Message{Topic: "payments", Key: []byte("a"), Payload: []byte("p3")},
+	)
+	if n := mustFlush(t, r); n != 3 {
+		t.Fatalf("published = %d, want 3", n)
+	}
+	want := []struct {
+		pinned    bool
+		partition int32
+	}{{true, 3}, {false, 0}, {true, 1}}
+	got := s.received()
+	if len(got) != len(want) {
+		t.Fatalf("sent %d, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].PinPartition != w.pinned || got[i].Partition != w.partition {
+			t.Errorf("record %d (%s): pinned=%v partition=%d, want pinned=%v partition=%d",
+				i, got[i].Value, got[i].PinPartition, got[i].Partition, w.pinned, w.partition)
+		}
+	}
+	if !slices.Equal(calls, []string{"payments/abc", "orders/o-1", "payments/a"}) {
+		t.Errorf("Partition was called with %v", calls)
+	}
+
+	// 没配 Partition：不指定。
+	plain := newFakeSender()
+	r2 := newRelay(t, db, plain)
+	commitAdd(t, db, Message{Topic: "payments", Key: []byte("abc"), Payload: []byte("p4")})
+	if n := mustFlush(t, r2); n != 1 {
+		t.Fatalf("published = %d, want 1", n)
+	}
+	if rec := plain.received()[0]; rec.PinPartition || rec.Partition != 0 {
+		t.Errorf("relay without Partition pinned the record: %+v", rec)
+	}
+}
+
 // 防止：把“已发到的最大 id”当游标。事务 A 先拿到较小的 id 但后提交，
 // B 先提交并被发出后，A 的消息必须在 A 提交后的下一次 Flush 里发出，不能丢。
 func TestFlushDoesNotLoseLowerIDCommittedLater(t *testing.T) {

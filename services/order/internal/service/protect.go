@@ -35,6 +35,12 @@ const (
 	// replicaTimeout 是展示读读从库一次的时限。从库超时或出错时退回主库，所以它必须给主库留出时间：
 	// 网关给下游的总预算是 3 秒，从库最多用 500 毫秒，剩下的足够再读一次主库。
 	replicaTimeout = 500 * time.Millisecond
+	// hotReadTimeout 是展示读读订单库主库一次的时限（hotRead，ADR-0043）。正常是几毫秒到十几毫秒。
+	// 它必须比调用方的边车给 order 的路由超时短（payment 到 order 是 1 秒，gateway 到 order 是 3 秒，
+	// deploy/cluster/mesh/order.yaml）：主库挂住时 order 要抢在边车截断之前自己答出降级错误，
+	// 被边车截断的请求算 order 的 5xx，而且这一侧的熔断器数不到它（调用方已经走了）。
+	// 有测试核对它小于两份配置里到 order 的每一个路由超时。
+	hotReadTimeout = 800 * time.Millisecond
 )
 
 // errHopTimeout 标记“这一跳自己设的时限到了”（而调用方的 ctx 还有效）。internal 据此答 UNAVAILABLE：

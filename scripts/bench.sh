@@ -243,7 +243,7 @@ start_svc() {
   local s="$1" dir="$2" i pid
   case "$s" in
     inventory) env MYSQL_DSN="$(dsn inventory_db)" WORKER_ID=1 "$BIN/inventory" >"$dir/inventory.log" 2>&1 & ;;
-    order) env MYSQL_DSNS="$(dsn order_db_0),$(dsn order_db_1)" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$SC_ORDER_INVENTORY" "$BIN/order" >"$dir/order.log" 2>&1 & ;;
+    order) env MYSQL_DSNS="$(dsn order_db_0),$(dsn order_db_1)" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$SC_ORDER_INVENTORY" PAYMENT_ADDR="$SC_ORDER_PAYMENT" "$BIN/order" >"$dir/order.log" 2>&1 & ;;
     payment) env MYSQL_DSN="$(dsn payment_db)" WORKER_ID=3 ORDER_ADDR="$SC_PAYMENT_ORDER" "$BIN/payment" >"$dir/payment.log" 2>&1 & ;;
     # gateway 默认以 RATE_LIMIT=off 启动：这个脚本量的是下单和落库的吞吐，默认的限流（按 IP 每秒 200）
     # 会把结果盖住，看起来像“吞吐上不去”。只有 BENCH_RATELIMIT 的对比轮次（GW_RATE_LIMIT=on）才开限流，

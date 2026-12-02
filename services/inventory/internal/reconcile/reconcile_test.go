@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"strconv"
@@ -264,6 +265,49 @@ func TestSkippedRoundsResetCount(t *testing.T) {
 	e.round()
 	e.round()
 	e.assertAvail("three adjacent rounds", 1, 9)
+}
+
+// 闸门刚出过错的那段时间里看到的偏差不算数：那时结清、释放也在失败重试，MySQL 改了而闸门还没有（gateGrace）。
+// 过了这段时间还在的偏差照常连续三轮后修正。
+func TestDeviationIgnoredWhileGateWasFailing(t *testing.T) {
+	e := newEnv(t)
+	e.seed(1, 10)
+	e.setMySQL(1, 9, 0)
+
+	// 闸门的调用失败（这里用取消的 ctx 让读取失败）会记下时刻。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := e.r.Round(ctx); err == nil {
+		t.Fatal("round with a canceled context: want an error from the gate")
+	}
+	if e.r.gateTrouble.IsZero() {
+		t.Fatal("a failed gate call did not record the time of the trouble")
+	}
+
+	// 宽限期内相邻的四轮（round 自己每次推进一个间隔）：偏差一直是 +1，但不修。
+	if 4*interval >= gateGrace {
+		t.Fatalf("test assumes four rounds fit in the grace period: interval %v, grace %v", interval, gateGrace)
+	}
+	for range 4 {
+		e.round()
+	}
+	e.assertAvail("within the grace period", 1, 10)
+
+	// 在途的结清落下来的情形：偏差自己消失，过了宽限期也没有东西可修。
+	e.setMySQL(1, 10, 0)
+	e.clock = e.clock.Add(gateGrace)
+	for range 3 {
+		e.round()
+	}
+	e.assertAvail("deviation gone by itself", 1, 10)
+
+	// 过了宽限期还在的偏差是真的：照常连续三轮后修。
+	e.setMySQL(1, 9, 0)
+	e.round()
+	e.round()
+	e.assertAvail("two rounds after the grace period", 1, 10)
+	e.round()
+	e.assertAvail("three rounds after the grace period", 1, 9)
 }
 
 func TestLoop(t *testing.T) {

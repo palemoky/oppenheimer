@@ -18,6 +18,9 @@ var (
 
 	events = otelx.Counter(meter, "cdc.events",
 		"交给 Kafka 生产者的行变更数（异步发送，不等确认），按流水线和 op（insert、update、delete、read=全量）分")
+
+	pipelineFailures = otelx.Counter(meter, "cdc.pipeline.failures",
+		"流水线的一次运行以错误结束、由监督者重启的次数，按流水线分（ADR-0055）。一直在涨说明这条流水线起不来")
 )
 
 // lagDesc 是 cdc.lag_ms 的描述。

@@ -63,6 +63,8 @@
 5. **镜像和旧的 Job 留下的东西。** server 上镜像约 6.3 GiB，etcd 约 0.5 GB。清理未使用的镜像和压缩日志是推断的办法，没有在这套集群上做过。
 6. **备份写 NFS 的页缓存。** 不是磁盘问题，是内存（见 [container-memory.md](container-memory.md)）。
 
+agent 上的 MySQL 实例已经报写入失败、或者从库卡住的，看 [mysql-disk-full.md](mysql-disk-full.md)。
+
 处理的原则：不要先删 PVC 或数据目录。可以先做的：缩短 Tempo、Loki 的保留期（改 `deploy/cluster/monitoring/` 下对应清单再 `monitoring.sh` 下发）、清节点上的旧日志。**删 PVC、清数据目录是破坏性操作，先问主人。**
 
 ## 怎么确认恢复了

@@ -1,20 +1,20 @@
 # 路线图
 
-状态标记：⬜ 未开始 · 🟡 进行中 · ✅ 完成。阶段号就是建议的先后（2026-11-18 重新编过号，旧号的对照见 PROGRESS.md 的计划变更记录）。当前断点见 [PROGRESS.md](PROGRESS.md)。
+状态标记：⬜ 未开始 · 🟡 进行中 · ✅ 完成。阶段号就是建议的先后（2026-11-18 重新编过号，旧号的对照见 [progress/plan-changes.md](progress/plan-changes.md)）。当前断点见 [PROGRESS.md](PROGRESS.md)。
 
 | 阶段 | 内容 | 运行位置 | 计划文件 | 状态 |
 |---|---|---|---|---|
 | 0 | 文档与仓库骨架 | MacBook | [phase-0-bootstrap.md](plan/phase-0-bootstrap.md) | ✅ |
 | 1 | Go 订单系统（1a 正确性 → 1b 高并发 → 1c 分库分表 → 1d 限流降级） | MacBook | [phase-1-order-system.md](plan/phase-1-order-system.md) | ✅ |
-| 2 | Kubernetes 集群与部署 | Ubuntu | [phase-2-kubernetes.md](plan/phase-2-kubernetes.md) | 🟡 2a |
-| 3 | 可观测（OpenTelemetry）、压测基线、SLO 与告警、最小诊断 Agent | Ubuntu + Mac mini | [phase-3-observability.md](plan/phase-3-observability.md) | ⬜ |
-| 4 | 故障注入与复盘（Agent 同步参与并迭代） | Ubuntu + Mac mini | [phase-4-chaos.md](plan/phase-4-chaos.md) | ⬜ |
+| 2 | Kubernetes 集群与部署 | Ubuntu | [phase-2-kubernetes.md](plan/phase-2-kubernetes.md) | ✅（2d 的 cert-manager、Argo CD、灰度发布定了不做） |
+| 3 | 可观测（OpenTelemetry）、压测基线、SLO 与告警、最小诊断 Agent | Ubuntu + Mac mini | [phase-3-observability.md](plan/phase-3-observability.md) | ✅（3d 剩一项在阶段 4 里补） |
+| 4 | 故障注入与复盘（Agent 同步参与并迭代） | Ubuntu + Mac mini | [phase-4-chaos.md](plan/phase-4-chaos.md) | 🟡 4b |
 | 5 | eBPF（可选）：内核视角的可观测与排查 | Ubuntu | [phase-5-ebpf.md](plan/phase-5-ebpf.md) | ⬜ |
 | 6 | 诊断 Agent 的评测与完善 | Mac mini | [phase-6-agent.md](plan/phase-6-agent.md) | ⬜ |
 | 7 | 推荐（可选）：7a 入门（多路召回、排序、兜底），7b 按需深入 | 集群 | [phase-7-recommendation.md](plan/phase-7-recommendation.md) | ⬜ |
 | 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | ⬜ |
 | 9 | 风控 | 集群 | [phase-9-risk.md](plan/phase-9-risk.md) | ⬜ |
-| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | ⬜ |
+| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | 🟡 10a（和 4b 并行，分支 `phase-10a`） |
 | 11 | Rust 优化（可选） | 集群 | [phase-11-rust.md](plan/phase-11-rust.md) | ⬜ |
 
 ## 顺序说明

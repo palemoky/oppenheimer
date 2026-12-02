@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	"github.com/palemoky/oppenheimer/services/inventory/internal/store"
 )
 
 // maxWarmUpSKUs 是一次 WarmUp 最多装载的 SKU 数。订单服务只为一个订单里未装载的 SKU 调用，
@@ -42,7 +43,14 @@ func (s *Service) WarmUp(ctx context.Context, req *inventoryv1.WarmUpRequest) (*
 
 	resp := &inventoryv1.WarmUpResponse{}
 	for _, id := range ids {
-		stock, found, err := s.store.GetStock(ctx, id)
+		var (
+			stock store.Stock
+			found bool
+		)
+		err := s.dbCall(ctx, dbTimeoutFast, func(ctx context.Context) (err error) {
+			stock, found, err = s.store.GetStock(ctx, id)
+			return err
+		})
 		if err != nil {
 			return nil, s.toStatus(ctx, "warm up", err, "sku_id", id)
 		}

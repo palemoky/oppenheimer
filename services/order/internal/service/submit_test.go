@@ -569,7 +569,7 @@ func TestSubmitConcurrentWarmUpIsCoalesced(t *testing.T) {
 
 // 背压按落库的分区分队列（Config.SubmitPartitions，ADR-0036）：每个分区的队列上限是 1、没有一单落库时，
 // 4 个分区各受理一单，其余的被第一条规则拒绝；全局只数一个总数的话只会受理一单。
-// 同时核对受理时算出来的队列就是消息实际的 key 按 Producer 的算法会去的分区。
+// 同时核对受理时算出来的队列就是消息指定要去的分区，而且这个分区只属于订单所在的库（ADR-0044）。
 func TestSubmitBackpressurePerPartition(t *testing.T) {
 	t.Parallel()
 	const partitions = 4
@@ -609,7 +609,14 @@ func TestSubmitBackpressurePerPartition(t *testing.T) {
 		if err != nil || !accepted[id] {
 			t.Fatalf("submit message with key %q does not belong to an accepted order (%v)", r.Key, err)
 		}
-		want := strconv.Itoa(int(kafkax.PartitionOf(r.Key, partitions)))
+		if !r.PinPartition || r.Partition < 0 || r.Partition >= partitions {
+			t.Fatalf("submit message of order %d: pinned=%v partition=%d, want a pinned partition in [0, %d)", id, r.PinPartition, r.Partition, partitions)
+		}
+		if db := e.store.DBOfOrder(id); int(r.Partition)%e.router.DBs() != db {
+			t.Fatalf("order %d lives in db %d but its message goes to partition %d, which belongs to db %d",
+				id, db, r.Partition, int(r.Partition)%e.router.DBs())
+		}
+		want := strconv.Itoa(int(r.Partition))
 		got, err := e.rdb.HGet(t.Context(), e.prefix+"gate:hold:"+string(r.Key), "q").Result()
 		if err != nil || got != want {
 			t.Fatalf("order %d is queued in %q (%v), its message goes to partition %s", id, got, err, want)

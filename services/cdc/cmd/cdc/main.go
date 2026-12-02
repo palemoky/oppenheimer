@@ -193,6 +193,7 @@ func run(ctx context.Context, logger *slog.Logger, resetName, printName string) 
 	}
 
 	// 每条流水线独占一个生产者：推进位点前的 Flush 只等自己的消息，两条流水线互不拖累。
+	// 每条流水线由一个监督者包着：它失败了在进程内退避重启，不让进程退出、连累别的流水线（ADR-0055）。
 	components := make([]app.Component, 0, len(cfg.names)+1)
 	for i, name := range cfg.names {
 		producer, err := kafkax.NewClient(startCtx, kafkaCfg, producerOpts()...)
@@ -200,7 +201,7 @@ func run(ctx context.Context, logger *slog.Logger, resetName, printName string) 
 			return fmt.Errorf("connect kafka for %s: %w", name, err)
 		}
 		defer producer.Close()
-		p, err := capture.New(capture.Config{
+		p, err := capture.NewSupervisor(capture.Config{
 			Name:               name,
 			DSN:                cfg.dsns[i],
 			ServerID:           cfg.serverIDs[i],

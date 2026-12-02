@@ -139,6 +139,12 @@ require_tag() {
   fi
 }
 
+# 业务服务的优先级类（deploy/cluster/services/priorityclass.yaml，ADR-0058）。集群级的对象，Pod 引用它，要先于它们存在。
+apply_priority_class() {
+  echo "==> priority class for the order path services"
+  kubectl apply -f "$ROOT/deploy/cluster/services/priorityclass.yaml" >/dev/null
+}
+
 # Istio 的流量规则（超时、并发上限、摘除，deploy/cluster/mesh/）对目标命名空间应用，在部署任何 release 之前：
 # 规则后建的话，新 Pod 起来的头几秒拿到的是默认行为（没有超时）。规则对没注入的 Pod 不起作用，先建无害。
 # 规则里的 host 都是短名字，所以同一份文件对长期运行和 e2e 两个命名空间各 apply 一次。
@@ -155,7 +161,8 @@ apply_mesh_rules() {
   echo "    $MESH_RULES applied to $NS"
 }
 
-# mTLS 严格模式和按身份的访问控制（deploy/cluster/mesh/security/）。在 release 全部滚动完之后调用。
+# mTLS 严格模式和按身份的访问控制（deploy/cluster/mesh/security/）。在 release 全部滚动完之后调用；
+# 已经在用的命名空间里滚动之前也调用一次（deploy_releases 里说了为什么）。
 # 文件里的 __NS__ 换成目标命名空间。e2e 的命名空间多一份：测试的发压 Pod 的身份和它调 inventory 的许可。
 apply_mesh_security() {
   local f files=("$MESH_SECURITY")
@@ -174,6 +181,11 @@ helm_args() { # 服务 tag
   # tag 用 --set-string：tag 是提交号的前 7 位，碰上全是数字的（7390796）时 --set 会把它当成整数，
   # 模板里的 printf "%s" 渲染出 %!s(int64=7390796)，Pod 报 InvalidImageName（2026-11-17 重建时遇到）。
   HELM_ARGS+=(--set "image.repository=$REGISTRY_ADDR/oppenheimer/$s" --set-string "image.tag=$tag")
+  # 部署带故障代码的镜像（GO_TAGS 里有 faults，同 images.sh 的判断）时，五个业务服务挂上启动时读的开关清单（阶段 4）。
+  # cdc 没有故障开关。平时的部署不打开，渲染结果和以前逐字节相同。
+  if [[ " ${GO_TAGS:-} " == *" faults "* && "$s" != cdc ]]; then
+    HELM_ARGS+=(--set startupOverrides.enabled=true)
+  fi
   # LOADTEST=1：长期运行的那一套叠压测用的一层（scripts/cluster/loadtest.sh 的 pin、preflight 配合使用）。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST:-0}" == 1 && -f "$VALUES/loadtest/$s.yaml" ]]; then
     HELM_ARGS+=(-f "$VALUES/loadtest/$s.yaml")
@@ -283,7 +295,17 @@ deploy_releases() { # [服务...]
   list=()
   while IFS= read -r s; do list+=("$s"); done < <(ordered "$@")
 
+  apply_priority_class
   apply_mesh_rules
+  # 访问控制已经在这个命名空间里生效时，滚动之前先下发一遍：这次要是多了一条调用边（名单里多了一个身份），
+  # 新的调用方起来的那一刻就得已经被允许。只在滚动之后下发的话，新 Pod 的头十秒被拒绝（PERMISSION_DENIED）；
+  # 2026-12-01 order 开始调 payment 那次就是，两次取消订单被答成 503。
+  # 名单还不存在时（第一次安装，或者从手写边车换过来的途中）不提前下发：那时命名空间里可能还有不在网格里的 Pod，
+  # STRICT 的 mTLS 先到会把它们挡住，所以仍然是“全部滚动完再下发”（设计文档 2d 的“应用的时机”）。
+  # 名单已经在，说明上一次部署时全部服务都已经是 Istio 形态。滚动之后照旧再下发一遍。
+  if kubectl -n "$NS" get authorizationpolicy order-callers >/dev/null 2>&1; then
+    apply_mesh_security
+  fi
 
   for s in "${list[@]}"; do
     echo "==> $s (image tag $IMAGE_TAG)"

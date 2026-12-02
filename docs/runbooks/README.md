@@ -86,6 +86,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [recon-changes.md](recon-changes.md) | `DerivedDataMismatch`、`DerivedDataLagging`、`DerivedDataCheckStalled` |
 | [payment-totals.md](payment-totals.md) | `PaymentTotalsMismatch`、`PaymentTotalsCheckStalled`、`PaymentReplyOverdue` |
 | [inventory-anomaly.md](inventory-anomaly.md) | `InventoryOversellDetected`、`InventoryGateDrift` |
+| [stock-pending-backlog.md](stock-pending-backlog.md) | `InventoryStockPendingBacklog` |
 | [order-gate-memory.md](order-gate-memory.md) | `OrderGateMemoryFull` |
 | [order-backlog.md](order-backlog.md) | `OrderBackpressureRejecting`、`OrderQueueNearWaitLimit` |
 | [order-admit-rate.md](order-admit-rate.md) | `OrderAdmitRateDropped` |
@@ -93,7 +94,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [consumer-blocked.md](consumer-blocked.md) | `ConsumerBlocked`、`ConsumerBlockedTooLong`、`ConsumerNotConsuming` |
 | [outbox.md](outbox.md) | `OutboxRelaySlow`、`PaidOrdersNotLanding` |
 | [payment-backlog.md](payment-backlog.md) | `PaymentResultSlow` |
-| [cdc.md](cdc.md) | `CDCLagging`、`CDCLaggingTooLong`、`CDCPipelineMissing` |
+| [cdc.md](cdc.md) | `CDCLagging`、`CDCLaggingTooLong`、`CDCPipelineMissing`、`CDCPipelineFailing` |
 | [breaker.md](breaker.md) | `BreakerOpen`、`OrderLandingBreakerOpen` |
 | [degrade.md](degrade.md) | `DegradeSwitchLeftOff` |
 | [ratelimit-fallback.md](ratelimit-fallback.md) | `RateLimitFallingBack` |
@@ -116,6 +117,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [mysql-down.md](mysql-down.md) | `MySQLDown` |
 | [mysql-replication.md](mysql-replication.md) | `MySQLReplicaSQLThreadStopped`、`MySQLReplicaIOThreadStopped`、`MySQLReplicaLagHigh`、`MySQLReplicaMetricsMissing` |
 | [mysql-connections.md](mysql-connections.md) | `MySQLConnectionsHigh` |
+| [mysql-disk-full.md](mysql-disk-full.md) | 没有专门的告警（节点磁盘告警之后、或应用写入报错时用） |
 | [mysql-backup.md](mysql-backup.md) | `MySQLBackupStale` |
 | [redis-down.md](redis-down.md) | `RedisDown` |
 | [redis-gate-memory.md](redis-gate-memory.md) | `RedisGateMemoryHigh`、`RedisGateMemoryCritical` |
@@ -134,6 +136,11 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [node-reboot.md](node-reboot.md) | `NodeRebooted` |
 | [node-resources.md](node-resources.md) | `NodeCPUHigh` |
 | [node-disk.md](node-disk.md) | `ServerDiskLow`、`ServerDiskCritical`、`AgentDiskLow` |
+| [node-memory.md](node-memory.md) | `NodeMemoryAvailableLow`、`NodeMemoryAvailableCritical` |
+| [node-clock.md](node-clock.md) | `NodeClockSkewDetected`、`NodeClockNotSynchronising`（chart 自带，手册补处理办法） |
+| [cross-node-links.md](cross-node-links.md) | `CrossNodeLinksDown` |
+| [kube-api-down.md](kube-api-down.md) | `KubeAPIDown`（自带的已关，重写成 3 分钟） |
+| [node-down.md](node-down.md) | `KubeNodeNotReady`（自带的已关，重写成 2 分钟） |
 | [container-memory.md](container-memory.md) | `ContainerOOMKilled`、`ContainerMemoryNearLimit` |
 | [ingress-placement.md](ingress-placement.md) | `IngressEnvoyOnServerNode` |
 | [alertmanager-notifications.md](alertmanager-notifications.md) | `AlertDeliveryStalled`（chart 自带的 `AlertmanagerFailedToSendAlerts`、`AlertmanagerClusterFailedToSendAlerts` 也看这份） |

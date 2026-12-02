@@ -70,7 +70,7 @@ func runWatchStock(ctx context.Context, logger *slog.Logger, args []string) erro
 	connectCtx, cancel := context.WithTimeout(ctx, watchConnectTimeout)
 	defer cancel()
 	// 同一时刻只有一个快照事务在跑，连接给两个就够。
-	db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: dsn, MaxOpenConns: 2})
+	db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: dsn, MaxOpenConns: 2, ReadTimeout: reconReadTimeout})
 	if err != nil {
 		return fmt.Errorf("connect inventory: %w", err)
 	}

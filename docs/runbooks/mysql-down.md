@@ -14,7 +14,7 @@
 
 - 主库连不上：落在这套上的写入失败。订单库连不上时，受理端的落库健康检查会拒绝新订单（ADR-0021、[ADR-0027](../adr/0027-mysql-statefulset-not-operator.md) 的后果一节），用户看到下单失败。没有自动切换。
 - 从库连不上：读从库的接口退回主库，CDC 停住，备份失败（备份在从库上做）。
-- `mysql-main`（inventory、payment、商家索引、冷库）没有从库，连不上就是整块不可用。
+- `mysql-main`（inventory、payment、商家索引、冷库）2026-12-02 起有一个从库（ADR-0057），半同步，手工切换。主库连不上时查库存、下单、支付、商家列表都停，到切换完为止；主库短时间回不来就照 [切换手册](../infra/mysql-switchover.md) 第二节切。2026-12-02 它还是单实例时，所在的节点断电 15 分钟，下单和支付停了 16 分钟。
 - 数据风险：进程崩溃或 Pod 被删，数据在本地卷上，不丢。主库的盘或节点坏了才有“从库缺事务”的问题（[切换手册](../infra/mysql-switchover.md)第二节）。
 - 2 分钟的 `for` 之后立刻处理，critical 会推到 Telegram。
 
@@ -50,6 +50,7 @@
 4. **主库的 Pod 或节点短时间回不来。** 要不要切，看[切换手册](../infra/mysql-switchover.md)第二节：Pod 被删、进程崩溃十几秒就回来，切换反而丢数据；节点、卷坏了才切。没有演练过，放在阶段 4。
 5. **OOMKilled**（推断，没有遇到过）。上限是 1 Gi（`mysql-main` 1.5 Gi），2b 记录里写着“现在没有结论”。`describe` 里 `Last State` 是 `OOMKilled` 就是它。
 6. **只有 exporter 连不上、数据库其实是好的**（推断，没有遇到过）。比如监控账号 `exporter` 被改了或密码和 Secret `mysql-exporter-auth` 不一致；应用侧的探针和写入都正常可以佐证。
+7. **连接数顶到了 `max_connections`（阶段 4 试出来过，2026-11-28 的 `s023`、`s028`）。** 2026-11-30 起应用账号 `app` 有自己的上限（`max_connections − 20`，[ADR-0045](../adr/0045-app-account-connection-cap.md)），应用顶满时走不到这一条（exporter 和 root 还连得上，响的是 `MySQLConnectionsHigh`，应用报 1226）；还会走到这里的是全局上限被调小（`s028`）或者占连接的不是 `app`。 数据库是活的，Pod 在运行、没有重启，但新连接全部被拒（1040），exporter 也连不进去，所以响的是这一条而不是 `MySQLConnectionsHigh`。已有的连接照常用，所以业务是慢慢坏的：连接到寿命重建时才撞上。确认：`kubectl -n mysql exec` 进去用 root 连，报 `Too many connections`（root 只有一个保留名额，被占了就连 root 也进不去）；应用的日志里有 1040。处理：找到占连接的来源（被放弃的语句、泄漏的连接）停掉它；进不去时把一个连接多的、可以停的客户端缩到 0 腾出名额（2026-11-28 缩的是三个 `recon-*`），进去之后 `KILL` 掉堆着的线程或者把上限调回去。不要直接重启数据库：`mysql-main` 没有从库。
 
 ## 怎么确认恢复了
 

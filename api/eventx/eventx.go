@@ -82,6 +82,16 @@ func OrderKey(orderID int64) []byte {
 	return strconv.AppendInt(nil, orderID, 10)
 }
 
+// ParseOrderKey 是 OrderKey 的逆运算：从消息的 key 里取回订单号。key 不是 OrderKey 的格式时 ok 为 false。
+// 发布方按订单号给消息指定分区时用它（payment 的中继手里只有 outbox 行的 topic 和 key，ADR-0044）。
+func ParseOrderKey(key []byte) (orderID int64, ok bool) {
+	orderID, err := strconv.ParseInt(string(key), 10, 64)
+	if err != nil || orderID <= 0 {
+		return 0, false
+	}
+	return orderID, true
+}
+
 // MarshalOrderEvent 序列化 OrderEvent，返回消息的 key 和 value。
 func MarshalOrderEvent(ev *eventv1.OrderEvent) (key, value []byte, err error) {
 	if ev.GetOrderId() <= 0 {

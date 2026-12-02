@@ -52,6 +52,13 @@ const (
 	ReasonOrderUnavailable = "ORDER_UNAVAILABLE"
 	// ReasonArchiveUnavailable：冷库不可用，已归档的订单暂时查不到。
 	ReasonArchiveUnavailable = "ARCHIVE_UNAVAILABLE"
+	// ReasonOrderShardUnavailable：订单所在的那个订单库（分片）的主库不可用，这个库上的订单暂时查不到；
+	// 别的订单库上的订单照常（ADR-0043）。
+	ReasonOrderShardUnavailable = "ORDER_SHARD_UNAVAILABLE"
+	// ReasonPaymentUnavailable：支付服务自己的库连不上，支付单暂时建不了、查不到（ADR-0047）。
+	ReasonPaymentUnavailable = "PAYMENT_UNAVAILABLE"
+	// ReasonOrderIndexUnavailable：商家订单索引的库连不上，商家订单列表暂时查不到（ADR-0047）。
+	ReasonOrderIndexUnavailable = "ORDER_INDEX_UNAVAILABLE"
 	// ReasonFeatureDisabled：这个功能被人工关掉了（降级开关）。
 	ReasonFeatureDisabled = "FEATURE_DISABLED"
 )
@@ -64,6 +71,9 @@ var degradedReasons = map[string]bool{
 	ReasonOrderQueueUnavailable:   true,
 	ReasonOrderUnavailable:        true,
 	ReasonArchiveUnavailable:      true,
+	ReasonOrderShardUnavailable:   true,
+	ReasonPaymentUnavailable:      true,
+	ReasonOrderIndexUnavailable:   true,
 	ReasonFeatureDisabled:         true,
 }
 

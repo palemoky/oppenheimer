@@ -134,6 +134,7 @@ spec:
     - labels: {cluster: mysql-main}
       targets:
         - mysql-main-0.mysql-main.mysql.svc:3306
+        - mysql-main-1.mysql-main.mysql.svc:3306
   relabelings:
     # 三步，顺序不能换：先把目标地址存进 ?target=，再取出 Pod 名当 instance，最后把真正要请求的地址换成 exporter。
     - sourceLabels: [__address__]

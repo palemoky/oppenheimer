@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Pod 里各脚本共用的函数。环境变量由 chart 注入：RELEASE、POD_NAMESPACE、CLUSTER_DOMAIN、REPLICAS、
 # SERVER_ID_BASE、REPLICA_DURABILITY、MYSQL_ROOT_PASSWORD（以及按需的 REPL_PASSWORD 等）。
+# 半同步复制只在 values 里 semiSync.enabled 打开时才有 SEMI_SYNC=true 和 SEMI_SYNC_TIMEOUT_MS 两个变量，没有就是关。
 #
 # 密码一律经环境变量 MYSQL_PWD 或标准输入交给 mysql 客户端，不出现在任何进程的命令行参数里。
 
@@ -106,4 +107,59 @@ durability_want() { # <role>
 # 实例现在的落盘方式，同样的格式。
 durability_have() { # <host>
   rsql "$1" -N -B -e "SELECT CONCAT(@@global.innodb_flush_log_at_trx_commit, ' ', @@global.sync_binlog)"
+}
+
+# 这个实例的自增步长应有的值，打印 "<auto_increment_increment> <auto_increment_offset>"。
+# 副本数大于 1 时按序号错开：步长 = 副本数，起点 = 序号 + 1（两副本：序号 0 发 1、3、5…，序号 1 发 2、4、6…）。
+# 为什么：outbox 等表的主键是 AUTO_INCREMENT。主库宕机、从库被提升之后，新主库发的号会和旧主库上
+# “还没复制出去的那些事务”用的号相同，把旧主库的事务回放过来时主键冲突。错开之后两边发的号永远不相交。
+# 只看序号、不看角色：角色会变，而号段必须一直是各自的。单实例（副本数 1）保持 MySQL 默认的 1 1，不动。
+autoinc_want() { # <序号>
+  if [ "${REPLICAS:-1}" -gt 1 ]; then
+    echo "$REPLICAS $(($1 + 1))"
+  else
+    echo "1 1"
+  fi
+}
+
+# 实例现在的自增步长，同样的格式（读的是全局值，不是这条连接的会话值）。
+autoinc_have() { # <host>
+  rsql "$1" -N -B -e "SELECT CONCAT(@@global.auto_increment_increment, ' ', @@global.auto_increment_offset)"
+}
+
+# 半同步复制有没有在 values 里打开。关着的时候所有半同步相关的脚本都什么也不做、什么也不查：
+# 插件没加载，变量不存在，查了只会报错。
+semisync_enabled() { [ "${SEMI_SYNC:-false}" = true ]; }
+
+# 某个角色应有的半同步设置，打印空格分隔的字段（unknown 角色不设，打印空）：
+#   primary  "<source_enabled> <replica_enabled> <timeout> <wait_point> <wait_for_replica_count>"
+#   replica  "<source_enabled> <replica_enabled>"
+# 两个插件每个实例都加载（角色不重启就能互换），开关跟着角色走。主库开 source、关 replica，从库反过来。
+# AFTER_SYNC：binlog 发给从库并收到确认之后才提交（存储引擎层面），没确认的事务别的会话看不到，
+# 主库掉电后不会出现“应用读到过、从库却没有”的数据。wait_for_replica_count=1：一主一从，等唯一的那个从库。
+semisync_want() { # <role>
+  case "$1" in
+  primary) echo "ON OFF ${SEMI_SYNC_TIMEOUT_MS:-1000} AFTER_SYNC 1" ;;
+  replica) echo "OFF ON" ;;
+  *) echo "" ;;
+  esac
+}
+
+# 实例现在的半同步设置，格式同 semisync_want 的同一个角色。插件没加载时变量不存在，这条语句会失败。
+semisync_have() { # <host> <role>
+  # 布尔变量在 SELECT 里是 1/0，用 IF 换成和 want 一样的 ON/OFF。
+  local on="IF(@@global.rpl_semi_sync_source_enabled, 'ON', 'OFF'), ' ', IF(@@global.rpl_semi_sync_replica_enabled, 'ON', 'OFF')"
+  case "$2" in
+  primary)
+    rsql "$1" -N -B -e "SELECT CONCAT($on, ' ', @@global.rpl_semi_sync_source_timeout, ' ', @@global.rpl_semi_sync_source_wait_point, ' ', @@global.rpl_semi_sync_source_wait_for_replica_count)"
+    ;;
+  *)
+    rsql "$1" -N -B -e "SELECT CONCAT($on)"
+    ;;
+  esac
+}
+
+# 一个全局状态变量的值，不存在时为空。
+global_status() { # <host> <名字>
+  rsql "$1" -N -B -e "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = '$2'"
 }

@@ -459,6 +459,9 @@ func (c *Consumer) workerFor(hardCtx context.Context, tp topicPartition) *worker
 		stop:   make(chan struct{}),
 		exited: make(chan struct{}),
 	}
+	// 每个 worker 一个从 hardCtx 派生的 ctx：强制停止照样传下来，另外可以单独取消这一个分区的 handler。
+	wctx, abort := context.WithCancel(hardCtx)
+	w.abort = abort
 	if n := c.cfg.Concurrency; n > 1 {
 		w.lanes = make([]chan *kgo.Record, n)
 		for i := range w.lanes {
@@ -468,7 +471,7 @@ func (c *Consumer) workerFor(hardCtx context.Context, tp topicPartition) *worker
 		w.progress = make(chan struct{}, 1)
 	}
 	c.workers[tp] = w
-	go w.run(hardCtx)
+	go w.run(wctx)
 	return w
 }
 
@@ -495,7 +498,7 @@ func (c *Consumer) onRevoked(ctx context.Context, _ *kgo.Client, revoked map[str
 }
 
 // onLost 是分区丢失时的回调（会话过期等）。此时提交大概率失败，而且分区可能已经属于别人，
-// 所以不提交，只停掉 worker；没提交的消息会被新的持有者重新处理。
+// 所以不提交，停掉 worker 并取消在途的 handler（见 retire）；没提交的消息会被新的持有者重新处理。
 func (c *Consumer) onLost(ctx context.Context, _ *kgo.Client, lost map[string][]int32) {
 	c.log.WarnContext(ctx, "kafka partitions lost", "partitions", lost)
 	c.retire(ctx, c.workersOf(lost), false)
@@ -526,9 +529,20 @@ func (c *Consumer) allWorkers() []*worker {
 
 // retire 停掉 ws：等在途消息处理完，按需提交，然后移除。
 // 之后再拉到这些分区的记录会创建新的 worker。
+//
+// commit 为 false（分区丢了）时不等在途的 handler 自己做完，直接取消它的 ctx：分区已经不是我们的了，
+// 这条消息的结果反正不能提交，新的持有者会重做一遍（handler 本来就要幂等）。等它的代价是这个成员
+// 在回调返回之前入不了组，手上所有分区都停着。2026-12-02 的节点断电实验里，一个 handler 卡在对已经断电的
+// 数据库的 COMMIT 上约 150 秒，order.submit 的四个分区（两个库的）跟着停了两分多钟（ADR-0056）。
+// 取消只对看 ctx 的调用有用；不看 ctx 的（database/sql 的 Commit）要靠连接自己的超时，见 pkg/mysqlx 的 dial.go。
+//
+// commit 为 true（正常的再平衡、停止）时照旧等：这时在途的那条做完了可以提交，取消它只会白做一遍。
 func (c *Consumer) retire(ctx context.Context, ws []*worker, commit bool) {
 	for _, w := range ws {
 		w.halt()
+		if !commit {
+			w.abort()
+		}
 	}
 	for _, w := range ws {
 		<-w.exited
@@ -638,6 +652,8 @@ type worker struct {
 	stopOnce sync.Once
 	stop     chan struct{}
 	exited   chan struct{}
+	// abort 取消交给这个分区的 handler 的 ctx：分区丢了的时候用（onLost），见 retire。run 退出时也调用一次，释放它。
+	abort context.CancelFunc
 
 	// 以下只在并发消费（Concurrency > 1）时使用。
 	// lanes[i] 是第 i 条 lane 的队列。tracker 记录已分发、还不能提交的记录，由 mu 保护。
@@ -724,9 +740,10 @@ func (w *worker) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// run 是 worker 的主循环。ctx 交给 handler，只在强制停止时取消。
+// run 是 worker 的主循环。ctx 交给 handler，在强制停止或者这个分区丢了（abort）时取消。
 func (w *worker) run(ctx context.Context) {
 	defer close(w.exited)
+	defer w.abort()
 	if len(w.lanes) > 0 {
 		w.runLanes(ctx)
 		return

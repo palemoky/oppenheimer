@@ -148,6 +148,25 @@ cmd_mysql() {
     done
   done
 
+  # 自增步长按序号错开（outbox 主键，提升从库后新旧主库的号不撞），半同步复制按角色开关（values 的 semiSync，没开的实例什么都不做）。
+  # 同样是运行时的 SET PERSIST，每次部署都对每个 Pod 核对并设一遍。
+  echo "==> mysql autoinc"
+  for rel in "${MYSQL_RELEASES[@]}"; do
+    n="$(kubectl -n "$MYSQL_NS" get statefulset "$rel" -o jsonpath='{.spec.replicas}')"
+    for ((i = 0; i < n; i++)); do
+      printf '    %s-%s: ' "$rel" "$i"
+      kubectl -n "$MYSQL_NS" exec "$rel-$i" -c mysql -- /scripts/autoinc.sh apply || failed=1
+    done
+  done
+  echo "==> mysql semisync"
+  for rel in "${MYSQL_RELEASES[@]}"; do
+    n="$(kubectl -n "$MYSQL_NS" get statefulset "$rel" -o jsonpath='{.spec.replicas}')"
+    for ((i = 0; i < n; i++)); do
+      printf '    %s-%s: ' "$rel" "$i"
+      kubectl -n "$MYSQL_NS" exec "$rel-$i" -c mysql -- /scripts/semisync.sh apply || failed=1
+    done
+  done
+
   echo "==> mysql status"
   for rel in "${MYSQL_RELEASES[@]}"; do
     mysql_check "$rel" || failed=1

@@ -20,6 +20,11 @@ type Record struct {
 	Key     []byte
 	Value   []byte
 	Headers map[string]string
+	// PinPartition 为 true 时消息发到 Partition 这个分区，不看 Key（ADR-0044：order.submit 按订单所在的库分区）。
+	// 消费者仍然按 Key 分 lane、保序。Partition 不在 topic 的分区范围里时退回按 Key 的哈希：
+	// 调用方只能把“指定分区”用在隔离、估计这类事上，正确性不能依赖消息一定在那个分区。
+	PinPartition bool
+	Partition    int32
 }
 
 // Sender 是 Producer 的发送能力，方便别的包在测试里替换成假实现。
@@ -57,6 +62,7 @@ func NewProducer(ctx context.Context, cfg Config) (*Producer, error) {
 func producerOpts() []kgo.Opt {
 	return []kgo.Opt{
 		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.RecordPartitioner(pinPartitioner{inner: kgo.StickyKeyPartitioner(nil)}),
 	}
 }
 
@@ -80,6 +86,9 @@ func (p *Producer) Send(ctx context.Context, recs ...Record) ([]error, error) {
 		headers, span := startSend(ctx, r)
 		spans[i] = span
 		krs[i] = &kgo.Record{Topic: r.Topic, Key: r.Key, Value: r.Value, Headers: toKgoHeaders(headers)}
+		if r.PinPartition {
+			pin(ctx, krs[i], r.Partition)
+		}
 	}
 	errs, err := p.sendRaw(ctx, krs)
 	for i, span := range spans {

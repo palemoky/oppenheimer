@@ -7,6 +7,8 @@
 #   o-q  序列消失：CDC 的管道、服务的指标、消费者不消费
 #   x-    3e 的两个常驻核对：库存的计数对流水（x1-x4）、派生数据的变更（x5-x12）
 #   u-w  限流的退回按比例：过载时零星的超时不响、Redis 不在时探针的流量也响、流量太小时不响
+#   z1-z2 库存增量积压：两个副本报的是同一张表，取最大值不求和；别的命名空间不算
+#   y1-y4 受理比例对比一小时前：一小时前没有流量（序列在但不涨、序列不存在）时退回绝对门槛，照样响；现在正常时不响
 # 断言都用 ALERTS：exp_alerts 要逐字对注解，注解改一个字就得改测试。
 rule_files:
   - ../business.yaml
@@ -431,6 +433,28 @@ tests:
       - expr: count(ALERTS{alertname=~"CDCLagging.*"})
         eval_time: 25m
         exp_samples: []
+
+  # o1. CDC 的 order-0 反复起不来（t=5m 起每 30 秒失败一次），order-1 在 t=2m 失败过两次就好了：只报 order-0。
+  # 8m 时 order-0 的 5 分钟窗口里约 6 次，for 1 分钟已满。order-1 的两次不够 3 次，一直不报。
+  - name: o1_cdc_pipeline_failing
+    interval: 30s
+    input_series:
+      - series: 'cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer",pipeline="order-0"}'
+        values: '0x10 1+1x30'
+      - series: 'cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer",pipeline="order-1"}'
+        values: '0x4 1 2x35'
+    promql_expr_test:
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 5m30s
+        exp_samples: []
+      - expr: count by (pipeline) (ALERTS{alertname="CDCPipelineFailing",alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{pipeline="order-0"}'
+            value: 1
 
   # o2. CDC 的 order-0 落后 365.4 秒：通知里的时长是人读的（“6m 5s”），不是毫秒数。order-1 正常，不报。
   - name: o2_cdc_lagging_text
@@ -867,3 +891,171 @@ tests:
       - expr: count(ALERTS{alertname="DerivedDataCheckStalled"})
         eval_time: 1500s
         exp_samples: []
+
+  # y1. 前 60 分钟序列在但不涨（探针停着）。之后每秒 1 个请求，受理只有两成。一小时前的比例是 0/0 的 NaN：
+  #     改之前这条不响；现在拿 1 当基线，0.2 < 0.5，过了 for 的 10 分钟就响。
+  - name: y1_admit_rate_low_with_no_traffic_an_hour_ago_fires
+    interval: 30s
+    input_series:
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}'
+        values: '0x120 0+6x80'
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="backpressure"}'
+        values: '0x120 0+24x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped"})
+        eval_time: 59m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped",alertstate="firing"})
+        eval_time: 80m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # y2. 原来就管用的情形不能改坏：一小时前全部受理，现在只有两成。
+  #     t=60m 起变差：3 分钟的速率约 1 分半后掉到一半以下，for 2 分钟。61m 还没到 pending，62m30s 在 pending，65m 在响。
+  - name: y2_admit_rate_halved_against_an_hour_ago_fires
+    interval: 30s
+    input_series:
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}'
+        values: '0+30x120 3600+6x80'
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="backpressure"}'
+        values: '0x120 0+24x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped"})
+        eval_time: 61m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped",alertstate="firing"})
+        eval_time: 62m30s
+        exp_samples: []
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped",alertstate="firing"})
+        eval_time: 65m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped",alertstate="firing"})
+        eval_time: 80m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # y3. 一小时前没有流量、现在全部受理：基线是 1，1 不小于 0.5，不响。
+  - name: y3_admit_rate_healthy_after_idle_hour_quiet
+    interval: 30s
+    input_series:
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}'
+        values: '0x120 0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped"})
+        eval_time: 80m
+        exp_samples: []
+
+  # y4. 一小时前连序列都没有（服务刚部署）：右边没有值，同样退回绝对门槛。
+  - name: y4_admit_rate_low_with_no_series_an_hour_ago_fires
+    interval: 30s
+    input_series:
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}'
+        values: '_x120 0+6x80'
+      - series: 'order_admissions_total{k8s_namespace_name="oppenheimer",outcome="backpressure"}'
+        values: '_x120 0+24x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderAdmitRateDropped",alertstate="firing"})
+        eval_time: 80m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # y5. 熔断器：t=5m 起 order 的落库熔断器和闸门的熔断器都打开。刚打开时不响，过了各自的 for 之后两条都在响。
+  #     for 分别是 30 秒（critical）和 1 分钟（warning）；用例按规则组的求值间隔走，不去卡这两个数之间的那几十秒。
+  - name: y5_breaker_alerts_fire_after_their_for
+    interval: 15s
+    input_series:
+      - series: 'breaker_state{k8s_namespace_name="oppenheimer",service_name="order",breaker="landing-db-0"}'
+        values: '0x20 1x40'
+      - series: 'breaker_state{k8s_namespace_name="oppenheimer",service_name="order",breaker="stock-gate"}'
+        values: '0x20 1x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertname=~"BreakerOpen|OrderLandingBreakerOpen",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertname=~"BreakerOpen|OrderLandingBreakerOpen",alertstate="firing"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{alertname="BreakerOpen"}'
+            value: 1
+          - labels: '{alertname="OrderLandingBreakerOpen"}'
+            value: 1
+
+  # z1. 库存增量积压：两个副本各自报同一张表的行数（取最大值，不求和）。每个副本 6000 时合计过万但不该响；
+  #     过一万满 5 分钟才响；追上之后恢复。
+  - name: z1_stock_pending_backlog_uses_max_and_waits_5m
+    interval: 30s
+    input_series:
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer",k8s_pod_name="inventory-a"}'
+        values: '6000x20 12000x30 50x20'
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer",k8s_pod_name="inventory-b"}'
+        values: '6000x20 11000x30 50x20'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog",alertstate="firing"})
+        eval_time: 14m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog",alertstate="firing",severity="warning"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 27m
+        exp_samples: []
+
+  # z2. 别的命名空间（e2e 那一套）的积压不算。
+  - name: z2_stock_pending_backlog_ignores_other_namespaces
+    interval: 30s
+    input_series:
+      - series: 'inventory_stock_pending_backlog{k8s_namespace_name="oppenheimer-e2e",k8s_pod_name="inventory-a"}'
+        values: '50000x40'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="InventoryStockPendingBacklog"})
+        eval_time: 15m
+        exp_samples: []
+
+  # 关单前查到已支付（ADR-0049）。两种都要响：序列第一次出现（头一个点就是 3，increase 看不到）、已有的序列又涨了。
+  # 只有别的 outcome 在涨时不响。
+  - name: payment_applied_before_close_first_appearance
+    interval: 30s
+    input_series:
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="no_payment",k8s_pod_name="order-a"}'
+        values: '0+5x120'
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="succeeded",k8s_pod_name="order-a"}'
+        values: '_x40 3x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 19m
+        exp_samples: []
+      - expr: count by (severity) (ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 21m
+        exp_samples:
+          - labels: '{severity="warning"}'
+            value: 1
+      # 15 分钟的窗口过去之后自己消。
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 40m
+        exp_samples: []
+
+  - name: payment_applied_before_close_existing_counter
+    interval: 30s
+    input_series:
+      - series: 'order_close_payment_checks_total{k8s_namespace_name="oppenheimer",service_name="order",outcome="succeeded",k8s_pod_name="order-a"}'
+        values: '3x60 4x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 29m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="OrderPaymentAppliedBeforeClose",alertstate="firing"})
+        eval_time: 32m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+

@@ -121,11 +121,19 @@ type Config struct {
 	// Backlog 是受理端的背压（stockgate.BacklogLimit），零值表示不限制。
 	// MaxWait 必须小于回收任务的宽限期，由调用方保证（见 cmd/order 的配置检查）。
 	Backlog stockgate.BacklogLimit
-	// SubmitPartitions 是 SubmitTopic 的分区数。大于 0 时受理按“这张订单的落库消息会进哪个分区”分队列，
-	// Backlog 的 MaxQueue、MaxStale 是每个分区的上限（stockgate.BacklogLimit 的“按队列计数”，ADR-0036）；
-	// 0 表示不分，两个上限数的是全部占用。它只用来估计订单排在哪条队列里：和 topic 实际的分区数不一致时
-	// 各队列数得不准，订单的受理、落库、回收都不受影响。
+	// SubmitPartitions 是 SubmitTopic 的分区数。大于 0 时：
+	//   - order.submit 按订单的 slot 分区（slot % 分区数，ADR-0044），一个分区里只有一个订单库的订单；
+	//   - 受理按“这张订单的落库消息会进哪个分区”分队列，Backlog 的 MaxQueue、MaxStale 是每个分区的上限
+	//     （stockgate.BacklogLimit 的“按队列计数”，ADR-0036）。
+	// 它必须是订单库个数的整数倍、不超过 slot 数，否则 New 报错：不满足时一个分区里会混进两个库的订单，
+	// 隔离悄悄没了。0 表示不分：消息按 key 的哈希分区，两个上限数的是全部占用（测试用）。
+	// 和 topic 实际的分区数不一致时隔离变差、各队列数得不准，订单的受理、落库、回收都不受影响。
 	SubmitPartitions int32
+	// CloseDelayPartitions 是 CloseDelayTopic 的分区数。大于 0 时延迟关单的消息也按订单的 slot 分区
+	// （和 order.submit 同一个函数，ADR-0044 的“2026-11-30”一节）：一个库不可用时，它的关单消息只占住自己的分区，
+	// 另一个库的订单照常按时关。和 SubmitPartitions 一样必须是订单库个数的整数倍、不超过 slot 数，否则 New 报错。
+	// 0 表示不分，按 key 的哈希分区（测试用）。
+	CloseDelayPartitions int32
 	// GateMemoryWatermarkPercent 是闸门已用内存占上限的百分比到多少就停止受理（ADR-0034），取值 0 到 99。
 	// 零值表示不检查（测试用；cmd/order 给 DefaultGateMemoryWatermarkPercent）。
 	// 它只读 GateMemoryWatcher 存下的采样，没有启动那个组件时等于不检查。
@@ -197,7 +205,9 @@ type Deps struct {
 	Gate      *stockgate.Gate
 	Sender    kafkax.Sender
 	Inventory inventoryv1.InventoryServiceClient
-	IDs       IDGenerator
+	// Payments 可选，超时关单前查支付单用（ADR-0049，见 closecheck.go）。为空时关单前不查，行为和以前一样。
+	Payments PaymentLookup
+	IDs      IDGenerator
 	// Logger 为空时用 slog.Default()。
 	Logger *slog.Logger
 	// OrderCache 可选，GetOrder 的查询缓存（设计文档 7.2.3），用 NewOrderCache 创建。
@@ -225,6 +235,7 @@ type Service struct {
 	gate      *stockgate.Gate
 	sender    kafkax.Sender
 	inventory inventoryv1.InventoryServiceClient
+	payments  PaymentLookup
 	// warmUps 合并对同一组 SKU 的并发预热，见 warmUp。
 	warmUps        singleflight.Group
 	ids            IDGenerator
@@ -242,6 +253,7 @@ type Service struct {
 	cacheNullTTL   time.Duration
 	backlog        stockgate.BacklogLimit
 	submitParts    int32
+	closeParts     int32
 	readMode       ReadMode
 	marks          *readmark.Marks
 	pinTTL         time.Duration
@@ -271,6 +283,8 @@ type Service struct {
 	// replicas 是每个订单库的从库的健康标记（下标是库号），没有配置从库时为空。
 	replicas  []*replicaHealth
 	swReplica *degrade.Switch
+	// shardRead 是每个订单库一个的展示读熔断器（hotRead，ADR-0043）。
+	shardRead []*breaker.Breaker
 	// coldBreaker 保护冷库；coldReady 表示冷库的表已经建好（ArchiveMigrator），coldMigrate 是建表的函数。
 	coldBreaker *breaker.Breaker
 	coldReady   atomic.Bool
@@ -309,6 +323,20 @@ func New(d Deps, cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, t := range []struct {
+		name       string
+		partitions int32
+	}{{"submit", cfg.SubmitPartitions}, {"close delay", cfg.CloseDelayPartitions}} {
+		if t.partitions <= 0 {
+			continue
+		}
+		if d.Store == nil {
+			return nil, fmt.Errorf("service: %s partitions need a store to know the shard layout", t.name)
+		}
+		if err := d.Store.Router().CheckPartitions(int(t.partitions)); err != nil {
+			return nil, fmt.Errorf("service: %s topic: %w", t.name, err)
+		}
+	}
 	if cfg.GateMemoryWatermarkPercent < 0 || cfg.GateMemoryWatermarkPercent > 99 {
 		return nil, fmt.Errorf("service: gate memory watermark must be between 0 and 99 percent, got %d", cfg.GateMemoryWatermarkPercent)
 	}
@@ -329,6 +357,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		gate:           d.Gate,
 		sender:         d.Sender,
 		inventory:      d.Inventory,
+		payments:       d.Payments,
 		ids:            d.IDs,
 		logger:         logger,
 		paymentTimeout: cmp.Or(cfg.PaymentTimeout, DefaultPaymentTimeout),
@@ -338,6 +367,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		eventsTopic:    cmp.Or(cfg.OrderEventsTopic, eventx.OrderEvents),
 		submitTopic:    cmp.Or(cfg.SubmitTopic, eventx.OrderSubmit),
 		submitParts:    cfg.SubmitPartitions,
+		closeParts:     cfg.CloseDelayPartitions,
 		closeTopic:     cmp.Or(cfg.CloseDelayTopic, eventx.OrderCloseDelay),
 		relays:         cfg.Relays,
 		orderCache:     d.OrderCache,
@@ -370,6 +400,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 			MinFailureSpan: cfg.LandingFailureSpan, Now: s.clock, OnChange: s.breakerChanged,
 		})}
 	}
+	s.shardRead = s.newShardReadBreakers(dbs, cfg, cooldown)
 	s.swAdmission = set.Switch(SwitchAdmission, "reject new orders (503); queries, cancellation and payment keep working")
 	s.swAdmission.Watch(s.admissionStatus)
 
@@ -939,17 +970,28 @@ func (s *Service) loadConfirmed(ctx context.Context, orderID int64, display bool
 // 名额只包住读库这一段（包括在连接池上等连接），不包住读闸门、读缓存、读标记：限制的是“查询同时占用多少个
 // 主库连接”，其余步骤不碰主库，算进去只会让名额在没有占用连接的时候也被占着。
 // 从库读不占这个名额：从库有自己的连接池，保护的对象是主库上留给写路径的连接（见 loadDisplayRow）。
+//
+// 经过 hotRead：这个库的展示读熔断器、名额、hotReadTimeout。主库不通时答 ORDER_SHARD_UNAVAILABLE（降级错误），
+// 不答 UNAVAILABLE，理由见 shardread.go。
 func (s *Service) loadDisplayPrimary(ctx context.Context, orderID int64) (*orderv1.Order, bool, error) {
-	release, err := acquire(s.limits.db(s.store.DBOfOrder(orderID)))
-	if err != nil {
-		return nil, false, err
-	}
-	defer release()
-	o, ok, err := s.loadRow(ctx, orderID)
-	if ok && err == nil {
+	const op = "load order"
+	var o *store.Order
+	err := s.hotRead(ctx, s.store.DBOfOrder(orderID), op, func(ctx context.Context) error {
+		var err error
+		o, err = s.store.GetOrder(ctx, orderID)
+		return err
+	})
+	switch {
+	case err == nil:
 		s.readDone(ctx, readFromPrimary, false)
+		return toProto(o), true, nil
+	case errors.Is(err, store.ErrNotFound):
+		return nil, false, nil
+	case errors.Is(err, errReadBusy), isShardReadUnavailable(err):
+		return nil, false, err
+	default:
+		return nil, false, s.internal(ctx, op, err, "order_id", orderID)
 	}
-	return o, ok, err
 }
 
 // loadCold 在热库主库确认没有订单之后查冷库（设计文档 1c 第 6.6 节）。ok 为 false 表示订单不存在。
@@ -1130,6 +1172,18 @@ func (s *Service) CancelOrder(ctx context.Context, req *orderv1.CancelOrderReque
 	// 不先查后改：直接做带前置条件的更新，并发的取消、支付、关单里只有一个能完成转换。
 	// 订单不属于该用户时更新不到任何行，下面按不存在作答。
 	ref := store.OrderRef{OrderID: req.GetOrderId(), UserID: req.GetUserId()}
+	// 取消之前先问支付服务这个订单有没有一笔成功的支付（ADR-0049，见 closecheck.go）：有就先把它记上，
+	// 订单变成已支付，下面的条件更新影响 0 行、答“不可取消”。问不到时答降级错误，不取消。
+	if err := s.settlePaymentBeforeCancel(ctx, ref); err != nil {
+		if errors.Is(err, errPaymentLookup) && ctx.Err() == nil {
+			otelx.SetReason(ctx, errx.ReasonPaymentUnavailable)
+			s.logger.WarnContext(ctx, "cannot check the payment before cancelling, cancel refused",
+				"order_id", req.GetOrderId(), "error", err)
+			return nil, errx.Degraded(errx.ReasonPaymentUnavailable,
+				"cannot verify the payment of order %d right now, retry later", req.GetOrderId())
+		}
+		return nil, s.internal(ctx, "cancel order", err, "order_id", req.GetOrderId())
+	}
 	now := s.now()
 	ev := newEvent(ref, now)
 	ev.Body = &eventv1.OrderEvent_Cancelled{Cancelled: &eventv1.OrderCancelled{}}
@@ -1286,7 +1340,13 @@ func (s *Service) failCreating(ctx context.Context, ref store.OrderRef, reason s
 }
 
 // closeExpired 关闭超时未支付的订单并发 closed 事件。返回是否由本次完成了转换。
+//
+// 关之前先问支付服务这个订单有没有一笔成功的支付（ADR-0049，见 closecheck.go）：有就先把它记上，
+// 订单变成已支付，下面的条件更新影响 0 行；问不到就不关，返回错误。延迟关单和 sweeper 都走这里。
 func (s *Service) closeExpired(ctx context.Context, ref store.OrderRef, now time.Time) (bool, error) {
+	if err := s.settlePaymentBeforeClose(ctx, ref); err != nil {
+		return false, err
+	}
 	ev := newEvent(ref, now)
 	ev.Body = &eventv1.OrderEvent_Closed{Closed: &eventv1.OrderClosed{}}
 	return s.transition(ctx, ev, func(ctx context.Context, tx *store.Tx) (bool, error) {

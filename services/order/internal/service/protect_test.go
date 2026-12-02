@@ -580,16 +580,10 @@ func TestContextErrorMapping(t *testing.T) {
 	t.Run("internal error", func(t *testing.T) {
 		t.Parallel()
 		rec := &recordHandler{}
-		closed := reopen(t, e.dbs[0])
-		if err := closed.Close(); err != nil {
-			t.Fatal(err)
-		}
-		st, err := store.New([]*sql.DB{closed, closed}, e.router)
-		if err != nil {
-			t.Fatal(err)
-		}
-		svc := e.serviceWith(t, func(d *Deps, _ *Config) { d.Store, d.Logger = st, slog.New(rec) })
-		_, err = svc.GetOrder(t.Context(), &orderv1.GetOrderRequest{OrderId: id, UserId: 1})
+		svc := e.serviceWith(t, func(d *Deps, _ *Config) { d.Logger = slog.New(rec) })
+		// 既不是取消、超时，也不是分片的围栏：内部错误。直接调 internal：展示读连不上订单库现在是降级错误
+		// （hotRead，ADR-0043），不再走到这里。
+		err := svc.internal(t.Context(), "op", errors.New("scan order: unexpected column"))
 		wantErr(t, err, codes.Internal, "")
 		rec.wantLogs(t, 1, 0)
 	})

@@ -16,13 +16,14 @@
 #   monitoring.sh alertmanager      Alertmanager 的配置（deploy/cluster/monitoring/alertmanager/）：路由、分组、抑制、Telegram 的模板。
 #                                   做成 Secret alertmanager-oppenheimer，Alertmanager 自己重新加载，不重启。Telegram 的 token 和会话号
 #                                   从仓库根目录的 .env 读（TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID，不入库）；没有就只发 webhook。
-#                                   AGENT_WEBHOOK=1 时两个接收端多发一份给诊断 Agent（默认不发，Agent 没在跑时会发送失败）。
+#                                   .env 里 AGENT_WEBHOOK=1 时两个接收端多发一份给诊断 Agent（没写或 0 就不发，Agent 没在跑时会发送失败）；
+#                                   命令行上的环境变量 AGENT_WEBHOOK 优先于 .env，用来临时覆盖一次。
 #                                   下发前先 amtool check-config（要 make amtool）。kps 会先调用它（Secret 要先于 Alertmanager 存在）
 #   monitoring.sh alertsink         告警的 webhook 接收端（Deployment alertsink，只打日志、记数；chaos 镜像，仓库里没有就构建）
 #   monitoring.sh agent             诊断 Agent（设计文档 3d，Deployment agent，services/agent；镜像仓库里没有就构建）：只读的 RBAC、存诊断记录的卷、
 #                                   Secret agent-llm（.env 里的 ANTHROPIC_API_KEY、DEEPSEEK_API_KEY 等，
 #                                   一个都没有就不建，Agent 照常起来但每次诊断都以 api_error 结束）；模型的后端由 .env 的 AGENT_PROVIDER、AGENT_MODEL 选。
-#                                   不在 up 里。Alertmanager 的第二个 webhook 地址要另外打开：AGENT_WEBHOOK=1 monitoring.sh alertmanager
+#                                   不在 up 里。Alertmanager 的第二个 webhook 地址要另外打开：.env 里写 AGENT_WEBHOOK=1，再 monitoring.sh alertmanager
 #   monitoring.sh alerts            只读：Alertmanager 里现在的告警（含被抑制、被静默的）
 #   monitoring.sh silence '<匹配>' <时长> '<原因>'
 #                                   加一条静默，例如 silence 'alertname=ProbeNoData' 2h '正式压测，探针停了'；多个匹配用空格分开。
@@ -125,7 +126,16 @@ cmd_alertmanager() {
     return 1
   fi
   # AGENT_WEBHOOK=1 时 Alertmanager 的两个接收端多发一份给 Agent（见 alertmanager.yaml 的 agent-begin）；
-  # 没设就去掉那一段：Agent 没在跑时 Alertmanager 会一直发送失败，还会为此自己报警。环境变量由 alertmanager-test.sh 读。
+  # 不是 1 就去掉那一段：Agent 没在跑时 Alertmanager 会一直发送失败，还会为此自己报警。
+  # 值从 .env 读，所以重跑这一步（包括 up）不会把开关悄悄改回去；命令行上的环境变量优先，用来临时覆盖一次。
+  # 导出给 alertmanager-test.sh --render 读。
+  local agent_webhook="${AGENT_WEBHOOK:-$(dotenv AGENT_WEBHOOK)}"
+  agent_webhook="${agent_webhook:-0}"
+  if [[ "$agent_webhook" != 0 && "$agent_webhook" != 1 ]]; then
+    echo "AGENT_WEBHOOK must be 0 or 1 (got '$agent_webhook'; check .env)" >&2
+    return 1
+  fi
+  export AGENT_WEBHOOK="$agent_webhook"
   "$ROOT/scripts/alertmanager-test.sh" >/dev/null || {
     echo "alertmanager config check failed; run make alertmanager-test to see why" >&2
     return 1
@@ -224,8 +234,8 @@ cmd_agent() {
     kubectl -n "$NS" rollout restart deployment/agent >/dev/null
   fi
   kubectl -n "$NS" rollout status deployment/agent --timeout=3m
-  echo "==> to send alerts to the agent, enable the second webhook address:"
-  echo "    AGENT_WEBHOOK=1 scripts/cluster/monitoring.sh alertmanager"
+  echo "==> to send alerts to the agent, set AGENT_WEBHOOK=1 in .env, then run:"
+  echo "    scripts/cluster/monitoring.sh alertmanager"
 }
 
 # amtool 在 Alertmanager 的容器里就有，经 kubectl exec 用它，不用端口转发。

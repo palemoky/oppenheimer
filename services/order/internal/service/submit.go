@@ -19,6 +19,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/services/order/internal/archive"
 	"github.com/palemoky/oppenheimer/services/order/internal/store"
@@ -71,6 +72,13 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 		// 节点号的租约续不上（租约所在的订单库不可用，ADR-0028）：什么都还没发生，按“落不了库”降级，
 		// 不是内部错误。续租成功后自动恢复。
 		s.logger.WarnContext(ctx, "order id lease expired, rejecting admission", "user_id", userID)
+		return nil, admissionFailed(ctx, errLandingUnavailable)
+	}
+	if errors.Is(err, idgen.ErrClockMovedBackwards) {
+		// 本机时钟被往回拨了（NTP 校时、虚拟机暂停恢复）：发号器在时钟走回上一次发号的毫秒之前不发号。
+		// 和租约过期一样，什么都还没发生、这个副本自己会好，按“落不了库”降级，让客户端带同一个幂等键重试
+		// （多半落到另一个副本）。答内部错误的话是 500，还算成本服务的故障。2026-12-01 时钟偏移的实验（K2）后改的。
+		s.logger.WarnContext(ctx, "clock moved backwards, rejecting admission", "user_id", userID, "error", err)
 		return nil, admissionFailed(ctx, errLandingUnavailable)
 	}
 	if err != nil {
@@ -258,16 +266,46 @@ func (s *Service) abandon(ctx context.Context, orderID int64) (r stockgate.ReapR
 	return r, err
 }
 
+// submitPartition 返回这张订单的 order.submit 消息发到哪个分区：订单的 slot 对分区数取模（ADR-0044）。
+// 没有配置分区数时 ok 为 false，消息按 key 的哈希分区。
+//
+// 库号是 slot 对库数取模，分区数是库数的整数倍（New 里核对），所以“分区 % 库数 == 库号”：一个分区里只有一个库的订单。
+// 一个库不可用时它的落库消息原地重试（ADR-0021），停住的只是它自己的分区，另一个库的订单不排在它们后面。
+//
+// 订单落到哪个库只看订单号，不看消息在哪个分区：这个映射错了（滚动更新期间新旧两种算法并存、topic 的分区数被改过）
+// 只是隔离变差，不会落错库。
+func (s *Service) submitPartition(orderID int64) (partition int32, ok bool) {
+	if s.submitParts <= 0 {
+		return 0, false
+	}
+	return sharding.OrderPartition(orderID, s.submitParts), true
+}
+
+// closePartition 返回这张订单的延迟关单消息发到哪个分区，和 submitPartition 同一个算法，分区数是 order.close.delay 的。
+// 没有配置分区数时 ok 为 false。
+//
+// 为什么关单的消息也要跟着库走：一个库不可用时它的关单消息留在原地重试、不进死信（ADR-0021，没有重试上限），
+// 一直占着它所在的 lane；按 key 的哈希分区时两个库的消息排在同一条 lane 里，好库的订单到了支付时限关不掉，
+// 只能等 sweeper。按库分区之后被占住的只是坏库自己的分区。
+// 延迟消费者要求“分区内的到期时间随位点递增”，这里不受影响：所有消息的延迟相同，只是换了分到哪个分区的规则。
+func (s *Service) closePartition(orderID int64) (partition int32, ok bool) {
+	if s.closeParts <= 0 {
+		return 0, false
+	}
+	return sharding.OrderPartition(orderID, s.closeParts), true
+}
+
 // landingQueue 返回这张订单在闸门里排哪一条落库队列：它的 order.submit 消息会进的分区号。
 // 没有配置分区数时返回空串，背压不分队列。
 //
-// 消息还没有发（先扣库存、后发消息），所以是算出来的：key 和 publish 用的是同一个（eventx.OrderKey），
-// 分区按 Producer 的算法算（kafkax.PartitionOf）。算错了只影响背压数哪条队列，见 Config.SubmitPartitions。
+// 和 publish 用同一个函数（submitPartition）。一条队列里只有一个库的订单，所以背压也是按库隔离的：
+// 一个库落不动时，满的是它自己的队列，被拒绝的只是它的订单。
 func (s *Service) landingQueue(orderID int64) string {
-	if s.submitParts <= 0 {
+	p, ok := s.submitPartition(orderID)
+	if !ok {
 		return ""
 	}
-	return strconv.Itoa(int(kafkax.PartitionOf(eventx.OrderKey(orderID), s.submitParts)))
+	return strconv.Itoa(int(p))
 }
 
 // publish 在一次 Send 里发出 order.submit 和 order.close.delay。
@@ -294,9 +332,12 @@ func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items 
 	if err != nil {
 		return err
 	}
+	partition, pinned := s.submitPartition(req.OrderID)
+	due := kafkax.NewDelayRecord(s.closeTopic, key, dueValue, expire)
+	due.Partition, due.PinPartition = s.closePartition(req.OrderID)
 	errs, err := s.sender.Send(ctx,
-		kafkax.Record{Topic: s.submitTopic, Key: key, Value: value},
-		kafkax.NewDelayRecord(s.closeTopic, key, dueValue, expire),
+		kafkax.Record{Topic: s.submitTopic, Key: key, Value: value, PinPartition: pinned, Partition: partition},
+		due,
 	)
 	if err == nil {
 		return nil

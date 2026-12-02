@@ -15,8 +15,8 @@
 #
 # 占位符 __TELEGRAM_CHAT_ID__ 由脚本从仓库根目录的 .env（不入库）填。.env 里没有 Telegram 的两个变量时，
 # 脚本把 “# telegram-begin” 到 “# telegram-end” 之间的行删掉：critical 也只发 webhook，其余照常。
-# 发给 Agent 的第二个地址同理：只有环境变量 AGENT_WEBHOOK=1 时才保留 “# agent-begin” 到 “# agent-end” 之间的行
-#（AGENT_WEBHOOK=1 scripts/cluster/monitoring.sh alertmanager）。Agent 没部署时下发它，Alertmanager 会一直发送失败，
+# 发给 Agent 的第二个地址同理：只有 AGENT_WEBHOOK=1 时才保留 “# agent-begin” 到 “# agent-end” 之间的行
+#（写在 .env 里，再 scripts/cluster/monitoring.sh alertmanager）。Agent 没部署时下发它，Alertmanager 会一直发送失败，
 # 还会为此自己报警。send_resolved: false：Agent 只诊断正在响的告警，恢复通知不触发诊断。
 global:
   # 告警规则不再报某条告警之后多久算它恢复了。Prometheus 每次都带 EndsAt，这个值实际只对别的来源有用，留默认。
@@ -93,6 +93,9 @@ inhibit_rules:
     equal: [instance]
   - source_matchers: [alertname = "ServerDiskCritical"]
     target_matchers: [alertname = "ServerDiskLow"]
+    equal: [instance]
+  - source_matchers: [alertname = "NodeMemoryAvailableCritical"]
+    target_matchers: [alertname = "NodeMemoryAvailableLow"]
     equal: [instance]
 
   # ---- 上游坏了，下游的不用再报 ----

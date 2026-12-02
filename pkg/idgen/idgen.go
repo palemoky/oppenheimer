@@ -92,6 +92,9 @@ func New(workerID int64, opts ...Option) (*Generator, error) {
 	return g, nil
 }
 
+// WorkerID 返回这个 Generator 的节点号。
+func (g *Generator) WorkerID() int64 { return g.workerID }
+
 // Next 生成一个 ID，其基因取自 shardKey 的低 6 位。
 func (g *Generator) Next(shardKey int64) (int64, error) {
 	g.mu.Lock()
@@ -156,6 +159,9 @@ func GeneOf(shardKey int64) int64 { return shardKey & geneMask }
 
 // Gene 返回 ID 中嵌入的基因。
 func Gene(id int64) int64 { return id & geneMask }
+
+// WorkerOf 返回 ID 里的节点号。排查“这个号是哪个进程、从哪个库的租约表租的号发的”时用。
+func WorkerOf(id int64) int64 { return id >> workerShift & MaxWorkerID }
 
 // LowerBound 返回生成时间不早于 t 的 ID 的下界：时间早于 t 的 ID 都小于它，其余的都不小于它。
 // t 早于 Epoch 时返回 0。用来把“早于某个时间”换成主键上的范围条件（归档的截止点、按时间分区的边界）。

@@ -167,7 +167,7 @@ func New(cfg Config) (*Pipeline, error) {
 			TimestampStringLocation: time.UTC,
 			HeartbeatPeriod:         5 * time.Second,
 			ReadTimeout:             30 * time.Second,
-			// 断线后 go-mysql 自己从上一个完整事务重连；连续失败这么多次就报错退出，交给进程重启。
+			// 断线后 go-mysql 自己从上一个完整事务重连；连续失败这么多次就报错返回，由监督者（Supervisor）新建一次运行。
 			MaxReconnectAttempts: 10,
 			Logger:               goMySQLLogger(logger),
 		},
