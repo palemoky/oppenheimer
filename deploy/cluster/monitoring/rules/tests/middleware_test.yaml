@@ -206,6 +206,10 @@ tests:
   - name: replica_metrics_missing_fires
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
@@ -228,6 +232,10 @@ tests:
   - name: replica_metrics_missing_second_replica
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x80'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
@@ -247,6 +255,10 @@ tests:
   - name: replica_metrics_never_existed
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
         values: '0x80'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
@@ -258,10 +270,37 @@ tests:
           - labels: '{alertname="MySQLReplicaMetricsMissing", cluster="mysql-order-0"}'
             value: 1
 
+  # mysql-main 的从库（2026-12-02 加的）不报了：标签指出是 mysql-main，两个订单库不响。
+  - name: replica_metrics_missing_mysql_main
+    interval: 1m
+    input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x10'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x10'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
+        values: '1x80'
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-1",instance="mysql-order-1-1"}'
+        values: '1x80'
+    promql_expr_test:
+      - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaMetricsMissing",alertstate="firing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{alertname="MySQLReplicaMetricsMissing", cluster="mysql-main"}'
+            value: 1
+
   # 主库切到了序号 1，从库是序号 0（2026-12-01 两次切换演练都是这个样子）：复制的指标由 mysql-order-1-0 报，不响。
   - name: replica_metrics_follow_the_role_after_switchover
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x80'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
@@ -283,6 +322,10 @@ tests:
   - name: replica_metrics_present_silent
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x80'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
@@ -300,6 +343,10 @@ tests:
   - name: replica_stopped_but_status_present_silent
     interval: 1m
     input_series:
+      - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '0x80'
+      - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-main",instance="mysql-main-1"}'
+        values: '1x80'
       - series: 'mysql_slave_status_seconds_behind_source{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'
         values: '0x10'
       - series: 'mysql_slave_status_replica_sql_running{job="mysql",cluster="mysql-order-0",instance="mysql-order-0-1"}'

@@ -619,14 +619,25 @@
     - **⑦订单库 0 的从库**：删 PVC（主人当场同意，在 uncordon 之前）、CLONE 重建，约 100 秒就绪。`mysql-main` 的崩溃恢复不到 30 秒。
     - **⑧告警**：K5 的那一串加上 `KubeNodeNotReady`（3 分 21 秒，critical，带节点名）、`MeshConcurrencyLimitOverflow`、三个常驻核对的 `*CheckStalled`、`OrderAdmitRateDropped`（14 分 40 秒才响）。`TargetDown` 11 分钟。结束时只剩 Watchdog。
     - **和 K5 一样的**：单副本期间按地址限流的 429 从每秒 170 涨到 370（放过去的每秒 200）。这次它不影响结论：下单本来就全停。
+    - **gateway、order 的替身为什么没有调度上（2026-12-02 主人让查的）**：调度器报的是 `Insufficient cpu`。`k3s-agent-1` 当时 requests 的余量约 1.7 核；含边车的 requests 是 gateway 1100m、order 950m、inventory 700m、payment 和 orderindex 各约 250m。三个小的先放了进去（约 1.2 核），剩下约 0.5 核放不下那两个大的。五个服务都没有 `priorityClassName`，调度器不会为谁抢占。结果是最要紧的两个服务在节点不在期间没有冗余。**没有改**；要改的话是给 gateway、order 一个比另外三个高的优先级（被抢占的是 payment、orderindex 这些能晚一点回来的）。
     - **值得想的（都没有改）**：a. `mysql-main` 是单点，这次量到的代价是 16 分钟全停、靠人等；给它加从库是不是值得，是阶段外的架构问题；b. `OrderAdmitRateDropped` 14 分 40 秒才响，下单全停这件事最早是由 `OrderLandingBreakerOpen` 和下单可用性的快速燃烧报的（2 分半到 3 分钟）；c. 查库存在库不在时全部 503，缓存只挡得住有效期内的那一会儿，要不要在库不通时放宽成“答过期的值”；d. gateway、order 的替身为什么没有调度到 `k3s-agent-1`。
     - 记录在 `tmp/p4-k5b-poweroff/` 和 `tmp/k6/p4-k5b-poweroff/`（不入库）。SKU 用到 13743。
-- [ ] **K7 验 ADR-0056：order 到订单库 0 主库的包全丢 3 分钟**（2026-12-02 登记；主人当天对“上线 ADR-0056，稳态压测下对一个订单库主库丢包来验”回了“可以按照你的建议做”）。分两步。
+- [x] **K7 验 ADR-0056：order 到订单库 0 主库的包全丢 3 分钟**（2026-12-02 登记并做了，结果在本项最后一条；主人当天对“上线 ADR-0056，稳态压测下对一个订单库主库丢包来验”回了“可以按照你的建议做”）。分两步。
   - **第一步（做了，2026-12-02 02:32 UTC，不动任何业务流量）**：`pkg/mysqlx/internal/blackhole` 这个小工具在 `k3s-agent-2` 上以 `nobody` 运行，对订单库 0 的从库开三条连接，然后用一条 iptables 规则只丢这个用户发往那个 Pod 的包（`OUTPUT -d <Pod 地址> --dport 3306 -m owner --uid-owner nobody -j DROP`，43 秒后删，另有 120 秒自动撤的定时器）。量到：经 `mysqlx` 的、黑洞之前已经在等结果的连接 **9.4 秒**报错（keepalive）；经 `mysqlx` 的、黑洞之后才发语句的连接 **11.4 秒**报错（`TCP_USER_TIMEOUT`）；用驱动默认设置的对照连接到 40 秒观察期结束还挂着（按默认的 keepalive 要 150 秒）。第一次运行工具没拿到 DSN（`sudo -E` 被忽略），什么都没连上，改成 `--preserve-env=DSN` 重跑的。
   - **第二步（系统级，上线之后做）**：五个服务加 cdc 滚动到带 ADR-0056 的镜像。带账本的 mixed 570 请求/秒 20 分钟（`RUN_ID=p4-k7-blackhole`，SKU 13744 到 13763），第 8 分钟用 Chaos Mesh 的 NetworkChaos 让两个 order 副本发往 `mysql-order-0-0` 的 Pod 地址的包 100% 丢 3 分钟（`externalTargets`，只动 order 的出向，对象建在 `chaos-mesh`、选的是 `oppenheimer` 里的 order；MySQL 自己、别的服务、cdc、复制都不受影响），到点 Chaos Mesh 自己撤。
     - 假设：①库 0 对 order 来说是黑洞：建连 5 秒超时，租约约 20 秒后过期，落库熔断器打开，**库 0 的用户下单 503 `ORDER_LANDING_UNAVAILABLE`、查订单 503，库 1 的用户全程照常下单和查询**（下单约每秒 21 单，没有 `BACKLOGGED` 的 429）；②order 的日志里和库 0 有关的错误在注入后约 11 秒内就出现 `invalid connection`、`connection timed out`，没有哪一条调用等过 15 秒才返回；`order.submit` 的消费组不丢分区，库 1 的分区一直在落库；③3 分钟里不重启任何 Pod，边车不摘 order（它答的是降级）；④撤掉后几秒内租约续上、熔断器合上，库 0 的下单恢复，积压的落库和关单追上；⑤告警：`OrderLandingBreakerOpen`、`BreakerOpen`、下单可用性的快速燃烧；`MySQLDown` 不响（库是好的，exporter 连得上）；⑥`wait-quiet`、对账、`load verify` 全过。
     - 这一步验不到的：K5 的那个卡住要“在途的 `COMMIT`”和“分区丢了”两件事同时发生，这里造不出后者（Kafka 是好的）。丢分区时取消 handler 只有单元测试。
     - 影响：库 0 的用户 3 分钟不能下单、查单。撤：删 NetworkChaos 对象（或者等它到期）。
+  - **第二步的结果（2026-12-02，压测 02:37:36 到 02:57:39 UTC，`RUN_ID=p4-k7-blackhole`；五个服务 `e609a17-p4`、cdc `e609a17`，02:36 滚动完）**。`wait-quiet`、对账（差异 0）、`load verify`（36723 单）都过；254 张受理了没落库、占用被回收。
+    - **第一次注入（02:45:36 到 02:48:36）没有任何效果，是主会话把目标写错了**：`externalTargets` 写的是 Pod 的地址，而 order 连的是 Service 的虚拟地址（`mysql-order-0-primary`），包离开 Pod 的网卡时目的地址还是虚拟地址（DNAT 在节点上做），Chaos Mesh 在 Pod 里按地址匹配的规则碰不到。对象的状态是 `AllInjected=True`，下单照常、没有一个 5xx。**用 `externalTargets` 对着一个经 Service 访问的依赖丢包，要写 Service 的 ClusterIP。**
+    - **第二次注入（02:49:30 到 02:52:30，目标加上 ClusterIP）**：
+      - ①成立：库 0 的用户查订单 2 秒内开始 503（读的熔断器），下单在租约过期后（02:49:55，注入后 25 秒）全部 503 `ORDER_LANDING_UNAVAILABLE`；**库 1 的用户全程照常**，下单稳定在每秒约 20 单（平时 42 的一半），没有 `BACKLOGGED`。
+      - ②成立：日志（头一分钟的从 Loki 取的，容器日志已经轮转掉了）里和库 0 有关的错误从注入后 2 秒开始，都是 `dial ... i/o timeout`（5 秒的建连超时）和 `context deadline exceeded`；**注入后 12.8 秒有一条 `outbox: fetch: invalid connection`**，是注入时在途、不带时限的一次调用被 keepalive 断掉的，和第一步量到的 9 到 11 秒对得上。没有哪条调用拖过 15 秒。`order.submit` 的消费组没有丢分区。
+      - ③成立：没有 Pod 重启，边车没有摘 order。
+      - ④成立：撤掉后约 25 秒 5xx 归零（02:52:56），下单回到每秒 42。
+      - ⑤告警比估的慢：`BreakerOpen` 注入后 2 分 11 秒、`OrderLandingBreakerOpen` 2 分 41 秒（它们的 `for` 是 2 分钟），下单可用性的快速燃烧到撤掉之后 40 秒才响（3 分 40 秒）。`MySQLDown` 没有响，对。**一个库对一个服务不通 3 分钟，最早的通知是 2 分多钟之后。**
+    - **没有验到的**（登记时写了）：丢分区时取消在途 handler 仍然只有单元测试。
+    - 目标命名空间里留着两个 `PodNetworkChaos` 对象（空的，Chaos Mesh 的痕迹，`chaos/README.md` 说过）；命名空间的注入注解去掉了。记录在 `tmp/p4-k7-blackhole/`、`tmp/k6/p4-k7-blackhole/`、`tmp/p4-after-k5/blackhole.out`。SKU 用到 13763。
 - [ ] **K6 叠加三种**（清单里“综合”的三项，顺带是 B5 留下来的“热 key”）。脚本一次只支持一个进行中的运行，这三个都用第三档的做法手工做（不进场景池），不改脚本。用的都是已经单独做过、主人知道内容的故障
   - a. **秒杀期间叠加**：秒杀压测（所有人抢一个 SKU，4000 请求/秒，在 3b 量到的拐点以下）卖到一半时切断闸门 Redis 的主节点（T2 的做法）。T2 的结论是“这个流量下窗口小到没撞上”，这次每秒的预扣多两个数量级，是超卖的真考验；同时看单个 key 的流量集中在闸门和缓存的一个分片上是什么样（`redis-cli --hotkeys` 要 LFU，缓存是 LRU，用不了，换别的办法找）。秒杀的 k6 脚本带不带账本没有核对，**先读脚本**；不带的话靠对账和库存的恒等式
   - b. **发布期间叠加**：稳态压测下滚动重启五个服务（`kubectl rollout restart`，一次一个副本、`maxUnavailable: 0`），滚到一半时停一个 Kafka broker（T1 的做法）。两件事单独做都是零失败，假设叠起来还是零失败

@@ -1,6 +1,6 @@
 # 路线图
 
-状态标记：⬜ 未开始 · 🟡 进行中 · ✅ 完成。阶段号就是建议的先后（2026-11-18 重新编过号，旧号的对照见 PROGRESS.md 的计划变更记录）。当前断点见 [PROGRESS.md](PROGRESS.md)。
+状态标记：⬜ 未开始 · 🟡 进行中 · ✅ 完成。阶段号就是建议的先后（2026-11-18 重新编过号，旧号的对照见 [progress/plan-changes.md](progress/plan-changes.md)）。当前断点见 [PROGRESS.md](PROGRESS.md)。
 
 | 阶段 | 内容 | 运行位置 | 计划文件 | 状态 |
 |---|---|---|---|---|
