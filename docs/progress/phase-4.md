@@ -5,6 +5,20 @@
 
 ## 按时间的断点（4a、4b，2026-11-24 到 12-02）
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-02 03:35 UTC 被改写之前的那一版）
+
+**写于 2026-12-02 约 02:30 UTC（K5b 之后）。之后还有三个提交和一批没提交的改动，这里没有断点记录，见本节最后。**
+
+- **K5、K5b（两个工作节点各强制断电 15 分钟）做完了，数据都没有丢。** 结果在计划文件 K5、K5b 的“结果”。K5b 里 `mysql-main` 是单实例，下单和支付全停了 16 分钟，库回来后 17 秒自己恢复。
+- **同一天按主人说的还做了**：节点失联的告警（`KubeNodeNotReady`，2 分钟、critical）、切换手册的修订、cdc 的监督者（[ADR-0055](adr/0055-cdc-pipeline-supervisor.md)，已上线，K5b 里验了）。
+- **[ADR-0056](adr/0056-dead-peer-detection-and-abort-on-lost-partitions.md)（落库卡在断电的主库上）写了、测试过了，没有构建镜像、没有上线。** `pkg/mysqlx` 调紧 keepalive 加 `TCP_USER_TIMEOUT`，对端断电约 11 秒报错；`pkg/kafkax` 丢分区时取消在途 handler。上线要滚动五个服务加 cdc、recon。
+
+**02:30 之后、从 `git log` 和计划文件看到的（没有人在这里写过断点，接手时先核对）**：
+
+- `af81716`：`cdc.pipeline.failures` 的告警加了。有没有下发到集群没有记录。
+- `131e5f3`、`e609a17`：K7 登记了（主人对“上线 ADR-0056，稳态压测下对一个订单库主库丢包来验”回了“可以按照你的建议做”），**K7 第一步做了**（02:32 UTC，小工具 `pkg/mysqlx/internal/blackhole`：经 `mysqlx` 的连接 9.4 秒和 11.4 秒报错，默认设置的对照连接 40 秒还挂着）。
+- **工作区有没提交的改动**（2026-12-02 03:10 UTC 还在变，另一个会话正在做）：给 `mysql-main` 加从库（[ADR-0057](adr/0057-mysql-main-replica.md)、`deploy/cluster/mysql/mysql-main.yaml`、`mysqld-exporter.yaml`、`rules/middleware.yaml` 和它的测试、`scripts/cluster/cluster.env`、`docs/infra/mysql-switchover.md`）。做到哪一步、动没动集群，由那个会话收尾时写在这里。
+
 - **并行线（2026-11-30 起）：阶段 10 的独立部分（10a）和 4b 同时做**，在 MacBook 上开发（主人定的，不和 Mac mini 上的压测抢资源），分支 `phase-10a`。它的断点不写在本文件里，写在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群，MacBook 上不做任何集群操作。设计和 ADR-0046 主人 2026-11-30 确认了。原因和划分见“计划变更记录”2026-11-30 的一条。4b 的进度从下一条看起。
 
 - **现在（2026-12-02 约 02:30 UTC，这一条最新；新会话从这里开始）**：**K5、K5b（两个工作节点各强制断电 15 分钟）都做完了、勾了，数据都没有丢。按主人这一天说的，还做了：节点失联的告警、切换手册、cdc 的监督者（ADR-0055，已上线并在 K5b 里验了）、落库卡住的两条修复（ADR-0056，写了、测试过了，没有上线）。都提交推送了（看 `git log`；CI 看 `gh pr checks 22`）。**

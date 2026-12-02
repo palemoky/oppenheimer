@@ -15,49 +15,48 @@
 |---|---|
 | 阶段 | 4b（故障实验），在做 B6 的 K 系列。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
 | 分支 | `phase-4b`，draft PR #22（CI 看 `gh pr checks 22`） |
-| 做完的 | K1 到 K5、K5b 都勾了；K7 做了第一步 |
-| 没做的 | K7 第二步、K6、第一和第二档的盲测 |
+| 做完的 | K1 到 K5、K5b、K7 都勾了 |
+| 没做的 | K6、第一和第二档的盲测 |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-02 约 02:30 UTC（K5b 之后）。之后还有三个提交和一批没提交的改动，这里没有断点记录，见本节最后。**
+**写于 2026-12-02 约 03:35 UTC。都提交推送了（最后一个功能提交 `e4b3049`，之后是文档提交）。**
 
-- **K5、K5b（两个工作节点各强制断电 15 分钟）做完了，数据都没有丢。** 结果在计划文件 K5、K5b 的“结果”。K5b 里 `mysql-main` 是单实例，下单和支付全停了 16 分钟，库回来后 17 秒自己恢复。
-- **同一天按主人说的还做了**：节点失联的告警（`KubeNodeNotReady`，2 分钟、critical）、切换手册的修订、cdc 的监督者（[ADR-0055](adr/0055-cdc-pipeline-supervisor.md)，已上线，K5b 里验了）。
-- **[ADR-0056](adr/0056-dead-peer-detection-and-abort-on-lost-partitions.md)（落库卡在断电的主库上）写了、测试过了，没有构建镜像、没有上线。** `pkg/mysqlx` 调紧 keepalive 加 `TCP_USER_TIMEOUT`，对端断电约 11 秒报错；`pkg/kafkax` 丢分区时取消在途 handler。上线要滚动五个服务加 cdc、recon。
-
-**02:30 之后、从 `git log` 和计划文件看到的（没有人在这里写过断点，接手时先核对）**：
-
-- `af81716`：`cdc.pipeline.failures` 的告警加了。有没有下发到集群没有记录。
-- `131e5f3`、`e609a17`：K7 登记了（主人对“上线 ADR-0056，稳态压测下对一个订单库主库丢包来验”回了“可以按照你的建议做”），**K7 第一步做了**（02:32 UTC，小工具 `pkg/mysqlx/internal/blackhole`：经 `mysqlx` 的连接 9.4 秒和 11.4 秒报错，默认设置的对照连接 40 秒还挂着）。
-- **工作区有没提交的改动**（2026-12-02 03:10 UTC 还在变，另一个会话正在做）：给 `mysql-main` 加从库（[ADR-0057](adr/0057-mysql-main-replica.md)、`deploy/cluster/mysql/mysql-main.yaml`、`mysqld-exporter.yaml`、`rules/middleware.yaml` 和它的测试、`scripts/cluster/cluster.env`、`docs/infra/mysql-switchover.md`）。做到哪一步、动没动集群，由那个会话收尾时写在这里。
+- **K7 做完了、勾了：[ADR-0056](adr/0056-dead-peer-detection-and-abort-on-lost-partitions.md) 上线并验了。** 五个服务 `e609a17-p4`、cdc `e609a17`。节点上量到黑洞连接 9.4 秒、11.4 秒报错（对照 40 秒还挂着）；稳态压测下 order 到订单库 0 主库的包全丢 3 分钟，库 1 全程照常，撤掉 25 秒恢复，对账和 `load verify` 都过。丢分区时取消 handler 仍然只有单元测试。结果在计划文件 K7。
+- **`mysql-main` 加了从库（[ADR-0057](adr/0057-mysql-main-replica.md)）**：一主一从、半同步、手工切换；为放下它 `k3s-agent-1` 加到 15 GiB（计划内的节点重启）。上线时主库重启 22 秒。过程在 ADR 最后一节。**切换没有在它上面演练过。**
+- `cdc.pipeline.failures` 的告警 `CDCPipelineFailing` 写了并下发了；两个闸门实例卷里坏的 AOF 删了。
+- **gateway、order 的替身在 K5b 里没调度上**：是 CPU 的 requests 不够，没有优先级所以不抢占。没有改，写在计划文件 K5b 的结果里。
+- **一件要主人知道的**：提交 `e4b3049` 用的是 `git add -A`，把当时工作区里另一个会话还没提交的改动（本文件拆成 `progress/`、`AGENTS.md` 的相应几行）一起提交并推送了，提交信息里没有提到它们。内容没有动。
 
 ## 等主人定的
 
-- K5b 的“值得想的”（计划文件 K5b 最后）：`OrderAdmitRateDropped` 14 分 40 秒才响；查库存在库不通时全部 503；gateway 和 order 的替身为什么没调度上。（第四条“`mysql-main` 单点”看上面没提交的改动。）
-- K5 留下的：盲测的池里要不要加丢包的场景。
+- `mysql-main` 的计划内切换演练一次（手册第一节，写入停几秒）：验 inventory、payment、orderindex 跟着 Service 走。
+- 给 gateway、order 一个比另外三个服务高的优先级（计划文件 K5b 的结果）。
+- K5b“值得想的”里剩下的：`OrderAdmitRateDropped` 14 分 40 秒才响；查库存在库不通时全部 503。
+- K7 带出来的：一个库对一个服务不通，最早的通知要 2 分多钟（两条熔断器告警的 `for` 是 2 分钟）。
+- 盲测的池里要不要加丢包的场景（做的话 `externalTargets` 要写 Service 的 ClusterIP，K7 的教训）。
 - K6 的三种叠加每一项都要单独同意。
 
 ## 下一步
 
-1. 核对上面“02:30 之后”的三条，把 `mysql-main` 从库这件事的断点补进本文件。
-2. **K7 第二步**：五个服务加 cdc 滚动到带 ADR-0056 的镜像，再按计划文件 K7 登记的做法注入（`RUN_ID=p4-k7-blackhole`，SKU 13744 到 13763）。压测前 `services.sh probe-stop`、`make down`。
-3. K6（叠加三种）。
-4. 第一、二档的盲测（主人要有整块时间）。
-5. 12 月 3 日前后看订单库内存的基线（12 月 2 日五个 MySQL 实例全部重启过，基线从那天重新算）。
-6. 阶段 6：Agent 的轮数上限和提示词。
+1. 主人定上面几条。
+2. K6（叠加三种）。
+3. 第一、二档的盲测（主人要有整块时间）。
+4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例都重启过，基线从那天重新算）。
+5. 阶段 6：Agent 的轮数上限和提示词。
 
 ## 集群现在
 
-**2026-12-02 02:25 UTC 看的；上面没提交的改动如果已经下发，`mysql-main` 这一行就不对了。**
+**2026-12-02 03:28 UTC 看的。**
 
-- 三个节点 Ready，没有不正常的 Pod，只有 Watchdog 在响。探针起着，压测停了，本机 compose 起着。
-- **镜像**：cdc `0c75588`；order、gateway `e364eab-p4`；inventory、payment、orderindex `d249525-p4`；agent `2ad4fab`。告警规则和 kps 是 `c58075b` 时仓库的样子。
-- **MySQL**：两个订单库主库在序号 0、半同步 ON。`mysql-order-0-1`、`mysql-order-1-1` 的盘是 12 月 2 日新 CLONE 的。`mysql-main-0` 单实例。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`，顶掉了最旧的一份）。
-- **Redis**：闸门主库是 `redis-gate-0`（以前是 `-1`）；两个闸门实例的卷里各有一个 `broken-20261202/`（坏的 AOF，各约 100M，没有删）。缓存主库 0、1、2 分在三个节点。
-- **分布**：五个服务各两个副本、分在两个工作节点；入口 Envoy 两个工作节点各一个；cdc 在 `k3s-agent-2`；istiod 在 `k3s-agent-1` 和 `k3s-server`；KEDA 在 `k3s-agent-1`。
-- **SKU 下次从 13744 起**（K7 第二步登记用 13744 到 13763）。
+- 三个节点 Ready（`k3s-agent-1` 03:22 重启过，现在 15 GiB），没有不正常的 Pod。在响的除了 Watchdog 还有维护留下的几条（`NodeRebooted`、`MySQLDown`、`KafkaBrokerMissing`、`KubeAggregatedAPIDown`，对象那时都已经好了，应当自己消，**没有再看一眼**）。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
+- **镜像**：gateway、order、inventory、payment、orderindex `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。告警规则、exporter、kps 是仓库现在的样子。
+- **MySQL**：三组主从（`mysql-order-0`、`mysql-order-1`、`mysql-main`），主库都在序号 0，半同步 ON、各有 1 个从库在确认。`mysql-main-1` 是 12 月 2 日新建的，在 `k3s-agent-1`。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
+- **Redis**：闸门主库是 `redis-gate-1`；缓存主库 0、1、2 分在三个节点。
+- **分布**：五个服务各两个副本、分在两个工作节点；入口 Envoy 两个工作节点各一个；cdc、KEDA 在 `k3s-agent-1`；istiod 在 `k3s-agent-1` 和 `k3s-server`。内存 requests：`k3s-agent-1` 90%、`k3s-agent-2` 99%。
+- `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
+- **SKU 下次从 13764 起。**
 - Agent 的 webhook 仍然关着。
 
 ## 阻塞项与待确认
@@ -75,7 +74,7 @@
 | 设备 | 状态 |
 |---|---|
 | MacBook Pro | 备用；只用来远程连 Mac mini |
-| Ubuntu 3900X | 开机（2026-11-17），内存 48GB（虚拟机各 14 GiB），k3s 三个节点 Ready，Ubuntu 26.04.1，有线经 PCIe 网卡 `enp41s0` 接在网桥 `br0` 上（千兆，192.168.50.7），Wi-Fi（.8，`ssh ubt`）和板载口（.6，插着一根线）是管理通道；三台虚拟机在运行并设了自启 |
+| Ubuntu 3900X | 开机（2026-11-17），内存 48GB（虚拟机 14、15、14 GiB），k3s 三个节点 Ready，Ubuntu 26.04.1，有线经 PCIe 网卡 `enp41s0` 接在网桥 `br0` 上（千兆，192.168.50.7），Wi-Fi（.8，`ssh ubt`）和板载口（.6，插着一根线）是管理通道；三台虚拟机在运行并设了自启 |
 | Mac mini | 开机，k6 2.4.0，有线接入；2026-11-21 起是开发机和集群操作端（见 `docs/infra/hardware.md`） |
 | DS218+ | 开机（2026-11-17） |
 
