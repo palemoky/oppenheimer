@@ -13,45 +13,49 @@
 
 | | |
 |---|---|
-| 阶段 | 4b（故障实验），B6 的 K 系列做完了，剩盲测。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
-| 分支 | `phase-4c`，draft PR #26（CI 看 `gh pr checks 26`，它报没有检查时用 `gh run list --branch phase-4c`）。PR #22（`phase-4b`）2026-12-02 合进 `main` 了 |
+| 阶段 | 4b（故障实验），B6 的 K 系列做完了；盲测主人 2026-12-02 说暂时先不做。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
+| 分支 | `phase-4d`（从 `main` 的 `c12bcf8` 开的，**改动没有提交**，没有 PR）。PR #26（`phase-4c`）和 PR #22（`phase-4b`）2026-12-02 都合进 `main` 了 |
 | 做完的 | K1 到 K9（含 K5b）都勾了；ADR-0058 的优先级换了做法 |
-| 没做的 | 第一和第二档的盲测 |
+| 没做的 | 第一和第二档的盲测（推后）；清单里按故障类别列的 31 项都没有勾（要“实验做了、复盘写了”才勾，大多要靠盲测）；故障速查手册 |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-02 约 10:20 UTC。**
+**写于 2026-12-02 约 11:10 UTC。**
 
-主人合了 PR 22，说“开 phase-4c 继续做 K6”。K6 的三项都做了、勾了，三次的 `wait-quiet`、对账、`load verify` 全过。假设、时间线和结果在[计划文件](plan/phase-4-chaos.md)的 K6 一项下面。
+主人合了 PR 26（让主会话合的，`c12bcf8`），说“K6 留下的四件事查一下，盲测暂时先不做”。这一次只查，**没有改代码，没有动集群**（集群上只做了读：promtool、Loki、Tempo、`performance_schema`、一次 `EXPLAIN`）。四件的结果在[计划文件](plan/phase-4-chaos.md) K6 的最后一条（“K6 三项留下的四件，2026-12-02 查了”），面试考点补了一段。
 
-- **K6b（滚动发布时停一个 Kafka broker）**：叠加的那一段零失败。broker 回来 4 分钟后首选 leader 选举的一刻有 22 个下单 503。
-- **K6c（缓存整个不通时删订单库 0 的主库 Pod）**：影响 25 到 30 秒，和单独删主库差不多；主库回来后接住了全部的读。
-- **K6a（秒杀快卖完时切闸门 Redis 的主节点）**：做法按实测改过（主人选的“快卖完时切”）。没有超卖，受理恰好等于库存；丢的预扣都是没有承诺出去的。
+- **③ inventory 的 `apply pending` 超时：查到底了，本机复现了，是一个真的缺陷。** 应用者取行的 `SELECT ... ORDER BY id LIMIT 1000 FOR UPDATE` 追着队尾的在途插入跑（耗时是 1000 除以写入速率）；删行的 `DELETE ... WHERE id IN (...)` 因为这张队列表的统计信息是 0 行而走全表扫描（集群上 `EXPLAIN` 是 `ALL`），同样被队尾挡住而且没有上限；超时之后服务端那条语句还拿着锁在跑。对外的数没有错，`sku_stock` 会落后几千行。探针里试过的改法（上界加主键提示）在每秒 1500 行下跟得上。
+- **① 22 个 503**：机制有了（leader 换了之后 franz-go 默认最多等 5 秒才刷新元数据，等过 3 秒的请求被调用方放弃，同分区排在后面的记录一起失败），差一次实验证实。
+- **② `rate` 看不见头一批**：机制确定，三种补法各有代价，建议先不补、记住盲区。
+- **④ broker 5 分钟才重建**：Strimzi 信息器的 5 分钟重同步，注入方式的事。
 
 ## 等主人定的
 
-- **K6 留下的四件要不要查**（计划文件 K6 最后一条）：①broker 回来后 leader 选举那一刻的 22 个 503，机制没有查到底；②新出现的错误在 `rate`、`increase` 里看不见头一批（滚动之后尤其明显，影响面板和按速率的告警）；③秒杀有货时 inventory 的 `apply pending` 每一轮都超时；④“缩掉 operator 再删 Pod”时 broker 约 5 分钟才重建（注入方式的事）。
-- **合并 PR 26**（`phase-4c`，draft）。
-- 盲测要主人有整块时间。
+- **③ 要不要改 `ApplyPending`**（库存的代码，主会话写，要带并发测试；改法和探针的结果在计划文件里）。主会话的建议：改，这是四件里唯一一个真的缺陷。
+- **① 要不要把 `kgo.MetadataMinAge` 调小，并且做一次手工的首选 leader 选举来证实**（动集群、发压，要先登记）。
+- **② 要不要在集群上试 Prometheus 的补 0 开关**（实验性的；不试就维持现状）。
+- **`phase-4d` 上的文档改动要不要提交、开 PR。**
+- **阶段 4 接下来怎么算**：盲测推后之后，验收标准里“盲测 15 分钟内定位”“故障速查手册”和按类别的 31 项都还空着（其中“综合”的三项 K6 实际做过，没有勾）。是留着阶段 4 不收、先去做别的阶段，还是把其中不靠盲测也能做的先由主会话做掉。
 
 主人 2026-12-02 已经定了的：
 
+- **盲测暂时先不做**（[plan-changes](progress/plan-changes.md)）。
 - **拐点以上（2384 请求/秒）比原来差**：先记着，不单独处理，以后有压测时顺带多看几次（[3b 第 10 轮](notes/3b-rounds/round-10-after-lower-requests.md)）。
 - **入口 Envoy 的替身差 5m 放不下**：不专门去挤。
 
 ## 下一步
 
-1. 主人定上面几条。
-2. 第一、二档的盲测（B6 的 K 系列到这里做完了）。
-3. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次；`mysql-order-0-0` 最后一次是 K6c 的 09:22，其余是 K9 的 06:39 前后；基线从那之后重新算）。
-4. 阶段 6：Agent 的轮数上限和提示词。
+1. 主人定上面几条。定了改 ③ 的话：先写一个能复现的并发测试（两个应用者、每秒几百行的插入、时限内必须跟得上），再改 `services/inventory/internal/store/pending.go` 的 `lockPending`、`lockPendingOfSKU` 和 `DELETE`。
+2. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次；`mysql-order-0-0` 最后一次是 K6c 的 09:22，其余是 K9 的 06:39 前后；基线从那之后重新算）。
+3. 阶段 6：Agent 的轮数上限和提示词。
+4. 盲测（推后，要主人有整块时间）。
 
 ## 集群现在
 
-**2026-12-02 10:18 UTC 看的。**
+**2026-12-02 11:07 UTC 看的（10:18 之后只读过，没有改过）。**
 
-- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod，只有 Watchdog 在响。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
+- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod。在响的是 Watchdog 和 `SLOOrderCreateAvailabilityBurnSlow`（K6 的失败还在 2 小时的窗口里，5 分钟到 1 小时的窗口都是 0，约 12:00 UTC 之后自己消）。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
 - **镜像**：gateway `cff167a-p4`；inventory、payment、orderindex `0ca3daa-p4`；order `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。gateway 按地址的限流是开着的（K6a 关过，恢复了）。五个服务的 Deployment 上有 `rollout restart` 留下的 `restartedAt` 注解（K6b，无害）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。`mysql-order-0-1` 的盘是 K9 里新 CLONE 的。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
 - **Redis**：闸门主库是 `redis-gate-1`（K6a 切过去的，没有回切）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库 3、4、5 分在三个节点（K6c 之后换过主）。
