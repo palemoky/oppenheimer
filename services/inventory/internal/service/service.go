@@ -63,6 +63,9 @@ type Service struct {
 
 	// db 包住请求路径上对库的访问：熔断器加时限（见 dbCall）。后台任务（应用增量、闸门对账）不经过它。
 	db *mysqlx.Guard
+
+	// stale 记着每个 SKU 最近一次查到的库存，库不通时 GetStock 拿它答（stock_stale.go）。nil 表示不启用。
+	stale *staleStock
 }
 
 // Option 是 New 的可选配置。
@@ -76,6 +79,12 @@ func WithStockCache(c *cache.Cache[*inventoryv1.GetStockResponse], ttl time.Dura
 			s.stockCache, s.stockCacheTTL = c, ttl
 		}
 	}
+}
+
+// WithStaleStock 让 GetStock 在库不通时答上一次查到的数，最多旧 maxAge（ADR-0059）。maxAge <= 0 时不启用。
+// set 不为 nil 时登记降级开关 SwitchStaleStock。
+func WithStaleStock(maxAge time.Duration, set *degrade.Set) Option {
+	return func(s *Service) { s.stale = newStaleStock(maxAge, set) }
 }
 
 // errCorruptReservation 标记“预占的数据本身不对”（状态值不认识、已预占却没有明细）。
@@ -448,8 +457,14 @@ func (s *Service) GetStock(ctx context.Context, req *inventoryv1.GetStockRequest
 	return s.stockResult(ctx, skuID, resp, found, err)
 }
 
-// lookupStock 查一个 SKU 的库存：开了缓存时经过缓存，否则读库。
+// lookupStock 查一个 SKU 的库存；库不通时答上一次查到的数（stock_stale.go）。
 func (s *Service) lookupStock(ctx context.Context, skuID int64) (*inventoryv1.GetStockResponse, bool, error) {
+	resp, found, err := s.lookupFreshStock(ctx, skuID)
+	return s.stale.settle(ctx, skuID, resp, found, err)
+}
+
+// lookupFreshStock 查现在的库存：开了缓存时经过缓存，否则读库。
+func (s *Service) lookupFreshStock(ctx context.Context, skuID int64) (*inventoryv1.GetStockResponse, bool, error) {
 	if s.stockCache == nil {
 		return s.loadStock(ctx, skuID)
 	}
