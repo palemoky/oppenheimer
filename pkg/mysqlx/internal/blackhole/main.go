@@ -2,10 +2,10 @@
 //
 // 用法（在集群的一个节点上，以一个专门的用户运行，DSN 从环境变量 DSN 读）：
 //
-//	blackhole <go 文件的路径>
+//	blackhole
 //
-// 它开三条连接，各自发一条不带时限的语句，然后等“go 文件”出现：调用方在那一刻用 iptables 把这个用户
-// 发往数据库的包全部丢掉（只丢这个进程的，别的流量不受影响），再创建 go 文件。
+// 它开三条连接，各自发一条不带时限的语句，然后等 SIGUSR1：调用方在那一刻用 iptables 把这个用户
+// 发往数据库的包全部丢掉（只丢这个进程的，别的流量不受影响），再发信号（pkill -USR1 -u <用户> blackhole）。
 //
 //	A：经 mysqlx 打开，黑洞之前已经在执行 SELECT SLEEP(100)。连接空闲、在等结果，由 keepalive 发现（预期约 11 秒）。
 //	B：经 mysqlx 打开，黑洞之后才发 SELECT 1。数据发出去没有人确认，由 TCP_USER_TIMEOUT 发现（预期约 11 秒）。
@@ -18,6 +18,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -34,12 +36,14 @@ type result struct {
 }
 
 func main() {
-	if len(os.Args) != 2 || os.Getenv("DSN") == "" {
-		fmt.Fprintln(os.Stderr, "usage: DSN=... blackhole <go file>")
+	dsn := os.Getenv("DSN")
+	if dsn == "" {
+		fmt.Fprintln(os.Stderr, "usage: DSN=... blackhole")
 		os.Exit(2)
 	}
-	goFile, dsn := os.Args[1], os.Getenv("DSN")
 	ctx := context.Background()
+	goSignal := make(chan os.Signal, 1)
+	signal.Notify(goSignal, syscall.SIGUSR1)
 
 	guarded, err := mysqlx.OpenLazy(mysqlx.Config{DSN: dsn, MaxOpenConns: 2})
 	must(err)
@@ -69,14 +73,9 @@ func main() {
 	sleepOn("A mysqlx, in flight (keepalive)", connA)
 	sleepOn("C driver defaults, in flight (control)", connC)
 	time.Sleep(2 * time.Second)
-	fmt.Println("ready: A and C are waiting on SELECT SLEEP(100); drop the packets and create", goFile)
+	fmt.Println("ready: A and C are waiting on SELECT SLEEP(100); drop the packets and send SIGUSR1")
 
-	for {
-		if _, err := os.Stat(goFile); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	<-goSignal
 	start = time.Now()
 	close(started)
 	go func() {
