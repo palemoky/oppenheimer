@@ -85,3 +85,5 @@
 | [0057](0057-mysql-main-replica.md) | `mysql-main`（库存、支付、商家索引、冷库）加一个从库，半同步、手工切换，和订单库同一套做法；为放下它给 `k3s-agent-1` 加 1 GiB 内存。节点断电实验里它是单实例，下单和支付停了 16 分钟。没有降它的内存来腾地方，没有把从库放在 `k3s-server` | 已采纳，2026-12-02 |
 | [0058](0058-deferrable-services-priority.md) | payment、orderindex、cdc 用负的优先级（`service-deferrable`，-100），一个工作节点装不下全部服务时让位给 gateway、order、inventory。没有把后三个调高：入口 Envoy、istiod、KEDA 的优先级也是 0，会跟着变成可被抢占的。只决定先放谁，不增加容量 | 已采纳，2026-12-02；K8 里 gateway 先放下了，抢占没有发生（赶走也放不下） |
 | [0059](0059-stale-stock-when-db-unavailable.md) | 库存的库不通时，查库存答进程里记着的上一次的数（最多旧 10 分钟），响应带 `stale: true`，有降级开关。节点断电实验里库 16 分钟不在，1 秒的查询缓存挡不住，查库存全部 503。只影响展示用的读，下单不读这里。记在进程里不放 Redis：降级的路不该再多一个依赖 | 已采纳，2026-12-02；K8 里验了（答了约 1.54 万次旧数） |
+| [0060](0060-mysql-server-side-keepalive.md) | MySQL 的 Pod 把 TCP keepalive 调成空闲 10 秒、每 3 秒探一次、3 次，约 19 秒清掉断了电的客户端留下的连接、事务和行锁（内核默认要两个多小时）。第三次节点断电里一个分区因此卡了 15 分钟。没有让应用去杀占锁的事务，没有用 `wait_timeout` | 已采纳，2026-12-02 |
+| [0061](0061-requests-for-n-minus-one.md) | 业务服务、边车、入口 Envoy 的 CPU requests 统一乘约 0.65，MySQL 的内存 requests 降到 2304Mi（limits 不变）：让一个工作节点的 requests 放得下另一个节点的副本。代价是 requests 不再等于拐点处的用量，节点可以超卖内存；拐点没有重压 | 已采纳，2026-12-02 |

@@ -77,6 +77,18 @@ mysqld:
 resources:
   memory: 1Gi
   cpu: 250m
+  # 内存的 requests。空着就等于上面的 memory（requests 等于 limits）。调度按 requests 算，
+  # 设得比 limits 小是为了给节点留出调度的余量；不要小于实例实际的常驻内存，
+  # 否则节点内存紧张时它会排在“用量超过 requests”的那一类里先被驱逐（ADR-0061）。
+  memoryRequest: ""
+
+# 服务端多久发现一个不应答的客户端（ADR-0060）。连接空闲 time 秒后每 intvl 秒探一次，probes 次没有应答就断开，
+# 那个会话没提交的事务随之回滚、行锁释放。内核默认是 7200、75、9：客户端所在的节点断电之后，它留下的事务和锁
+# 要两个多小时才放。空着（null）不设，用节点的默认值。
+tcpKeepalive:
+  time: 10
+  intvl: 3
+  probes: 3
 
 storage:
   storageClass: local-path

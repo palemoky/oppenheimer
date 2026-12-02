@@ -1,5 +1,6 @@
 {{- $name := include "mysql.name" . -}}
 {{- $mem := .Values.resources.memory -}}
+{{- $memReq := default $mem .Values.resources.memoryRequest -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -49,6 +50,17 @@ spec:
         runAsUser: 999
         runAsGroup: 999
         fsGroup: 999
+        {{- with .Values.tcpKeepalive }}
+        # 这个 Pod 的网络命名空间里的 TCP keepalive（values.yaml 的 tcpKeepalive，ADR-0060）：
+        # mysqld 对客户端连接开着 SO_KEEPALIVE，参数用内核的。三项都在 Kubernetes 的安全 sysctl 名单里，不用在 kubelet 上放行。
+        sysctls:
+          - name: net.ipv4.tcp_keepalive_time
+            value: {{ .time | quote }}
+          - name: net.ipv4.tcp_keepalive_intvl
+            value: {{ .intvl | quote }}
+          - name: net.ipv4.tcp_keepalive_probes
+            value: {{ .probes | quote }}
+        {{- end }}
       affinity:
         nodeAffinity:
           {{- include "mysql.nodeAffinityRequired" . | nindent 10 }}
@@ -79,11 +91,11 @@ spec:
           env:
             {{- include "mysql.peerEnv" . | nindent 12 }}
             {{- include "mysql.secretEnv" . | nindent 12 }}
-          # 内存的 requests 等于 limits，和主容器一致（Pod 的 QoS 按所有容器算，init 容器也算在内）。
+          # 内存的 requests、limits 和主容器一致（Pod 的 QoS 按所有容器算，init 容器也算在内）。
           resources:
             requests:
               cpu: {{ .Values.resources.cpu }}
-              memory: {{ $mem }}
+              memory: {{ $memReq }}
             limits:
               memory: {{ $mem }}
           volumeMounts:
@@ -110,11 +122,12 @@ spec:
           ports:
             - name: mysql
               containerPort: 3306
-          # 内存 requests 等于 limits；CPU 只设 requests，不设 limits，避免被节流（设计文档 2b 的 6.1）。
+          # 内存 requests 默认等于 limits，设了 resources.memoryRequest 时用它（ADR-0061）；
+          # CPU 只设 requests，不设 limits，避免被节流（设计文档 2b 的 6.1）。
           resources:
             requests:
               cpu: {{ .Values.resources.cpu }}
-              memory: {{ $mem }}
+              memory: {{ $memReq }}
             limits:
               memory: {{ $mem }}
           # 崩溃恢复可能要几分钟，startup 最长给 10 分钟；它成功之前 liveness 不生效。

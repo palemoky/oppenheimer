@@ -11,6 +11,13 @@
 //	B：经 mysqlx 打开，黑洞之后才发 SELECT 1。数据发出去没有人确认，由 TCP_USER_TIMEOUT 发现（预期约 11 秒）。
 //	C：对照，直接用驱动的默认设置（Go 默认的 keepalive，15 秒空闲加 9 次每次 15 秒），黑洞之前已经在执行 SELECT SLEEP(100)。
 //	   预期到观察期结束（40 秒）还挂着。
+//
+// 另一种用法，量反方向（服务端多久发现客户端没了，ADR-0060）：
+//
+//	MODE=idle-tx blackhole
+//
+// 开一条连接、开一个事务、打印这条连接在服务端的编号（CONNECTION_ID），然后什么都不做，等到被杀。
+// 调用方丢掉它的包之后在服务端查这个编号还在不在（information_schema.processlist）。
 package main
 
 import (
@@ -42,6 +49,10 @@ func main() {
 		os.Exit(2)
 	}
 	ctx := context.Background()
+	if os.Getenv("MODE") == "idle-tx" {
+		idleTx(ctx, dsn)
+		return
+	}
 	goSignal := make(chan os.Signal, 1)
 	signal.Notify(goSignal, syscall.SIGUSR1)
 
@@ -96,6 +107,20 @@ func main() {
 			os.Exit(0)
 		}
 	}
+}
+
+// idleTx 开一个事务后闲着：服务端这时在等这条连接的下一条语句，事务和它的锁都还在。
+func idleTx(ctx context.Context, dsn string) {
+	db, err := mysqlx.OpenLazy(mysqlx.Config{DSN: dsn, MaxOpenConns: 1})
+	must(err)
+	conn, err := db.Conn(ctx)
+	must(err)
+	tx, err := conn.BeginTx(ctx, nil)
+	must(err)
+	var id int64
+	must(tx.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id))
+	fmt.Println("ready: idle in a transaction, connection id", id)
+	time.Sleep(10 * time.Minute)
 }
 
 func must(err error) {
