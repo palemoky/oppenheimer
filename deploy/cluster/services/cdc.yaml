@@ -26,3 +26,6 @@ secretEnv:
 expandEnv:
   - name: CDC_SOURCE_DSNS
     value: "cdc:$(MYSQL_ORDER_0_CDC_PASSWORD)@tcp(mysql-order-0-1.mysql-order-0.mysql.svc:3306)/order_db_0,cdc:$(MYSQL_ORDER_1_CDC_PASSWORD)@tcp(mysql-order-1-1.mysql-order-1.mysql.svc:3306)/order_db_1"
+
+# 一个工作节点不在、另一个装不下全部服务时，让位给下单路径上的 gateway、order、inventory（ADR-0058）：索引晚同步，重启后从位点追上。
+priorityClassName: service-deferrable

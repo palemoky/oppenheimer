@@ -28,7 +28,7 @@
 | s018 | 1 | yes | chaos-mesh | order | 一个 order 副本到调用方（gateway、payment 的 Pod）的包慢 4 秒：副本 Ready、自己正常，调用方等不到，被边车反复摘除 | e2e 和带负载（2026-11-27）。会响 critical |
 | s019 | 1 | yes | chaos-mesh | inventory | inventory 的所有副本到调用方（gateway、order）的包慢 4 秒：查库存全挂，落库熔断器打开、下单被拒绝；验不雪崩 | e2e 和带负载（2026-11-27）。会响 critical |
 | s020 | 1 | yes | chaos-mesh | order | order 到订单库 1 主库的分区（挡 Service 的 ClusterIP，`__SVC_IP`）：一半用户受影响，库自己正常 | e2e 和带负载（2026-11-27）。会响 critical |
-| s021 | 1 | yes | chaos-mesh | order | order 到订单库 0 主库的分区：节点号的租约在这个库上，约 20 秒后所有用户的下单被拒绝 | e2e 和带负载（2026-11-27）。会响 critical |
+| s021 | 1 | yes | chaos-mesh | order | order 到订单库 0 主库的分区：库 0 的用户查订单、下单被拒绝（下单约 25 秒后），库 1 的用户照常（ADR-0053 之后；之前是所有用户） | e2e 和带负载（2026-11-27，ADR-0053 之前）；2026-12-02 K7 手工重做（见下）。会响 critical |
 | s022 | 1 | yes | script | inventory（mysql-main） | 一个没提交的事务锁住 `sku_stock` 正在卖的 20 行：应用库存增量的任务拿不到锁，`stock_pending` 积压；可能连带挡住预占的插入（要验） | 只在本机验了脚本；2026-11-28 在 e2e 里试过（见 truth 的备注） |
 | s023 | 1 | yes | script | order（订单库 1 主库） | `orders_1` 的元数据锁被堵：长事务占共享锁，后面排一个排他的请求，这张表上所有语句挂住；连接数可能顶到上限 | 只在本机验了脚本；2026-11-28 在 e2e 里试过（见 truth 的备注） |
 | s024 | 1 | yes | script | order（订单库 0 主库） | 三个并行的会话循环跑全表扫描加分组排序加深分页的统计语句，抢 CPU 和缓冲池 | 只在本机验了脚本；症状取决于表有多大；2026-11-28 在 e2e 里试过（见 truth 的备注） |
@@ -302,3 +302,13 @@
 - 订单库 0 从库最高到上限的 81%（上次 99%），主库 71%。
 - 大事务涨上去的内存照样不还（主库 +212，从库扣掉缓冲池填满的部分约 +410，和上次差不多），第二轮几乎不再涨。arena 上限没有让它“还”，水位低了多少算它的功劳分不开（Pod 才起来 3 个半小时，没有对照）。
 - 上面“订单库 0 从库的内存”那一条（第三步的遗留）：眼下离上限有约 500 MB，运行久了基线会不会再爬回去要过几天再看一眼。
+
+## s021 在 ADR-0053 之后更新（2026-12-02）
+
+- K7 在长期运行的那一套上手工重做了 s021 的注入（不经脚本，`action: loss` 100%，3 分钟）。节点号的租约按订单库各租一个（ADR-0053，2026-12-01 上线）之后，
+  影响面从“所有用户”变成“库 0 的用户”，`truth.md` 和 `expected_alerts` 据此更新。**更新后的 s021 没有在 e2e 里重新跑过，也没有用脚本带负载跑过。**
+- s020（库 1 不通）的 `truth.md` 按 ADR-0053 推了一处：库 1 的用户在租约过期后下单也是 503 `ORDER_LANDING_UNAVAILABLE`。这是推出来的，没有重新带负载验过。
+  它 2026-11-27 带负载量到的“库 0 的用户被背压拒绝”（`BACKLOGGED`）在 K7 的对称情形里没有出现，是否还成立没有验。
+- **`externalTargets` 要写 Service 的 ClusterIP。** K7 第一次注入写成了 Pod 的地址，对象状态是 `AllInjected=True`，下单照常，一个 5xx 都没有。
+  服务连的是 Service 的虚拟地址，包离开 Pod 的网卡时目的地址还是它（DNAT 在节点上做），按 Pod 地址写的规则碰不到。清单里用 `__SVC_IP:<命名空间>:<Service 名>__`，不要写死 ClusterIP。
+- `BreakerOpen`、`OrderLandingBreakerOpen` 的 `for` 在 K7 时是 2 分钟，量到 2 分 11 秒、2 分 41 秒才响；主会话正在改短（`BreakerOpen` 1 分钟、`OrderLandingBreakerOpen` 30 秒），改完后的实测时间没有量。

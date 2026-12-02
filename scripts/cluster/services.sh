@@ -139,6 +139,12 @@ require_tag() {
   fi
 }
 
+# 业务服务的优先级类（deploy/cluster/services/priorityclass.yaml，ADR-0058）。集群级的对象，Pod 引用它，要先于它们存在。
+apply_priority_class() {
+  echo "==> priority class for deferrable services"
+  kubectl apply -f "$ROOT/deploy/cluster/services/priorityclass.yaml" >/dev/null
+}
+
 # Istio 的流量规则（超时、并发上限、摘除，deploy/cluster/mesh/）对目标命名空间应用，在部署任何 release 之前：
 # 规则后建的话，新 Pod 起来的头几秒拿到的是默认行为（没有超时）。规则对没注入的 Pod 不起作用，先建无害。
 # 规则里的 host 都是短名字，所以同一份文件对长期运行和 e2e 两个命名空间各 apply 一次。
@@ -289,6 +295,7 @@ deploy_releases() { # [服务...]
   list=()
   while IFS= read -r s; do list+=("$s"); done < <(ordered "$@")
 
+  apply_priority_class
   apply_mesh_rules
   # 访问控制已经在这个命名空间里生效时，滚动之前先下发一遍：这次要是多了一条调用边（名单里多了一个身份），
   # 新的调用方起来的那一刻就得已经被允许。只在滚动之后下发的话，新 Pod 的头十秒被拒绝（PERMISSION_DENIED）；

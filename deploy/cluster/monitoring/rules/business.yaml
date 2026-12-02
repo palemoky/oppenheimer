@@ -443,12 +443,15 @@ spec:
         # 原来这条告警在那一个小时里是瞎的，for 也会被打断（2026-11-26 用历史数据核对的，设计 3c 第 8 节）。
         # 所以右边用 > 0 滤掉 NaN（和 0），没有值时拿 1 当基线：退回“受理比例低于一半”这个绝对的门槛。
         # 它和可用性的 SLO 互补：这里连 429、409 之外的“非 5xx 的失败”也算，比如降级。
+        # 现在这一侧看 3 分钟的速率、for 2 分钟（2026-12-02 以前是 10 分钟加 10 分钟）：那天的节点断电实验里下单全停，
+        # 这条 14 分 40 秒才响。下单全停时比例约 1 分半后掉到一半以下，再过 for，约 4 分钟响。
+        # 一小时前的基线仍然用 10 分钟的速率：基线要稳，不需要快。代价是三四分钟的抖动（一次发布、一次主从切换）也会响。
         - alert: OrderAdmitRateDropped
           expr: |
             (
-              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}[10m]))
+              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}[3m]))
                 /
-              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome!~"insufficient_stock|purchase_limit_exceeded|duplicate|invalid_argument|sku_not_found|idempotency_key_reused"}[10m]))
+              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome!~"insufficient_stock|purchase_limit_exceeded|duplicate|invalid_argument|sku_not_found|idempotency_key_reused"}[3m]))
             )
               < 0.5 *
             (
@@ -461,8 +464,8 @@ spec:
               or on() vector(1)
             )
             and
-            sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer"}[10m])) >= 0.2
-          for: 10m
+            sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer"}[3m])) >= 0.2
+          for: 2m
           labels:
             severity: warning
             service: order
@@ -661,26 +664,28 @@ spec:
     # ---- 保护机制在起作用 ----
     - name: business.protection
       rules:
-        # 熔断器不在闭合状态（1 是打开，2 是半开）持续 2 分钟。写成 >= 1：打开和半开来回切时“等于 1”会不断重新计时。
-        # 落库健康的那几个单独一条：它打开时这个分片的下单在被拒。
+        # 熔断器不在闭合状态（1 是打开，2 是半开）持续 1 分钟。写成 >= 1：打开和半开来回切时“等于 1”会不断重新计时。
+        # 落库健康的那几个单独一条：它打开时这个分片的下单在被拒，for 只有 30 秒。
+        # 2026-12-02 以前两条都是 2 分钟：那天让 order 到一个订单库的包全丢 3 分钟，一半用户下不了单，
+        # 最早的通知是 2 分 11 秒和 2 分 41 秒之后。落库的熔断器要连续失败才打开、打开之后隔一段才试探，30 秒不闭合已经不是抖动。
         - alert: BreakerOpen
           expr: max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker!~"landing-db-.*"}) >= 1
-          for: 2m
+          for: 1m
           labels:
             severity: warning
             service: "{{ $labels.service_name }}"
           annotations:
-            summary: "{{ $labels.service_name }} 的熔断器 {{ $labels.breaker }} 打开了 2 分钟以上"
+            summary: "{{ $labels.service_name }} 的熔断器 {{ $labels.breaker }} 打开了 1 分钟以上"
             description: "这个依赖（缓存 Redis、闸门 Redis、冷库这一类边车看不到的）连续失败，调用被直接拒绝或者走降级的路径。功能还在，但变慢或者变少了；看被熔断的那个依赖。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/breaker.md
         - alert: OrderLandingBreakerOpen
           expr: max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker=~"landing-db-.*"}) >= 1
-          for: 2m
+          for: 30s
           labels:
             severity: critical
             service: order
           annotations:
-            summary: "落库健康检查的熔断器 {{ $labels.breaker }} 打开了 2 分钟以上"
+            summary: "落库健康检查的熔断器 {{ $labels.breaker }} 打开了 30 秒以上"
             description: "order 判定这个订单库不能落库，落到这个分片上的下单在受理时就被拒绝（503，ORDER_LANDING_UNAVAILABLE），免得受理了却落不了。约一半的用户下不了单。看这个订单库的主库。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/breaker.md
         # 降级开关关着超过 1 小时：自动降级一般几分钟就恢复，关这么久多半是实验做完忘了开回来。
