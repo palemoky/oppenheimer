@@ -15,27 +15,25 @@
 |---|---|
 | 阶段 | 4b（故障实验），在做 B6 的 K 系列。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
 | 分支 | `phase-4b`，draft PR #22（CI 看 `gh pr checks 22`） |
-| 做完的 | K1 到 K5、K5b、K7 都勾了 |
+| 做完的 | K1 到 K5、K5b、K7、K8 都勾了 |
 | 没做的 | K6、第一和第二档的盲测 |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-02 约 04:05 UTC。都提交推送了（最后一个功能提交 `cff167a`，之后是文档提交；CI 看 `gh pr checks 22`）。**
+**写于 2026-12-02 约 05:25 UTC。都提交推送了（CI 看 `gh pr checks 22`，它报没有检查时用 `gh run list --branch phase-4b`）。**
 
-主人对 K5b、K7 带出来的五件都回了要做，做完了，记在计划文件 K7 前面“K5b、K7 带出来的五件”：
-
-- **`mysql-main` 的计划内切换演练了一趟**：来回各约 2 秒，三个服务自己跟过去。[ADR-0057](adr/0057-mysql-main-replica.md) 最后一节。
-- **优先级**（[ADR-0058](adr/0058-deferrable-services-priority.md)）：payment、orderindex、cdc 调到 -100，让位给 gateway、order、inventory。没有把后者调高，理由在 ADR。抢占没有实际发生过。
-- **三条告警调快了**并下发：`OrderLandingBreakerOpen` 30 秒、`BreakerOpen` 1 分钟、`OrderAdmitRateDropped` 约 4 分钟。没有在集群上重新量。
-- **库不通时查库存答旧数**（[ADR-0059](adr/0059-stale-stock-when-db-unavailable.md)）：最多旧 10 分钟，带 `stale: true`，开关 `stale_stock`。已上线，没有在集群上造过库不通来验。
-- **盲测的池没有加场景**：`s021` 本来就是这个场景；更新了它和 `s020` 的答案（租约分库之后影响面变了）。更新后没有在 e2e 里重跑。
+- **K8 做完了、勾了**（第三次节点断电，`k3s-agent-2`，验 K5b 之后改的东西）：对账差异 0，`load verify` PASS。结果在计划文件 K8。
+  - `mysql-main` 的故障切换：下单停了 3 分 23 秒（没有从库时 16 分钟）。旧主库多出来 5 个没等到确认的事务，新主库已经靠重投重做，旧主库重建。
+  - 查库存答旧数（ADR-0059）、调快的告警、ADR-0056 都验到了（两条在途的 `COMMIT` 10.7 秒报错）。优先级（ADR-0058）只看到 gateway 先放下，没有发生抢占。
+  - **新发现，没有改：`order.submit` 的一个分区卡了 15 分钟**，1955 张订单受理了没落库。推断是断电的 order 副本留在订单库上的未提交事务和行锁一直挂着（MySQL 不知道客户端死了）。
+- 同一轮还做了：inventory 等把切换时的 1290（只读）算成“库不可用”；payment 拆到两个节点。
 
 ## 等主人定的
 
-- 要不要再做一次“一个工作节点不在”来一起验四样没验过的：`mysql-main` 的故障切换（手册第二节）、优先级的抢占、调快的告警、查库存答旧数。
-- inventory 在主从切换的一两秒里把 1290（只读）答成 500，要不要算进“库不可用”（ADR-0057 最后一节）。
-- payment 的两个副本都在 `k3s-agent-1`（`k3s-agent-2` 的内存 requests 99%，放不下）：要不要腾地方。
+- **K8 的那个分区卡住怎么改**（计划文件 K8 结果第一条列了三个方向：MySQL 的 Pod 调 TCP keepalive 的 sysctl；落库遇到一直等锁时的出路；让受理看得到分区一级的落不了库）。
+- 入口地址在 K8 里漂了约 65 秒（K5b 约 30 秒），要不要查。
+- 两个工作节点的余量：一个不在时另一个只够多放一个 gateway（ADR-0058、K8 的③）。要不要动 requests 或者加节点。
 - K6 的三种叠加每一项都要单独同意。
 
 ## 下一步
@@ -43,21 +41,20 @@
 1. 主人定上面几条。
 2. K6（叠加三种）。
 3. 第一、二档的盲测（主人要有整块时间）。
-4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例都重启过，基线从那天重新算）。
+4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例都重启、重建过多次，基线从那天重新算）。
 5. 阶段 6：Agent 的轮数上限和提示词。
 
 ## 集群现在
 
-**2026-12-02 04:00 UTC 看的。**
+**2026-12-02 05:20 UTC 看的。**
 
-- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod。在响的只有 Watchdog 和下单、支付可用性的慢速燃烧（当天几轮实验留下的长窗口，会自己消）。探针起着（3 分钟 180 次全成功），压测停了，**本机 compose 起着**（压测前要 `make down`）。
-- **镜像**：gateway、inventory `cff167a-p4`；order、payment、orderindex `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。告警规则、exporter、kps 是仓库现在的样子。
-- **MySQL**：三组主从（`mysql-order-0`、`mysql-order-1`、`mysql-main`），主库都在序号 0，半同步 ON、各有 1 个从库在确认。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
-- **Redis**：闸门主库是 `redis-gate-1`；缓存主库 0、1、2 分在三个节点。
-- **分布**：gateway、order、inventory、orderindex 各两个副本、分在两个工作节点；**payment 的两个副本都在 `k3s-agent-1`**；cdc 在 `k3s-agent-2`；入口 Envoy 两个工作节点各一个；istiod 在 `k3s-agent-1` 和 `k3s-server`。内存 requests：`k3s-agent-1` 约 90%、`k3s-agent-2` 99%。
-- 优先级：payment、orderindex、cdc 是 `service-deferrable`（-100），其余业务服务是 0，中间件 1000000。
+- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod，只有 Watchdog 在响。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
+- **镜像**：gateway `cff167a-p4`；inventory、payment、orderindex `0ca3daa-p4`；order `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。告警规则、exporter、kps 是仓库现在的样子。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。**`mysql-main-0`、`mysql-order-0-1` 的盘是 K8 里新 CLONE 的。** NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
+- **Redis**：闸门主库是 `redis-gate-0`；`redis-gate-1` 的卷里有一个 `broken-k8/`（坏的 AOF，没有删）。缓存主库 0、1、2 分在三个节点。
+- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-2`；入口 Envoy 两个工作节点各一个。内存 requests：`k3s-agent-1` 约 91%、`k3s-agent-2` 99%。优先级：payment、orderindex、cdc 是 -100。
 - `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
-- **SKU 下次从 13764 起。**
+- **SKU 下次从 13784 起。**
 - Agent 的 webhook 仍然关着。
 
 ## 阻塞项与待确认

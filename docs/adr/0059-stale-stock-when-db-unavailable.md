@@ -41,4 +41,4 @@ inventory 在进程里记下每个 SKU 最近一次查到的库存。查库失�
 
 ## 验证
 
-单元测试（`stock_stale_test.go`，带 `-race`）：库不通时答旧数并带标记、不改记着的那一份；别的错误和调用方取消不答；到期、SKU 不存在、开关关掉、不启用；记满时的行为；并发。gateway 的 `TestToStockPassesStaleFlag`。**没有在集群上造过“库不通”来验**：下一次有 `mysql-main` 不可用的实验时看查库存是不是 200 加 `stale: true`。
+单元测试（`stock_stale_test.go`，带 `-race`）：库不通时答旧数并带标记、不改记着的那一份；别的错误和调用方取消不答；到期、SKU 不存在、开关关掉、不启用；记满时的行为；并发。gateway 的 `TestToStockPassesStaleFlag`。**集群上验了（2026-12-02 的 K8）**：`mysql-main` 的主库断电到手工切换完的约 3 分钟里答了约 1.54 万次旧数，查库存的 503 一共 232 个，集中在头一分钟。

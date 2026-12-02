@@ -5,6 +5,18 @@
 
 ## 按时间的断点（4a、4b，2026-11-24 到 12-02）
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-02 05:25 UTC 被改写之前的那一版）
+
+**写于 2026-12-02 约 04:05 UTC。都提交推送了（最后一个功能提交 `cff167a`，之后是文档提交；CI 看 `gh pr checks 22`）。**
+
+主人对 K5b、K7 带出来的五件都回了要做，做完了，记在计划文件 K7 前面“K5b、K7 带出来的五件”：
+
+- **`mysql-main` 的计划内切换演练了一趟**：来回各约 2 秒，三个服务自己跟过去。[ADR-0057](adr/0057-mysql-main-replica.md) 最后一节。
+- **优先级**（[ADR-0058](adr/0058-deferrable-services-priority.md)）：payment、orderindex、cdc 调到 -100，让位给 gateway、order、inventory。没有把后者调高，理由在 ADR。抢占没有实际发生过。
+- **三条告警调快了**并下发：`OrderLandingBreakerOpen` 30 秒、`BreakerOpen` 1 分钟、`OrderAdmitRateDropped` 约 4 分钟。没有在集群上重新量。
+- **库不通时查库存答旧数**（[ADR-0059](adr/0059-stale-stock-when-db-unavailable.md)）：最多旧 10 分钟，带 `stale: true`，开关 `stale_stock`。已上线，没有在集群上造过库不通来验。
+- **盲测的池没有加场景**：`s021` 本来就是这个场景；更新了它和 `s020` 的答案（租约分库之后影响面变了）。更新后没有在 e2e 里重跑。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-02 04:05 UTC 被改写之前的那一版）
 
 **写于 2026-12-02 约 03:35 UTC。都提交推送了（最后一个功能提交 `e4b3049`，之后是文档提交）。**
