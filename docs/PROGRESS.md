@@ -15,53 +15,57 @@
 |---|---|
 | 阶段 | 4b（故障实验），B6 的 K 系列做完了；盲测主人 2026-12-02 说暂时先不做。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
 | 分支 | `phase-4d`，draft PR #27（CI 看 `gh pr checks 27`，它报没有检查时用 `gh run list --branch phase-4d`）。PR #26、#22 2026-12-02 都合进 `main` 了 |
-| 做完的 | K1 到 K9（含 K5b）都勾了；ADR-0058 的优先级换了做法 |
-| 没做的 | 第一和第二档的盲测（推后）；清单里按故障类别列的还有 24 项没勾，都在盲测的池里或者没有带负载做过；故障速查手册 |
+| 做完的 | K1 到 K9（含 K5b）都勾了；K6 之后的五项验证 V1 到 V5 都做了；ADR-0058 的优先级换了做法 |
+| 没做的 | 第一和第二档的盲测（推后）；清单里按故障类别列的还有 24 项没勾，主人定了留给盲测；故障速查手册 |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-02 约 12:45 UTC。**
+**写于 2026-12-02 约 15:00 UTC。**
 
-主人对 K6 留下的四件事定了五条：改 `ApplyPending`、调小 `MetadataMinAge` 并手工做首选 leader 选举来证实、在集群上试补 0 的开关、`phase-4d` 提交开 PR、把不靠盲测的类别先做掉。前四条做完了，登记、假设和结果在[计划文件](plan/phase-4-chaos.md)的“K6 之后的三项验证”。
+主人看了 V1 到 V3 的结果之后又定了五条：剩下的类别留给盲测；`s028` 带负载做一次；所有服务都开按序列的起始时间；K6b 的 22 个 503 查一下；PR #27 等阶段 4 结束、可以开始阶段 5 的时候再合。后四条里要动手的三条都做完了，登记、假设和结果在[计划文件](plan/phase-4-chaos.md)的“再两项”（V4、V5）。
 
-- **`ApplyPending` 改了并上线了**（`0cba649`，[设计 1d 的 3.11](design/1d-protection.md)）：加锁的扫描以 `MAX(id)` 为上界，三条语句用优化器提示定死索引。mixed 下一批的 p99 从 1.40 秒到 198 毫秒。秒杀那一档没有在集群上验。
-- **`MetadataMinAge` 没有用，撤回了**（`7c375f3`）。两轮各六回手工选举：发布每回都卡 1 秒上下、偶尔 2.4 秒，改前改后一样，没有失败。更像是 broker 一侧副本拉取失败后的 1 秒退避（推断）。**K6b 的 22 个 503 没有复现，原因仍然没有查到。**
-- **补 0 的开关管用，留着了**：Prometheus 开了 `created-timestamp-zero-ingestion`，gateway 开了 `OTEL_GO_X_PER_SERIES_START_TIMESTAMPS`。新 Pod 的头一批和晚出现的错误码现在都算得进 `increase`。
-- **第五条做了不用动集群的部分**：清单里勾了七项（节点压力驱逐、“综合”三项本来就做过；`s014`、`s015`、`s027` 按已有的试跑记录补了复盘，在 `docs/postmortems/`）。
+- **六个服务都开了按序列的起始时间**（`a5e9bfd`，开关在 chart 的公共默认值里），用新镜像重新部署了。
+- **V4：K6b 的 503 复现了，原因是两件事。** 一轮 mixed 里删三次 `kafka-dual-0`，之后控制器的三次首选 leader 选举，失败 0、约 28、约 145 个。
+  - 新 leader 单线程逐个接手 31 个分区（每个约 70 毫秒），`order.submit-2` 排在第 31 个，有 2.3 到 2.9 秒没有 leader，正好卡在 3 秒时限两边。K6b 那次也是这样（日志对上了）。
+  - **集群 DNS 的缺陷（新发现）**：以 `.svc` 结尾、不带 `.cluster.local` 的名字，Pod 的记录不在时被 CoreDNS 转给上游，上游的代理答一个假地址（`198.18.x.x`），还会被缓存 30 秒。第三次选举时另一个 broker 还在连假地址，写入卡了约 15 秒。
+- **V5：`s028` 做满了 30 分钟。** 前 25 分钟下单不受影响，503 逐渐变多；压测开始后整 30 分钟连接齐步到期，下单掉一半。到时自己恢复，1 分钟内 5xx 归零，账是对的。日志里“连不上”比 1040 多：`mysql-main-0` 的就绪探针也要连接，它掉了 Ready、被从 Service 里摘掉。
+- V1 到 V3 的结论没有变：`ApplyPending` 的修改在线上（秒杀那一档没验）；`MetadataMinAge` 没有用、撤回了；补 0 的开关留着。
 
 ## 等主人定的
 
-- **第五条剩下的**：没勾的 24 项，对应的场景大多在盲测的池里（`blind: yes`，见 `chaos/scenarios/NOTES.md` 的表），由主会话写复盘就等于把答案给主人看了；要不要这样做，还是留给盲测。不盲的还剩两个：`s010`（锁竞争，带负载做过、稳态下基本没有症状，但盲的 `s016` 用的是同一个故障点，写出来会泄底）和 `s028`（连接池耗尽，`SET GLOBAL max_connections = 30`，只在不带负载时试过；带负载做一次要主人同意这个具体做法）。24 项和场景没有逐项对过，可能有几类还没有场景。
-- **另外五个服务要不要也加 `OTEL_GO_X_PER_SERIES_START_TIMESTAMPS`**（现在只有 gateway；不加的话它们晚出现的序列短窗口里还是看不见头一批）。
-- **K6b 的 22 个 503 还查不查**：要复现得真的重启一个 broker、等它回来再选举，重复几次。
-- **PR #27 什么时候合。**
+- **集群 DNS 的假地址怎么改。** 建议在 CoreDNS 里对 `svc` 这个顶级域一律答“不存在”（k3s 的 `coredns-custom` ConfigMap 加一段 `template ANY ANY svc { rcode NXDOMAIN }`，清单入库，上线后用 `getent hosts` 验）。改的是全集群的 DNS，所以先问。别的办法：在路由器的代理上把这类名字排除掉（不在仓库里）；把 order 连单个 Pod 的地址改成带 `.cluster.local` 的（管不到 Strimzi 给 broker 的地址）。
+- **首选 leader 选举那两三秒要不要处理。** 三种：① 不处理，记成已知行为（每次 broker 重启后约 20 到 30 个可重试的 503，客户端带幂等键重试）；② 关掉 `auto.leader.rebalance.enable`，broker 重启之后用脚本一个分区一个分区地选（V1 量过，这样每次卡 1 秒上下、没有失败），多一件运维的事；③ 把下单发布的 3 秒时限放宽。建议先修 DNS，这一条选 ①。
+- **V5 看到的两处要不要改**：连接池的最长寿命加抖动（现在同一批建的连接同时到期）；`mysql-main` 的就绪探针在连接耗尽时把主库从 Service 里摘掉。都只是记下来了。
+- **删掉失败的 Job `recon-hourly-29937007`**（V5 的故障里失败的，日志看过了）。它在的话 `KubeJobFailed` 一直响，下一次 `chaos-inject` 的稳态检查过不了。主会话删它被权限检查拦下了：`kubectl -n oppenheimer delete job recon-hourly-29937007`。
 
 主人 2026-12-02 已经定了的：
 
-- **盲测暂时先不做**（[plan-changes](progress/plan-changes.md)）。
+- **盲测暂时先不做**；清单里剩下的 24 项类别**留给盲测**，不由主会话写掉（[plan-changes](progress/plan-changes.md)）。
+- **PR #27 等阶段 4 结束、可以开始阶段 5 的时候再合。**
 - **拐点以上（2384 请求/秒）比原来差**：先记着，不单独处理，以后有压测时顺带多看几次（[3b 第 10 轮](notes/3b-rounds/round-10-after-lower-requests.md)）。
 - **入口 Envoy 的替身差 5m 放不下**：不专门去挤。
 
 ## 下一步
 
-1. 主人定上面几条。
-2. 下一次有秒杀的压测时看应用者（`inventory_applier_duration_seconds`、`inventory_stock_pending_backlog`、日志里的 `apply pending`），这是 `ApplyPending` 的修改没验的那一半。
-3. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次；`mysql-order-0-0` 最后一次是 K6c 的 09:22，其余是 K9 的 06:39 前后；基线从那之后重新算）。
-4. 阶段 6：Agent 的轮数上限和提示词。
-5. 盲测（推后，要主人有整块时间）。
+1. 主人定上面几条；DNS 那一条定了就做（先在阶段计划里登记，改完用 `getent hosts kafka-dual-9.kafka-kafka-brokers.kafka.svc` 验，再删一次 broker 的 Pod 看另外两个 broker 还记不记连假地址）。
+2. 阶段 4 剩下的不靠盲测的事：故障速查手册；计划里另外三项没勾的旧项（3c 的告警验证、闸门 Redis 卡顿的 b 部分、阶段 6 的评测）先读计划再定做不做。
+3. 下一次有秒杀的压测时看应用者（`inventory_applier_duration_seconds`、`inventory_stock_pending_backlog`、日志里的 `apply pending`），这是 `ApplyPending` 的修改没验的那一半。
+4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次；`mysql-order-0-0` 最后一次是 K6c 的 09:22，其余是 K9 的 06:39 前后；基线从那之后重新算）。
+5. 阶段 6：Agent 的轮数上限和提示词。
+6. 盲测（推后，要主人有整块时间）。
 
 ## 集群现在
 
-**2026-12-02 12:40 UTC 看的。**
+**2026-12-02 14:55 UTC 看的。**
 
-- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。Prometheus 11:59 重启过一次（加了 `created-timestamp-zero-ingestion`）。
-- **镜像**：gateway、order、inventory、payment、orderindex `f3a4d8f-p4`；cdc `f3a4d8f`；agent `2ad4fab`。这一版带着已经撤回的 `MetadataMinAge` 500 毫秒（无害，下次构建就没有了）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的。告警规则、exporter、kps、入口的策略是仓库现在的样子。
+- 三个节点 Ready（`k3s-agent-1` 15 GiB）。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。**在响的告警：`KubeJobFailed`、`ReconRunFailed`**（V5 里失败的那个每小时对账 Job，见“等主人定的”；`ReconRunFailed` 等下一次每小时对账成功会自己清）。Prometheus 11:59 重启过一次（加了 `created-timestamp-zero-ingestion`）。`kafka-dual-0` 13:17 起是新的 Pod（V4 删过三次）。
+- **镜像**：gateway、order、inventory、payment、orderindex `a5e9bfd-p4`；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。`mysql-order-0-1` 的盘是 K9 里新 CLONE 的。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
 - **Redis**：闸门主库是 `redis-gate-1`（K6a 切过去的，没有回切）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库 3、4、5 分在三个节点（K6c 之后换过主）。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0；`service-deferrable` 这个类删了。
 - `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
-- **SKU 下次从 13906 起。**
+- **SKU 下次从 13946 起。**
 - Agent 的 webhook 仍然关着。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
