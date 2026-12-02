@@ -36,6 +36,9 @@ func TestUnavailable(t *testing.T) {
 		{"server shutdown", wrap(&mysql.MySQLError{Number: 1053}), true},
 		{"global user connection limit", wrap(&mysql.MySQLError{Number: 1203}), true},
 		{"account connection limit", wrap(&mysql.MySQLError{Number: 1226}), true},
+		{"read-only during a switchover", wrap(&mysql.MySQLError{Number: 1290, Message: "The MySQL server is running with the --super-read-only option so it cannot execute this statement"}), true},
+		{"plain read_only", wrap(&mysql.MySQLError{Number: 1290, Message: "The MySQL server is running with the --read-only option so it cannot execute this statement"}), true},
+		{"1290 for another option", wrap(&mysql.MySQLError{Number: 1290, Message: "The MySQL server is running with the --secure-file-priv option so it cannot execute this statement"}), false},
 
 		{"duplicate key", wrap(&mysql.MySQLError{Number: 1062}), false},
 		{"deadlock", wrap(&mysql.MySQLError{Number: 1213}), false},

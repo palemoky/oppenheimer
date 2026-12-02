@@ -43,6 +43,7 @@ func TestToStatusDatabaseUnavailable(t *testing.T) {
 		{"unexpected eof", wrap(io.ErrUnexpectedEOF), codes.FailedPrecondition, errx.ReasonInventoryUnavailable},
 		{"too many connections", wrap(&mysql.MySQLError{Number: 1040}), codes.FailedPrecondition, errx.ReasonInventoryUnavailable},
 		{"server shutdown", wrap(&mysql.MySQLError{Number: 1053}), codes.FailedPrecondition, errx.ReasonInventoryUnavailable},
+		{"read-only during a switchover", wrap(&mysql.MySQLError{Number: 1290, Message: "The MySQL server is running with the --super-read-only option so it cannot execute this statement"}), codes.FailedPrecondition, errx.ReasonInventoryUnavailable},
 		{"account connection limit", wrap(&mysql.MySQLError{Number: 1226}), codes.FailedPrecondition, errx.ReasonInventoryUnavailable},
 
 		{"duplicate key", wrap(&mysql.MySQLError{Number: 1062}), codes.Internal, ""},

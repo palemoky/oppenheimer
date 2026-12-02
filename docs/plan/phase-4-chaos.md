@@ -645,6 +645,16 @@
       - ⑤告警比估的慢：`BreakerOpen` 注入后 2 分 11 秒、`OrderLandingBreakerOpen` 2 分 41 秒（它们的 `for` 是 2 分钟），下单可用性的快速燃烧到撤掉之后 40 秒才响（3 分 40 秒）。`MySQLDown` 没有响，对。**一个库对一个服务不通 3 分钟，最早的通知是 2 分多钟之后。**
     - **没有验到的**（登记时写了）：丢分区时取消在途 handler 仍然只有单元测试。
     - 目标命名空间里留着两个 `PodNetworkChaos` 对象（空的，Chaos Mesh 的痕迹，`chaos/README.md` 说过）；命名空间的注入注解去掉了。记录在 `tmp/p4-k7-blackhole/`、`tmp/k6/p4-k7-blackhole/`、`tmp/p4-after-k5/blackhole.out`。SKU 用到 13763。
+- [ ] **K8 再关一次 `k3s-agent-2`，验 K5b 之后改的东西**（2026-12-02 登记；主人当天回“可以再做一次‘一个工作节点不在’，验证一下”）。做法和 K5b 一样：`RUN_ID=p4-k8-poweroff`，带账本的 mixed 570 请求/秒 45 分钟，SKU 13764 到 13783，第 10 分钟强制断电，断电满 15 分钟开机。选 `k3s-agent-2` 是因为要验的东西都在它上面。
+  - **动手前只读地看的（2026-12-02 04:10 UTC）**：`k3s-agent-2` 上有 `mysql-main-0`（主库，现在有从库了，在 `k3s-agent-1`）、订单库 1 的主库、订单库 0 的从库（cdc 读库 0 的源）、闸门的主库 `redis-gate-1`、一个 Sentinel、`redis-cache-2`（主库）、`redis-cache-4`、`kafka-dual-0`、五个服务各一个副本、istiod 的一个副本、入口 Envoy 的一个副本，入口地址的 L2 通告也在它上面。cdc 在 `k3s-agent-1`。`k3s-agent-1` 的 CPU requests 83%（余约 1.3 核）、内存 91%。
+  - **要验的五样和各自的假设**：
+    - ①**`mysql-main` 的故障切换（手册第二节，第一次在它上面做）**：`MySQLDown` 响（约 2 分半）后 cordon，先提升 `mysql-main-1`，再提升 `mysql-order-1-1`，各几秒。**下单从断电到恢复约 3 到 4 分钟**（K5b 是 16 分钟），服务不重启。两个旧主库回来后多出来的事务都是 0 个或几个没答复过的，接成从库。
+    - ②**查库存答旧数（ADR-0059）**：从断电到 `mysql-main` 切换完的这两三分钟里，查库存是 200 加 `stale: true`（这 20 个 SKU 活着的那个 inventory 副本都查过），不再是 503；`inventory_stock_stale_served_total` 在涨。切换完之后回到现在的数。
+    - ③**优先级（ADR-0058）**：300 秒后五个服务的替身要在 `k3s-agent-1` 上建。余量约 1.3 核，gateway 的（1100m）不用抢占就放得下；order 的（950m）、inventory 的（700m）要靠抢占 payment、orderindex、cdc（合计约 650m）。**最没有把握的一处**：`k3s-agent-1` 上的 payment、orderindex 这时都是各自仅有的一个副本，cdc 只有一个副本；调度器抢占时尽量不违反 PDB，但没有别的选择时会违反。如果 payment 仅有的副本被抢占，支付会全停，那就是这个设计的一个洞，要记下来。
+    - ④**调快的告警**：`OrderLandingBreakerOpen` 断电后约 1 到 1 分半响（租约过期 25 秒、熔断器打开、`for` 30 秒）；`KubeNodeNotReady` 约 3 分 20 秒；`OrderAdmitRateDropped` 约 4 分钟（K5b 是 14 分 40 秒）；`CDCPipelineFailing`（`order-0` 的源不在）在 go-mysql 自己重连完之后约 2 分钟，合计约 4 分钟。
+    - ⑤**ADR-0056**：活着的 order 副本连着两个已断电的主库（`mysql-main` 它不连；连的是订单库 1 的主库）。有在途的提交的话约 11 秒报错；`order.submit` 的消费组即使丢分区也在十几秒内重新入组。看日志里有没有等了很久才报错的调用。
+  - 其余和 K5b 一样：入口地址约 30 秒内漂走；闸门由 Sentinel 切到 `redis-gate-0`；订单库 0 的从库回来后删 PVC 重建（**要主人确认**）；cdc 的 `order-0` 临时换源；`redis-gate-1` 的 AOF 可能要修；结束后三个库切回序号 0、缓存和入口的摆位复原。结束时 `wait-quiet`、对账、`load verify` 全过。
+  - 影响：下单和支付停约 3 到 4 分钟；Telegram 会收到一串 critical。撤：开机，逐项核对。
 - [ ] **K6 叠加三种**（清单里“综合”的三项，顺带是 B5 留下来的“热 key”）。脚本一次只支持一个进行中的运行，这三个都用第三档的做法手工做（不进场景池），不改脚本。用的都是已经单独做过、主人知道内容的故障
   - a. **秒杀期间叠加**：秒杀压测（所有人抢一个 SKU，4000 请求/秒，在 3b 量到的拐点以下）卖到一半时切断闸门 Redis 的主节点（T2 的做法）。T2 的结论是“这个流量下窗口小到没撞上”，这次每秒的预扣多两个数量级，是超卖的真考验；同时看单个 key 的流量集中在闸门和缓存的一个分片上是什么样（`redis-cli --hotkeys` 要 LFU，缓存是 LRU，用不了，换别的办法找）。秒杀的 k6 脚本带不带账本没有核对，**先读脚本**；不带的话靠对账和库存的恒等式
   - b. **发布期间叠加**：稳态压测下滚动重启五个服务（`kubectl rollout restart`，一次一个副本、`maxUnavailable: 0`），滚到一半时停一个 Kafka broker（T1 的做法）。两件事单独做都是零失败，假设叠起来还是零失败
