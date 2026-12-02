@@ -73,10 +73,10 @@
 | 虚拟机 | 地址 | vCPU | 内存 | 磁盘 | 角色 |
 |---|---|---|---|---|---|
 | k3s-server | 192.168.50.40 | 4 | 14GB | 100GB | 控制面，监控的后端（ADR-0030） |
-| k3s-agent-1 | 192.168.50.41 | 8 | 14GB | 150GB | 工作节点 |
+| k3s-agent-1 | 192.168.50.41 | 8 | 15GB | 150GB | 工作节点（2026-12-02 多给 1GB，放 `mysql-main` 的从库，ADR-0057） |
 | k3s-agent-2 | 192.168.50.42 | 8 | 14GB | 150GB | 工作节点 |
 
-系统是 Ubuntu 26.04.1 的 cloud image，用户 `ubuntu`（免密 sudo，只能用 MacBook 的 ssh 密钥登录）。磁盘是按需增长的 qcow2。vCPU 合计 20，没有超分；内存合计 42GB，宿主机留约 5GB，KVM 不预占。
+系统是 Ubuntu 26.04.1 的 cloud image，用户 `ubuntu`（免密 sudo，只能用 MacBook 的 ssh 密钥登录）。磁盘是按需增长的 qcow2。vCPU 合计 20，没有超分；内存合计 43GB，宿主机留约 4GB，KVM 不预占。
 
 ## 内存预算（粗估）
 

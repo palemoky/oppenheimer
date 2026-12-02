@@ -44,4 +44,8 @@
 
 ## 上线和验证
 
-见阶段 4 计划文件“K5b 之后”的记录。要核对的：两个 Pod 在不同的节点；`middleware.sh mysql` 没有 `ANOMALY`，主库 `Rpl_semi_sync_source_status = ON`、有 1 个从库在确认；对账通过。**计划内切换（手册第一节）在 `mysql-main` 上还没有演练过**：inventory、payment、orderindex 三个服务跟着 Service 走是从订单库的经验推出来的。
+2026-12-02 上线（过程在阶段 4 计划文件 K5b 下面的“K5b 之后的维护”）：
+
+- **给 `k3s-agent-1` 加内存（03:14 到 03:22 UTC）**：先把订单库 0 计划内切到序号 1、闸门的主库用 `SENTINEL FAILOVER` 挪到 `redis-gate-1`、缓存的主库挪到 `redis-cache-4`，再 cordon、drain、`vm.sh resize`（正常关机，14336 → 15360 MiB）、uncordon，之后订单库 0 和缓存的主库切回。节点从关机到 Ready 约 20 秒。drain 卡过一次：缓存集群有两个 Pod 在这个节点上，PDB 一次只许少一个，第二个驱逐不了，是直接删 Pod 过去的（两个那时都是从库）。
+- **`mysql-main`（03:22:59 到 03:24:11，`middleware.sh mysql`）**：从库 CLONE 9.8G 约 30 秒，之后主库重启一次加载半同步插件，22 秒（03:23:43 到 03:24:05），这期间 inventory、payment 报错，自己恢复。两个 Pod 在 `k3s-agent-2`（主）和 `k3s-agent-1`（从）；主库 `Rpl_semi_sync_source_status = ON`、1 个从库在确认；自增步长 2/1、2/2；没有 `ANOMALY`。exporter 的目标和告警规则下发了，从库的复制指标在 Prometheus 里；对账（`-since 30m`）差异 0。
+- 加完之后内存 requests：`k3s-agent-1` 90%，`k3s-agent-2` 99%；宿主机可用内存约 12 GiB（当时）。**计划内切换（手册第一节）在 `mysql-main` 上还没有演练过**：inventory、payment、orderindex 三个服务跟着 Service 走是从订单库的经验推出来的。
