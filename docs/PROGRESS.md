@@ -15,25 +15,25 @@
 |---|---|
 | 阶段 | 4b（故障实验），在做 B6 的 K 系列。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
 | 分支 | `phase-4b`，draft PR #22（CI 看 `gh pr checks 22`） |
-| 做完的 | K1 到 K5、K5b、K7、K8 都勾了 |
+| 做完的 | K1 到 K5、K5b、K7、K8、K9 都勾了 |
 | 没做的 | K6、第一和第二档的盲测 |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-02 约 05:45 UTC。都提交推送了（CI 看 `gh pr checks 22`，它报没有检查时用 `gh run list --branch phase-4b`）。**
+**写于 2026-12-02 约 07:55 UTC。都提交推送了（CI 看 `gh pr checks 22`，它报没有检查时用 `gh run list --branch phase-4b`）。**
 
-K8（第三次节点断电）之后主人定的三件，做完了，记在计划文件 K8 结果里的“K8 之后”：
+主人对上一轮留下的三件回了“继续查”“重压一轮”“再关一次节点验证”，都做完了：
 
-- **MySQL 的 Pod 调紧 TCP keepalive**（[ADR-0060](adr/0060-mysql-server-side-keepalive.md)）：服务端约 15 秒清掉断了电的客户端留下的连接和事务（改之前 40 秒还在，内核默认两个多小时）。已上线，用小工具量过；没有再断电验 K8 的那个场景。
-- **入口地址“漂得慢”查了一半**：地址两次都是 4 秒内漂过去的，慢的不是它。K8 里请求卡在 gateway 之前约 60 秒，没有查出是哪一处。
-- **降 requests**（[ADR-0061](adr/0061-requests-for-n-minus-one.md)）：业务服务、边车、入口 Envoy 的 CPU requests 乘约 0.65，MySQL 的内存 requests 2304Mi。两个节点的 CPU requests 降到 66%、62%。算下来五个服务的替身在哪个节点都放得下。已上线；没有真的关节点验，3b 的拐点没有重压。
+- **入口那几十秒查清并修了**（[ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的补充）：待命的入口 Envoy 对没走过流量的上游每 60 秒才做一次健康检查，地址漂过去之后它一直往已断电的 gateway 副本发请求。加了只看“连不上”的被动摘除。
+- **K9 做完了、勾了**（第四次关节点，`k3s-agent-2`）：对账差异 0，`load verify` PASS。三条假设都成立：入口的坏流量从连续约 55 秒变成两次各约 2 秒；`order.submit` 没有分区卡住，受理了没落库的从 1955 张降到 97 张（ADR-0060）；五个服务的替身 66 秒内全部在另一个节点上跑起来（ADR-0061）。结果在计划文件 K9。
+- **重压了混合阶梯**（[3b 第 10 轮](notes/3b-rounds/round-10-after-lower-requests.md)）：拐点没有变，仍是 1907 请求/秒；拐点以上（2384）比 11 月 22 日那次差（gateway 问限流 Redis 的超时每秒 7.6 次 → 228 次）。每组只跑了一次，两次之间还变了别的东西。
 
 ## 等主人定的
 
-- 入口那 60 秒还查不查（下一步是入口 Envoy 的访问日志和上游统计、发压机上旧连接多久放手）。
-- 降了 requests 之后要不要重压一轮 3b 的阶梯，看拐点变没变。
-- 要不要再关一次节点，验 ADR-0060（落库的分区不再卡）、ADR-0061（替身都放得下）和 ADR-0058（这回有没有抢占）。
+- 拐点以上变差要不要管（要管的话是把 requests 的比例往回调一些，或者给 gateway 问限流 Redis 的 20 毫秒时限放宽；先要多跑几次确认不是波动）。
+- 入口 Envoy 的替身在“关 `k3s-agent-2`”这个方向上放不下（差 5m），会落到 `k3s-server`：要不要再挤一点地方。
+- ADR-0058 的抢占到现在一次都没有发生过（现在替身都放得下，不需要它）：留着还是撤掉。
 - K6 的三种叠加每一项都要单独同意。
 
 ## 下一步
@@ -41,20 +41,20 @@ K8（第三次节点断电）之后主人定的三件，做完了，记在计划
 1. 主人定上面几条。
 2. K6（叠加三种）。
 3. 第一、二档的盲测（主人要有整块时间）。
-4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次，最后一次是 05:29 到 05:31；基线从那之后重新算）。
+4. 12 月 3 日前后看订单库和 `mysql-main` 内存的基线（12 月 2 日六个 MySQL 实例重启、重建过多次，最后一次是 K9 的 06:39 前后；基线从那之后重新算）。
 5. 阶段 6：Agent 的轮数上限和提示词。
 
 ## 集群现在
 
-**2026-12-02 05:38 UTC 看的。**
+**2026-12-02 07:50 UTC 看的。**
 
-- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod。在响的除了 Watchdog 还有 `IngressGateway5xxHigh` 和下单、支付可用性的慢速燃烧（刚才滚动重启 MySQL 留下的，应当自己消，**没有再看一眼**）。探针起着（3 分钟 180 次全成功），压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
-- **镜像**：gateway `cff167a-p4`；inventory、payment、orderindex `0ca3daa-p4`；order `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。告警规则、exporter、kps 是仓库现在的样子。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
-- **Redis**：闸门主库是 `redis-gate-0`；`redis-gate-1` 的卷里有一个 `broken-k8/`（坏的 AOF，没有删）。缓存主库 0、1、2 分在三个节点。
-- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。requests：`k3s-agent-1` CPU 66%、内存 88%；`k3s-agent-2` CPU 62%、内存 91%。优先级：payment、orderindex、cdc 是 -100。
+- 三个节点 Ready（`k3s-agent-1` 15 GiB），没有不正常的 Pod，只有 Watchdog 在响。探针起着，压测停了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。
+- **镜像**：gateway `cff167a-p4`；inventory、payment、orderindex `0ca3daa-p4`；order `e609a17-p4`；cdc `e609a17`；agent `2ad4fab`。gateway 按地址的限流是开着的（重压时关过，恢复了）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。`mysql-order-0-1` 的盘是 K9 里新 CLONE 的。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
+- **Redis**：闸门主库是 `redis-gate-0`；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库 0、1、2 分在三个节点。
+- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-2`；入口 Envoy 两个工作节点各一个。优先级：payment、orderindex、cdc 是 -100。
 - `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
-- **SKU 下次从 13784 起。**
+- **SKU 下次从 13825 起。**
 - Agent 的 webhook 仍然关着。
 
 ## 阻塞项与待确认

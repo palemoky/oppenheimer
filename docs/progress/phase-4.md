@@ -5,6 +5,16 @@
 
 ## 按时间的断点（4a、4b，2026-11-24 到 12-02）
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-02 07:55 UTC 被改写之前的那一版）
+
+**写于 2026-12-02 约 05:45 UTC。都提交推送了（CI 看 `gh pr checks 22`，它报没有检查时用 `gh run list --branch phase-4b`）。**
+
+K8（第三次节点断电）之后主人定的三件，做完了，记在计划文件 K8 结果里的“K8 之后”：
+
+- **MySQL 的 Pod 调紧 TCP keepalive**（[ADR-0060](adr/0060-mysql-server-side-keepalive.md)）：服务端约 15 秒清掉断了电的客户端留下的连接和事务（改之前 40 秒还在，内核默认两个多小时）。已上线，用小工具量过；没有再断电验 K8 的那个场景。
+- **入口地址“漂得慢”查了一半**：地址两次都是 4 秒内漂过去的，慢的不是它。K8 里请求卡在 gateway 之前约 60 秒，没有查出是哪一处。
+- **降 requests**（[ADR-0061](adr/0061-requests-for-n-minus-one.md)）：业务服务、边车、入口 Envoy 的 CPU requests 乘约 0.65，MySQL 的内存 requests 2304Mi。两个节点的 CPU requests 降到 66%、62%。算下来五个服务的替身在哪个节点都放得下。已上线；没有真的关节点验，3b 的拐点没有重压。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-02 05:45 UTC 被改写之前的那一版）
 
 **写于 2026-12-02 约 05:25 UTC。都提交推送了（CI 看 `gh pr checks 22`，它报没有检查时用 `gh run list --branch phase-4b`）。**
