@@ -71,4 +71,6 @@ type Topology struct {
 	MerchantIndex []*DB
 	Payment       *DB
 	Inventory     *DB
+	// Location 是 location 服务的库（派单在里面）。
+	Location *DB
 }

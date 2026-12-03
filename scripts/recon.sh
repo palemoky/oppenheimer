@@ -43,5 +43,5 @@ done
 cd "$ROOT"
 MYSQL_DSNS="$primaries" MYSQL_REPLICA_DSNS="$replicas" ARCHIVE_DSN="$(dsn order_archive_db)" \
   MERCHANT_INDEX_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_index_db_1)" \
-  PAYMENT_DSN="$(dsn payment_db)" INVENTORY_DSN="$(dsn inventory_db)" \
+  PAYMENT_DSN="$(dsn payment_db)" INVENTORY_DSN="$(dsn inventory_db)" LOCATION_DSN="$(dsn location_db)" \
   exec ${RECON_BIN:-go run ./services/recon/cmd/recon} "$@"
