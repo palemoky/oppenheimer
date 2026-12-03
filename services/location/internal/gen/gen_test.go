@@ -259,3 +259,39 @@ func TestValidate(t *testing.T) {
 		t.Errorf("default config: %v", err)
 	}
 }
+
+func TestMerchants(t *testing.T) {
+	// 0 沿用“门店数除以 5”：和显式写成门店数除以 5 的配置生成同一份数据。
+	cfg := small()
+	def := slices.Collect(mustNew(t, cfg).Stores())
+	cfg.Merchants = cfg.Stores / 5
+	if !slices.Equal(def, slices.Collect(mustNew(t, cfg).Stores())) {
+		t.Fatal("Merchants=0 differs from Merchants=Stores/5")
+	}
+	maxID := int64(0)
+	for _, s := range def {
+		maxID = max(maxID, s.MerchantID)
+	}
+	if maxID < 3_000 || maxID > int64(cfg.Stores/5) {
+		t.Fatalf("default merchant ids reach %d, want about %d", maxID, cfg.Stores/5)
+	}
+
+	// Merchants=2：商家号只有 1 和 2，且两个都出现；门店的位置不受影响。
+	cfg.Merchants = 2
+	few := slices.Collect(mustNew(t, cfg).Stores())
+	seen := map[int64]int{}
+	for i, s := range few {
+		seen[s.MerchantID]++
+		if s.ID != def[i].ID || s.CityID != def[i].CityID || s.Pos != def[i].Pos {
+			t.Fatalf("store %d: Merchants changed more than the merchant id", s.ID)
+		}
+	}
+	if len(seen) != 2 || seen[1] == 0 || seen[2] == 0 {
+		t.Fatalf("merchant ids = %v, want exactly 1 and 2", seen)
+	}
+
+	cfg.Merchants = -1
+	if _, err := New(cfg); err == nil {
+		t.Fatal("negative merchants accepted")
+	}
+}

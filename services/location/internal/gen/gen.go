@@ -5,6 +5,7 @@
 package gen
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"iter"
@@ -34,6 +35,9 @@ type Config struct {
 	Cities []City
 	Stores int
 	Riders int
+	// Merchants 是商家数，商家号取 [1, Merchants]。0 表示沿用“门店数除以 5”（平均一个商家 5 家店）。
+	// 压测时给一个很小的数（比如 2），任何一个 SKU 都能配上很多家门店。
+	Merchants int
 	// UniformShare 是不属于任何商圈、均匀撒在全城的门店的比例。
 	UniformShare float64
 }
@@ -61,8 +65,8 @@ func (c Config) Validate() error {
 	if len(c.Cities) == 0 {
 		return errors.New("gen: no cities")
 	}
-	if c.Stores < 0 || c.Riders < 0 {
-		return fmt.Errorf("gen: negative counts (stores %d, riders %d)", c.Stores, c.Riders)
+	if c.Stores < 0 || c.Riders < 0 || c.Merchants < 0 {
+		return fmt.Errorf("gen: negative counts (stores %d, riders %d, merchants %d)", c.Stores, c.Riders, c.Merchants)
 	}
 	if c.UniformShare < 0 || c.UniformShare > 1 {
 		return fmt.Errorf("gen: uniform share %v out of [0, 1]", c.UniformShare)
@@ -211,8 +215,8 @@ func (g *Generator) position(r *rand.Rand, city City, uniformShare float64) geo.
 func (g *Generator) Stores() iter.Seq[Store] {
 	return func(yield func(Store) bool) {
 		r := rand.New(rand.NewPCG(g.cfg.Seed, streamStores)) //nolint:gosec // 同上
-		// 平均一个商家 5 家店。
-		merchants := int64(max(g.cfg.Stores/5, 1))
+		// 没指定商家数时平均一个商家 5 家店。
+		merchants := int64(max(cmp.Or(g.cfg.Merchants, g.cfg.Stores/5), 1))
 		for i := range g.cfg.Stores {
 			city := g.pickCity(r)
 			s := Store{
