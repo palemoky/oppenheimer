@@ -13,51 +13,50 @@
 
 | | |
 |---|---|
-| 阶段 | 4b（故障实验），B6 的 K 系列做完了；盲测主人 2026-12-02 说暂时先不做。计划：[plan/phase-4-chaos.md](plan/phase-4-chaos.md) |
-| 分支 | `phase-4d`，draft PR #27（CI 看 `gh pr checks 27`，它报没有检查时用 `gh run list --branch phase-4d`）。PR #26、#22 2026-12-02 都合进 `main` 了 |
-| 做完的 | K1 到 K9（含 K5b）都勾了；K6 之后的验证 V1 到 V8 都做了（V6 连接寿命加抖动、V7 就绪探针走管理端口、V8 重做 `s028`）；ADR-0058 的优先级换了做法 |
-| 没做的 | 第一和第二档的盲测（推后）；清单里按故障类别列的还有 24 项没勾，主人定了留给盲测；故障速查手册有了第一版（[runbooks/symptoms.md](runbooks/symptoms.md)），盲测的部分没补 |
+| 阶段 | **6a（诊断 Agent 的评测）**。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 分支 | `phase-6a`（从合了 PR #27 的 `main` 建的，`012eb1b`）。**这次会话的改动全部没有提交**（主人没有要求）；提交时只 add 自己的文件 |
+| 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
+| 没做的 | 判分器的一致率（等低谷价）、在 e2e 里走通一个场景、基线（后两件动集群，要先问主人） |
 | 并行线 | 阶段 10 的 10a，在 MacBook 上、分支 `phase-10a`。断点在那个分支的 `docs/plan/phase-10-lbs.md` 的“10a 断点”一节，不写在这里。10a 不改现有的服务、`pkg/`、`api/openapi/gateway.yaml`、`deploy/cluster/`、`chaos/`，不上集群（ADR-0046，[plan-changes](progress/plan-changes.md) 2026-11-30） |
 
 ## 上次做到哪
 
-**写于 2026-12-03 约 01:35 UTC。**
+**写于 2026-12-03 约 02:20 UTC。**
 
-- **故障速查手册第一版**：[runbooks/symptoms.md](runbooks/symptoms.md)，只用了 T1 到 T6、K1 到 K9、V1 到 V8 的结果（子 Agent 提炼的摘要没有逐条对回计划文件，数字以计划文件为准），盲测前可以读；留给盲测的 24 类是空的。已提交并推送（`02db003`），PR #27 的 CI 全过。
-- **3c 留下的告警验证盘点了一遍**（从 Prometheus 查的，表在[计划文件](plan/phase-4-chaos.md)“3c 留下的告警验证”的“2026-12-03 盘点”）：大部分在 B5、B6 里真实响过了，剩三件，登记成 A1、A2、A3。
-- **A1 做了：在 `oppenheimer-e2e` 里造了一次真的超卖**，`InventoryOversellDetected` 的规则副本响了（“从无到有”那一半是通的）。碰到的坑：e2e 的服务不把指标发给集群的 Collector，要先改导出地址。卡住的 SKU 在 e2e 里会自己解开（5 秒关单），长期运行那一套不会。做法写进了 [inventory-anomaly.md](runbooks/inventory-anomaly.md)。e2e 那一套删了，规则副本删了，静默 `env=e2e` 03:20 UTC 前后自己到期。
-- 都提交并推送了（`phase-4d`，PR #27）。
+- **PR #27 合了**，阶段 6 开始。6a 的九项设计主人 12-03 确认（判分模型他改成 `deepseek-flash`，只在低谷价调用）。
+- **评测怎么跑**（ADR-0062）：一次注入里，Mac mini 上并发跑“变体 × 3 遍”个诊断进程，扮成 Agent 的 ServiceAccount 访问集群；问什么、什么时候开始由流水线定；判分离线做、可以重做。命令都是 `agent eval <子命令>`，编排是 `scripts/cluster/agent-eval.sh`（`make agent-eval-build`、`agent-eval`、`agent-eval-status`）。
+- **分集**：开发集 20、留出集 8，在 `chaos/eval/split.json`（`scripts/cluster/agent-eval-split.sh --check` 能重算核对）。**留出集的 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读**，到 6b 结束才跑。
+- **`chaos/eval/` 主人盲测前不读**（写进了 `chaos/README.md`）。给主人的东西只能有场景编号和汇总的数。
+- **历史运行**：卷上的 86 次存到了 `chaos/eval/history/`（不入库）。能对上场景的报告 57 份，其中 29 份属于留出集，所以**参照标注只有 28 份**（`chaos/eval/labels/history-v1.jsonl`）。判分的提示词是对着这 28 份调的措辞，所以它们上面的一致率偏乐观；基线之后要从开发集的报告里再标约 40 份，那一批也过九成才信判分器。
+- **真实路径没有跑过的**：`agent-eval.sh` 只跑过 `--dry-run`；`diagnose` 没有对真的模型并发跑过；`judge` 没有调过真的模型。对集群只做过只读的验证（见计划文件 6a 那几项后面的备注）。
+- 实现时定下的几件事和已知的局限在设计 5.1（CPU 剖析排队、费用上限是松的等）。
+- 两个子 Agent 的 worktree 和分支都删了。
 
 ## 等主人定的
 
-现在没有。
+1. **在 `oppenheimer-e2e` 里用一个第一档的场景走通流水线**（动集群：一次注入加恢复）。
+2. **基线**：开发集 20 个场景，变体清单 `chaos/eval/variants/baseline-v1.json`（A 现状、B 加一句背景、C 轮数 40，各 3 遍），约 10 小时稳态压测加 20 次注入。要排开 DeepSeek 的高峰价，可以分几段跑（脚本能续跑）。
 
-主人已经定了的（2026-12-02、12-03）：
+主人已经定了的：
 
-- **3c 留下的 A2（`recon-changes` 的从库目标）不做；A3（量常驻核对的开销）等下一次本来就要发压时顺带量**（12-03）。
-- **K1、K3、K4 之后新写的四条告警（`KubeAPIDown`、`NodeMemoryAvailable*`、`CrossNodeLinksDown`）这次不重验**（12-03）。
-- **`s028` 不留在盲测的候选里**（12-03）。它的 `scenario.yaml` 本来就没有 `blind: yes`，抽不到，不用改文件。
-- **首选 leader 选举那两三秒不处理**（12-03），每次 broker 重启后约 20 到 30 个可重试的 503 是已知行为。
-- **DNS 的假地址在路由器上改**（12-03），不动 CoreDNS。
-- **盲测暂时先不做**；清单里剩下的 24 项类别**留给盲测**，不由主会话写掉（[plan-changes](progress/plan-changes.md)）。
-- **PR #27 等阶段 4 结束、可以开始阶段 5 的时候再合。**
-- **拐点以上（2384 请求/秒）比原来差**：先记着，不单独处理，以后有压测时顺带多看几次（[3b 第 10 轮](notes/3b-rounds/round-10-after-lower-requests.md)）。
-- **入口 Envoy 的替身差 5m 放不下**：不专门去挤。
+- 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
+- 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
+- 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
+- 拐点以上比原来差先记着；入口 Envoy 的替身差 5m 不专门去挤。
 
 ## 下一步
 
-0. 下一次发压时顺带量 A3：三个常驻核对开着和缩到 0 各一段，中间手工起一次全量对账，比数据库 CPU 和延迟（做法在计划文件“3c 留下的告警验证”的 A3）。
-1. 下一次有秒杀的压测时看应用者（`inventory_applier_duration_seconds`、`inventory_stock_pending_backlog`、日志里的 `apply pending`），这是 `ApplyPending` 的修改没验的那一半。
-2. 看订单库和 `mysql-main` 内存的基线：六个 MySQL 实例 2026-12-02 23:42 到 23:45 UTC 又重启了一次（V7 上线），基线从那之后重新算。
-3. 下一次删 broker 的 Pod 时顺带看别的 broker 的日志里还有没有连 `198.18.x.x`（DNS 那一条没验的一半）。
-4. 阶段 6：Agent 的轮数上限和提示词。
-5. 盲测（推后，要主人有整块时间）。复盘之后把结果补进 [runbooks/symptoms.md](runbooks/symptoms.md) 的最后一节。
-
-阶段 4 不靠盲测、不动集群的事到这里做完了；上面 1 到 3 都要等下一次压测或实验。
+1. **跑判分器的一致率**（不动集群，只调模型；低谷价是 UTC 工作日 04:00 到 06:00、10:00 之后到次日 01:00，周末全天；高峰时命令自己会拒绝）：
+   `make agent-eval-build && tmp/agent-eval/agent eval agree -labels chaos/eval/labels/history-v1.jsonl -runs-dir chaos/eval/history/runs -out chaos/eval/agree/history-v1`
+   “命中 / 不是命中”不到九成时退出码是 1。看混淆矩阵是不是偏松；不过关就改 `internal/judge/prompt.md`（改了要升 `judge.Version`）。结果记到计划文件那一项下面，给主人的只有数。
+2. 主人同意后做“等主人定的”第 1 件，再做第 2 件（基线正式开跑前 `make down`，二进制先构建好）。
+3. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`，然后 `agent eval report`。
+4. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
+5. 盲测（推后）。
 
 ## 集群现在
 
-**2026-12-03 00:55 UTC 看的。**
+**2026-12-03 00:55 UTC 看的；02:14 UTC 只读地看过一眼：`oppenheimer` 里 21 个 Pod 在跑，没有新的告警。这次会话没有改集群。**
 
 - 三个节点 Ready（`k3s-agent-1` 15 GiB）。探针起着，压测停了，对账的两个 CronJob 恢复了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有告警在响（SLO 的中档、慢档燃烧告警可能还要响一阵）。没有进行中的故障实验。`kafka-dual-0` 12-02 13:17 起是新的 Pod（V4 删过三次）。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
@@ -66,7 +65,7 @@
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0；`service-deferrable` 这个类删了。
 - `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
 - **SKU 下次从 13946 起。**
-- Agent 的 webhook 仍然关着。
+- Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
 ## 阻塞项与待确认
