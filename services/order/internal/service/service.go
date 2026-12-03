@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"log/slog"
 	"math"
 	"slices"
@@ -205,6 +206,9 @@ type Deps struct {
 	Gate      *stockgate.Gate
 	Sender    kafkax.Sender
 	Inventory inventoryv1.InventoryServiceClient
+	// Location 可选，下单时校验配送范围用（设计文档 10b 第 4 节，见 delivery.go）。
+	// 为空时带配送的订单不校验、直接放行（和开关 delivery_check 关着一样）；不带配送的订单从来不用它。
+	Location DeliveryChecker
 	// Payments 可选，超时关单前查支付单用（ADR-0049，见 closecheck.go）。为空时关单前不查，行为和以前一样。
 	Payments PaymentLookup
 	IDs      IDGenerator
@@ -235,7 +239,10 @@ type Service struct {
 	gate      *stockgate.Gate
 	sender    kafkax.Sender
 	inventory inventoryv1.InventoryServiceClient
-	payments  PaymentLookup
+	location  DeliveryChecker
+	// swDelivery 关掉时带配送的订单不问 location，直接放行。
+	swDelivery *degrade.Switch
+	payments   PaymentLookup
 	// warmUps 合并对同一组 SKU 的并发预热，见 warmUp。
 	warmUps        singleflight.Group
 	ids            IDGenerator
@@ -357,6 +364,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		gate:           d.Gate,
 		sender:         d.Sender,
 		inventory:      d.Inventory,
+		location:       d.Location,
 		payments:       d.Payments,
 		ids:            d.IDs,
 		logger:         logger,
@@ -403,6 +411,9 @@ func New(d Deps, cfg Config) (*Service, error) {
 	s.shardRead = s.newShardReadBreakers(dbs, cfg, cooldown)
 	s.swAdmission = set.Switch(SwitchAdmission, "reject new orders (503); queries, cancellation and payment keep working")
 	s.swAdmission.Watch(s.admissionStatus)
+	s.swDelivery = set.Switch(SwitchDeliveryCheck,
+		"orders with delivery are admitted without asking location whether the destination is in range")
+	s.swDelivery.Watch(s.deliveryStatus)
 
 	// 从库：初始都不健康，探测（ReplicaProber）连续通过之后才读（设计文档 1d 的 6.7）。
 	if d.Store != nil && d.Store.HasReplicas() {
@@ -503,13 +514,17 @@ func sortItems(items []store.Item) {
 // 定长大端编码，不同序列不会拼出相同的字节串。
 func requestHash(sorted []store.Item) []byte {
 	h := sha256.New()
+	hashItems(h, sorted)
+	return h.Sum(nil)
+}
+
+func hashItems(h hash.Hash, sorted []store.Item) {
 	var buf [12]byte
 	for _, it := range sorted {
 		binary.BigEndian.PutUint64(buf[:8], uint64(it.SKUID))    //nolint:gosec // 已校验为正数
 		binary.BigEndian.PutUint32(buf[8:], uint32(it.Quantity)) //nolint:gosec // 已校验为正数
 		h.Write(buf[:])
 	}
-	return h.Sum(nil)
 }
 
 // ---------- 推进：Reserve ----------
@@ -528,7 +543,7 @@ var errReserveUnknown = errors.New("reserve outcome unknown")
 //
 // 被库存拒绝不是错误：订单置为 FAILED（同事务写 failed 事件）后正常返回。
 // 返回错误时订单保持 CREATING：errReserveUnknown 和数据库错误可以重试，ErrUnrecoverable 不行。
-func (s *Service) advance(ctx context.Context, o *store.Order) (*store.Order, error) {
+func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int64) (*store.Order, error) {
 	if o.Status != orderv1.OrderStatus_ORDER_STATUS_CREATING {
 		return o, nil
 	}
@@ -552,6 +567,13 @@ func (s *Service) advance(ctx context.Context, o *store.Order) (*store.Order, er
 	if merchantID <= 0 {
 		// 同上：预占已成功，但没有商家的订单进不了商家维度的索引，不能让它走到待支付。
 		return nil, fmt.Errorf("%w: reserve response for order %d has no merchant", ErrUnrecoverable, o.OrderID)
+	}
+	if storeMerchant > 0 && storeMerchant != merchantID {
+		// 订单要从这家门店配送，而门店不属于商品所在的商家（设计文档 10b 的 4.3）。预占已经成功：
+		// 和被库存拒绝走同一条路，置为 FAILED 并写 failed 事件，库存服务据此 Release 这份预占、归还闸门里的占用。
+		s.logger.InfoContext(ctx, "order failed, its store belongs to another merchant",
+			"order_id", o.OrderID, "merchant_id", merchantID, "store_merchant_id", storeMerchant)
+		return s.failAdvance(ctx, o, errx.ReasonStoreMerchantMismatch)
 	}
 	now := s.now()
 	s.pin(ctx, o.OrderID)
@@ -593,18 +615,7 @@ func (s *Service) handleReserveError(ctx context.Context, o *store.Order, reserv
 		// 那一次的 Reserve 就会成功。所以不区分原因，一律置为 FAILED 并发 failed 事件，
 		// 由库存服务 Release：它释放可能存在的预占，没有预占时留下标记挡住之后的 Reserve，
 		// 之后再归还闸门里的占用。Release 幂等，多一次无害；这条路径上没有对库存的同步写调用。
-		now := s.now()
-		ok, err := s.failCreating(ctx, store.OrderRef{OrderID: o.OrderID, UserID: o.UserID}, reason, now)
-		if err != nil {
-			return nil, fmt.Errorf("mark order %d failed: %w", o.OrderID, err)
-		}
-		if !ok {
-			return s.reload(ctx, o.OrderID)
-		}
-		o.Status = orderv1.OrderStatus_ORDER_STATUS_FAILED
-		o.FailReason = reason
-		o.UpdatedAt = now
-		return o, nil
+		return s.failAdvance(ctx, o, reason)
 	case errx.ReasonReservationMismatch:
 		// 每次推进发出的明细都来自同一份落库数据，不可能不一致。不自作主张修复。
 		return nil, fmt.Errorf("%w: reservation mismatch for order %d: %w", ErrUnrecoverable, o.OrderID, reserveErr)
@@ -612,6 +623,23 @@ func (s *Service) handleReserveError(ctx context.Context, o *store.Order, reserv
 		// 超时、不可达等：预占可能成功也可能没有。保持 CREATING，由调用方重试。
 		return nil, fmt.Errorf("order %d: %w: %w", o.OrderID, errReserveUnknown, reserveErr)
 	}
+}
+
+// failAdvance 把推进中的订单置为 FAILED（同事务写 failed 事件），返回置为失败后的订单。
+// 订单已经被别人改了状态时返回它当前的样子。
+func (s *Service) failAdvance(ctx context.Context, o *store.Order, reason string) (*store.Order, error) {
+	now := s.now()
+	ok, err := s.failCreating(ctx, store.OrderRef{OrderID: o.OrderID, UserID: o.UserID}, reason, now)
+	if err != nil {
+		return nil, fmt.Errorf("mark order %d failed: %w", o.OrderID, err)
+	}
+	if !ok {
+		return s.reload(ctx, o.OrderID)
+	}
+	o.Status = orderv1.OrderStatus_ORDER_STATUS_FAILED
+	o.FailReason = reason
+	o.UpdatedAt = now
+	return o, nil
 }
 
 // priceItems 按 Reserve 返回的单价计算各商品单价和总金额，检查明细一致、币种一致和溢出。

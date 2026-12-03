@@ -555,6 +555,9 @@ func (s *Store) deleteArchivedOnce(ctx context.Context, slot int, ids []int64, w
 		}{
 			{tb.items, wantItems},
 			{tb.payments, wantPs},
+			// 配送信息不搬进冷库（它只在订单付款时用一次，见迁移 00005），跟着订单删掉。
+			// 不是每个订单都有，所以不核对行数（-1）。
+			{tb.delivery, -1},
 			{tb.orders, int64(len(del))},
 		} {
 			r, err := tx.ExecContext(ctx, "DELETE FROM "+step.table+" WHERE order_id IN ("+in+")", args...) //nolint:gosec // 表名只来自 sharding.Table
@@ -565,7 +568,7 @@ func (s *Store) deleteArchivedOnce(ctx context.Context, slot int, ids []int64, w
 			if err != nil {
 				return DeleteResult{}, fmt.Errorf("rows affected on %s: %w", step.table, err)
 			}
-			if n != step.want {
+			if step.want >= 0 && n != step.want {
 				return DeleteResult{}, fmt.Errorf("delete from %s removed %d rows, read %d under the order locks", step.table, n, step.want)
 			}
 		}
@@ -670,13 +673,13 @@ func (c *Cold) ReadBundles(ctx context.Context, ids []int64) ([]Bundle, error) {
 	return readBundles(ctx, c.db, coldTables, ids, false)
 }
 
-// HotTables 返回 slot 上的三张热表名：orders、order_items、payment_results。
+// HotTables 返回 slot 上的热表名：orders、order_items、payment_results、order_delivery。
 func (s *Store) HotTables(slot int) ([]string, error) {
 	if err := s.checkSlot(slot); err != nil {
 		return nil, err
 	}
 	tb := s.tables[slot]
-	return []string{tb.orders, tb.items, tb.payments}, nil
+	return []string{tb.orders, tb.items, tb.payments, tb.delivery}, nil
 }
 
 // checkHotTable 确认 table 是 slot 上的一张热表，拼进 DDL 的表名只能来自 HotTables。
