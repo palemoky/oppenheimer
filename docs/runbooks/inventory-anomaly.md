@@ -32,7 +32,7 @@
 
 ## 常见的原因和各自的处理
 
-这两条规则还没有真的响过，下面是文档里记过的、会造成偏差的路径；哪一条是你这次的原因要靠第 2、3 步确认。
+`InventoryGateDrift` 在压测和故障实验里响过多次，`InventoryOversellDetected` 只在 e2e 里人为造过（见“历史”）。下面是文档里记过的、会造成偏差的路径；哪一条是你这次的原因要靠第 2、3 步确认。
 
 - **闸门的 Redis 丢了数据或切主。** 1b 记录：Redis 丢数据后对账的上限不够紧，恢复期里向上修正可能把“已受理、还没在 MySQL 预占”的占用也放出来，会多放进来一批注定在预占时失败的订单，不会超卖（设计 1b 的 6.4）。处理：看 inventory 日志里的修正，等它修完，再对账。
 - **认领之后消息进了死信，占用不会自动归还**（1b 已知缺口：不知道 MySQL 里有没有预占，只记 error 日志等人工）。处理：看 [consumer-dead-letter.md](consumer-dead-letter.md)，按死信里的消息手工处理。
@@ -50,14 +50,18 @@
 
 ## 怎么人为触发它
 
-设计第 5 节没有专门列。待定，建议：
+**2026-12-03 在 `oppenheimer-e2e` 里验过**（阶段 4 计划“3c 留下的告警验证”的 A1）。只在 e2e 里做：做法是造一次真的超卖。
 
-- `InventoryGateDrift`：在 `oppenheimer-e2e` 里手工改闸门里某个 SKU 的可售量（Redis 的 `gate:` 键，键名见设计 1b 的闸门数据结构），等 inventory 的定时核对发现并修。没有验证过。
-- `InventoryOversellDetected`：把闸门的可售量调大于库存账（同样在 e2e 里），再受理订单，直到应用增量让某个数变负。没有验证过，有造成真超卖的风险，只在 e2e 里做。
-- 退而求其次：临时把阈值改到当前值以下，只验证“路是通的”。
+1. `E2E_KEEP=1 make cluster-e2e E2E_ARGS="-run TestOrderAndPay"` 起一套。
+2. **让 e2e 的 inventory 把指标发给集群的 Collector**：e2e 的服务默认把 OTLP 发给测试 Job 里的接收端（`http://e2e-otlp:4317`），Prometheus 里根本没有 e2e 的序列。`kubectl -n oppenheimer-e2e set env deploy/inventory -c inventory OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-gateway.monitoring:4317`，等滚动完。
+3. 正式的规则只看 `oppenheimer`：另下发一份这两条规则的副本（命名空间换成 `oppenheimer-e2e`，加标签 `env: e2e`；PrometheusRule 要带 `release: kps`），先加静默 `env=e2e`（超卖那条是 critical）。
+4. 在 `e2e_inventory_db.sku_stock` 里插一个库存 5 的新 SKU，先查一次库存让闸门装载它。
+5. 把库存账改小，**`available` 和 `stocked` 要一起减**（只减 `available` 会撞 `chk_sku_stock_total`），紧接着（同一个脚本里，不要隔开）经入口对这个 SKU 下单，单数多于库存账上剩的。闸门的核对在 e2e 里两三秒就把闸门改回来了，手慢了响的只有 `InventoryGateDrift`。
+6. 看到的：inventory 日志 `stock deltas cannot be applied, sku is stuck until the stock is fixed`（`reason` 里写着哪个数是负的），`inventory_oversell_detected_total` 从无到有，规则副本约 20 秒内 firing；同时 `InventoryGateDrift` 也响（日志 `stock gate deviation persists, correction capped`，之后 `stock gate deviation corrected`）。
+7. 收尾：删规则副本，`scripts/cluster/services.sh e2e-down`，静默让它自己到期。
 
-故障注入动手前要先登记到 [phase-3-observability.md](../plan/phase-3-observability.md)。
+没有验的：通知有没有送到（静默着）；长期运行那一套上的这条规则本身（表达式只差命名空间）；有人付了款、卡住的 SKU 不会自己好的情形（见“历史”）。
 
 ## 历史
 
-（还没有真的响过）
+- **2026-12-03，e2e 里人为造的（不是事故）**：库存账手工改小后立刻下单。一次是账上剩 2、放行 4 单，一次是账上剩 0、放行 2 单，两次 SKU 都卡住、计数器各加 1。**两次都自己好了**：e2e 里订单 5 秒不付款就关单，关单的增量一到，“全部未应用的增量加上去”不再为负，SKU 自己解开，库存账回到恒等。长期运行那一套的付款时限是 15 分钟，而且只要有一张付了款就不会自己好，要按上面“真正的超卖”处理。长期运行那一套上这两条里 `InventoryOversellDetected` 仍然没有响过。

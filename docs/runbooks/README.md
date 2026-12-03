@@ -66,6 +66,8 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 
 ## 索引
 
+手里只有现象（一个错误码、一条日志、几条不相干的告警一起响）、不知道该翻哪一份时，先看 [symptoms.md](symptoms.md)：按现象查可能的原因和验证方法，内容来自阶段 4 做过的实验。
+
 ### SLO（`rules/slo.yaml`）
 
 | 文件 | 告警 |

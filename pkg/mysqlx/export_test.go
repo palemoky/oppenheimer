@@ -3,6 +3,7 @@ package mysqlx
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"io/fs"
 	"time"
 )
@@ -21,3 +22,12 @@ var LockNameFor = lockNameFor
 
 // SpanName 导出 spanName 供测试使用。
 var SpanName = spanName
+
+// WithLifetimeJitter 导出 withLifetimeJitter 供测试使用。
+var WithLifetimeJitter = withLifetimeJitter
+
+// HasOwnLifetime 报告 c 是不是带着自己到期时刻的连接。
+func HasOwnLifetime(c driver.Conn) bool {
+	_, ok := c.(*agedConn)
+	return ok
+}

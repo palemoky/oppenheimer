@@ -62,6 +62,11 @@ config:
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-gateway.monitoring:4317
   # 指标的导出间隔（毫秒）。SDK 默认 60 秒，对 rate() 的常用窗口太稀；15 秒和抓取来的指标是一个量级。
   OTEL_METRIC_EXPORT_INTERVAL: "15000"
+  # OTel Go SDK 的实验开关：每条序列的起始时间用它第一次被记录的时刻，不用进程启动的时刻。
+  # 配合 Prometheus 的 created-timestamp-zero-ingestion（deploy/cluster/monitoring/kube-prometheus-stack.yaml）：
+  # Prometheus 在起始时间补一个 0，rate、increase 才算得上一条新序列的第一个值。不开的话，跑了很久才第一次出现的
+  # 错误码补的 0 落在进程启动的时刻，短窗口里还是看不见。2026-12-02 先在 gateway 上试过（阶段 4 计划的 V3），之后对所有服务打开。
+  OTEL_GO_X_PER_SERIES_START_TIMESTAMPS: "true"
   # pprof（pkg/app 的 ListenDebug）。只监听回环地址：不进 Service、不声明 containerPort，集群里别的 Pod 连不到，
   # 只能 kubectl port-forward（要 pods/portforward 权限）。常开而不是要用时再加：改它会重启 Pod，
   # 想看的泄漏现场就没了。用法：

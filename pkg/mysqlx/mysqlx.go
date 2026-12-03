@@ -59,6 +59,7 @@ type Config struct {
 	// MaxIdleConns 默认等于 MaxOpenConns，避免突发流量下反复建连。
 	MaxIdleConns int
 	// ConnMaxLifetime 默认 30 分钟，需小于 MySQL 的 wait_timeout 和中间代理的空闲超时。
+	// 它是上限：每条连接实际的寿命在它的 0.75 到 1 倍之间各取一个（lifetime.go）。
 	ConnMaxLifetime time.Duration
 	// ConnMaxIdleTime 默认 5 分钟。
 	ConnMaxIdleTime time.Duration
@@ -160,10 +161,13 @@ func OpenLazy(cfg Config) (*sql.DB, error) {
 		return nil, err
 	}
 
-	connector, err := mysql.NewConnector(parsed)
+	base, err := mysql.NewConnector(parsed)
 	if err != nil {
 		return nil, fmt.Errorf("mysqlx: new connector: %w", err)
 	}
+	maxLifetime := orDefault(cfg.ConnMaxLifetime, 30*time.Minute)
+	// 每条连接的寿命各自短一点，免得一起建的连接一起到期（lifetime.go）。
+	connector := withLifetimeJitter(base, maxLifetime)
 	// 链路和指标（设计文档 1d 的 8.4）：每条语句、每次开事务和提交各一个 span，并记录调用耗时。
 	attrs := otelsql.WithAttributes(
 		attribute.String("db.system.name", "mysql"),
@@ -205,7 +209,7 @@ func OpenLazy(cfg Config) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxIdle)
-	db.SetConnMaxLifetime(orDefault(cfg.ConnMaxLifetime, 30*time.Minute))
+	db.SetConnMaxLifetime(maxLifetime)
 	db.SetConnMaxIdleTime(orDefault(cfg.ConnMaxIdleTime, 5*time.Minute))
 	return db, nil
 }
