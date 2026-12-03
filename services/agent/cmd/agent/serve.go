@@ -31,7 +31,6 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
-	"github.com/palemoky/oppenheimer/services/agent/internal/report"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
@@ -86,9 +85,13 @@ type serveConfig struct {
 	lokiURL       string
 	kubeconfig    string
 	inCluster     bool
+	// impersonate 不为空时以这个身份访问 apiserver（本机用 kubeconfig 时，让权限和集群里的 Agent 一样）。
+	impersonate string
 	// pprofNamespace、pprofPort 是 pprof_capture 能连的命名空间和 Pod 回环上的调试端口。
 	pprofNamespace string
 	pprofPort      int
+	// pprofCPUWait 是同一个 Pod 的 CPU 剖析排队等多久，见 pprof.Config.CPUWait。只有 agent eval diagnose 设它。
+	pprofCPUWait time.Duration
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -286,6 +289,7 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 			Namespace: cfg.pprofNamespace,
 			Port:      cfg.pprofPort,
 			Logger:    logger,
+			CPUWait:   cfg.pprofCPUWait,
 		}))
 	}
 	return tool.NewRegistry(tools...)
@@ -294,22 +298,29 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 // kubeConfig 返回连 apiserver 的配置；两种方式都没有给时返回 nil（不登记 kube_* 工具）。
 // 集群里用 Pod 自己的 ServiceAccount（只有白名单里那些资源的 get、list、watch，清单在 deploy/ 里）；
 // 本机调试用 kubeconfig，那个身份的权限通常大得多，能读什么只靠工具里的白名单拦。
+//
+// impersonate 不为空时以那个身份访问（kubeconfig 的身份要有 impersonate 的权限）：本机跑的时候，
+// 设成 Agent 的 ServiceAccount 就能拿到和集群里一样的权限，而不是 kubeconfig 那个大得多的权限。
 func kubeConfig(cfg serveConfig) (*rest.Config, error) {
+	var c *rest.Config
+	var err error
 	switch {
 	case cfg.kubeconfig != "":
-		c, err := clientcmd.BuildConfigFromFlags("", cfg.kubeconfig)
-		if err != nil {
+		if c, err = clientcmd.BuildConfigFromFlags("", cfg.kubeconfig); err != nil {
 			return nil, fmt.Errorf("kubeconfig %s: %w", cfg.kubeconfig, err)
 		}
-		return c, nil
 	case cfg.inCluster:
-		c, err := rest.InClusterConfig()
-		if err != nil {
+		if c, err = rest.InClusterConfig(); err != nil {
 			return nil, fmt.Errorf("in-cluster kubernetes config: %w", err)
 		}
-		return c, nil
+	default:
+		if cfg.impersonate != "" {
+			return nil, errors.New("-impersonate needs -kubeconfig or -in-cluster")
+		}
+		return nil, nil
 	}
-	return nil, nil
+	c.Impersonate.UserName = cfg.impersonate
+	return c, nil
 }
 
 // spentToday 从运行记录里加出今天已经花掉的钱：每天的预算不能因为重启就清零。
@@ -532,36 +543,8 @@ func (a *app) runJob(ctx context.Context, job trigger.Job) {
 	a.budget.Add(res.CostUSD)
 	recordRun(ctx, job.Kind, a.cfg.model, &res)
 
-	calls := make(map[string]int, len(res.Calls))
-	total := 0
-	for name, byResult := range res.Calls {
-		for _, n := range byResult {
-			calls[name] += n
-			total += n
-		}
-	}
-	md := report.Render(res.Report, res.Steps, report.Stats{
-		RunID: id, Question: job.Question, Outcome: string(res.Outcome), Unverified: res.Unverified,
-		LimitHit: res.LimitHit, Model: res.Model, Turns: res.Turns, ToolCalls: total,
-		CostUSD: res.CostUSD, Duration: res.Duration.Round(time.Second).String(),
-	})
-	if run != nil {
-		if res.Report != nil {
-			if b, err := json.Marshal(res.Report, jsontext.WithIndent("  ")); err == nil {
-				run.WriteFile("report.json", b)
-			}
-		}
-		run.WriteFile("report.md", md)
-		sum := runlog.Summary{
-			ID: id, Trigger: job.Kind, Outcome: string(res.Outcome), Unverified: res.Unverified,
-			LimitHit: res.LimitHit, Turns: res.Turns, ToolCalls: calls, Usage: res.Usage,
-			CostUSD: res.CostUSD, StartedAt: started.UTC(), DurationMS: res.Duration.Milliseconds(),
-		}
-		if res.Err != nil {
-			sum.Error = res.Err.Error()
-		}
-		run.Finish(sum)
-	}
+	md := runlog.Complete(run, id, job.Kind, job.Question, started, &res)
+	_, total := res.CallCounts()
 
 	attrs := []any{
 		"run", id, "trigger", job.Kind, "outcome", string(res.Outcome), "turns", res.Turns,

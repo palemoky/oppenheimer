@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -104,6 +105,14 @@ type Config struct {
 	Logger *slog.Logger
 	// Now 为 nil 时用 time.Now。
 	Now func() time.Time
+	// CPUWait 为 0 时（serve、agent tool），同一个 Pod 已经有 CPU 剖析在跑就直接回一句说明，
+	// 两次之间的 cpuGap 按 Pod 算（不管是哪次运行抓的）。
+	//
+	// 大于 0 时（agent eval diagnose：一个进程里并发跑多个互不相干的参赛者），同一个 Pod 的 CPU 剖析排队：
+	// 最多等这么久，等前面那个结束再抓（Go 运行时一个进程同时只能有一个 CPU 剖析，第二个会拿到 500）；
+	// cpuGap 改成按（运行、Pod）算，一个参赛者不会因为别的参赛者刚抓过而被挡住。
+	// 等的时间计入这次调用的时限（Timeout 相应加长）。
+	CPUWait time.Duration
 }
 
 // New 返回 pprof_capture 工具。可以并发调用。
@@ -122,7 +131,7 @@ func New(cfg Config) tool.Tool {
 	}
 	return &capturer{
 		cfg:      cfg,
-		cpu:      &cpuLimiter{now: cfg.Now, pods: map[string]*cpuState{}},
+		cpu:      &cpuLimiter{now: cfg.Now, wait: cfg.CPUWait, busy: map[string]chan struct{}{}, lastEnd: map[gapKey]time.Time{}},
 		fallback: tool.NewScope(""),
 	}
 }
@@ -168,7 +177,10 @@ func (c *capturer) Def() llm.ToolDef {
 }
 
 // Timeout 实现 tool.Timeouter：最长的 CPU 剖析加上转发和传输的时间。
-func (c *capturer) Timeout() time.Duration { return maxCPUSeconds*time.Second + overhead }
+// 排队时（Config.CPUWait）再加上最长的等待。
+func (c *capturer) Timeout() time.Duration {
+	return maxCPUSeconds*time.Second + overhead + c.cfg.CPUWait
+}
 
 type input struct {
 	Pod        string `json:"pod"`
@@ -313,7 +325,10 @@ func (c *capturer) Call(ctx context.Context, raw jsontext.Value) (res tool.Resul
 	}()
 
 	if req.kind == "cpu" {
-		release, why := c.cpu.acquire(c.cfg.Namespace + "/" + req.pod)
+		release, why, err := c.cpu.acquire(ctx, c.cfg.Namespace+"/"+req.pod, scope)
+		if err != nil {
+			return tool.Result{}, err
+		}
 		if release == nil {
 			return limited("Not captured: " + why)
 		}
@@ -544,45 +559,75 @@ func (rs *runState) ids() []string {
 }
 
 // cpuLimiter 管每个 Pod 的 CPU 剖析：同时只有一个，上一次结束后 cpuGap 之内不再开始。
+// wait 为 0 时间隔按 Pod 算、撞上正在跑的直接拒绝；大于 0 时间隔按（运行、Pod）算、撞上正在跑的排队等（见 Config.CPUWait）。
 type cpuLimiter struct {
 	now  func() time.Time
-	mu   sync.Mutex
-	pods map[string]*cpuState
+	wait time.Duration
+
+	mu sync.Mutex
+	// busy 是正在做 CPU 剖析的 Pod，值在那次剖析结束时关闭。
+	busy map[string]chan struct{}
+	// lastEnd 是上一次 CPU 剖析结束的时刻，键见 gapKey。
+	lastEnd map[gapKey]time.Time
 }
 
-type cpuState struct {
-	busy    bool
-	lastEnd time.Time
+// gapKey 是算 cpuGap 的单位：不排队时只有 Pod（run 为 nil），排队时是（运行、Pod）。
+type gapKey struct {
+	run *tool.Scope
+	pod string
 }
+
+const busyText = "a CPU profile of this pod is already running. Only one CPU profile per pod at a time; use its result, or profile another replica."
 
 // acquire 为 pod 开始一次 CPU 剖析。可以开始时返回 release（剖析结束时调用，成功失败都要调）；
-// 不能时返回 nil 和写给模型看的原因。
-func (l *cpuLimiter) acquire(pod string) (release func(), why string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	// 顺手清掉早就过了间隔的 Pod，免得 Pod 换了一茬又一茬之后表一直长。
-	for k, s := range l.pods {
-		if !s.busy && now.Sub(s.lastEnd) >= cpuGap {
-			delete(l.pods, k)
+// 不能时返回 nil 和写给模型看的原因。排队时 ctx 先结束则返回错误（保留 ctx 的错误，循环据此记成 timeout）。
+func (l *cpuLimiter) acquire(ctx context.Context, pod string, run *tool.Scope) (release func(), why string, err error) {
+	key := gapKey{pod: pod}
+	if l.wait > 0 {
+		key.run = run
+	}
+	var timeout <-chan time.Time
+	for {
+		l.mu.Lock()
+		now := l.now()
+		// 顺手清掉早就过了间隔的记录，免得 Pod 换了一茬又一茬之后表一直长。
+		maps.DeleteFunc(l.lastEnd, func(_ gapKey, end time.Time) bool { return now.Sub(end) >= cpuGap })
+		if end, ok := l.lastEnd[key]; ok {
+			l.mu.Unlock()
+			wait := cpuGap - now.Sub(end)
+			return nil, fmt.Sprintf("the last CPU profile of this pod ended %s ago; CPU profiles of the same pod must be at least %s apart (about %s more). "+
+				"Use the earlier result, profile another replica, or take a cheaper goroutine or heap profile meanwhile.",
+				now.Sub(end).Round(time.Second), cpuGap, wait.Round(time.Second)), nil
+		}
+		done, busy := l.busy[pod]
+		if !busy {
+			done = make(chan struct{})
+			l.busy[pod] = done
+			l.mu.Unlock()
+			return func() {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				delete(l.busy, pod)
+				l.lastEnd[key] = l.now()
+				close(done)
+			}, "", nil
+		}
+		l.mu.Unlock()
+		if l.wait <= 0 {
+			return nil, busyText, nil
+		}
+		if timeout == nil {
+			t := time.NewTimer(l.wait)
+			defer t.Stop()
+			timeout = t.C
+		}
+		// 前面那个结束后重新检查：可能有别的等着的抢先开始了，那就接着等。
+		select {
+		case <-done:
+		case <-timeout:
+			return nil, busyText, nil
+		case <-ctx.Done():
+			return nil, "", fmt.Errorf("waiting for another CPU profile of this pod to finish: %w", ctx.Err())
 		}
 	}
-	s, ok := l.pods[pod]
-	switch {
-	case ok && s.busy:
-		return nil, "a CPU profile of this pod is already running. Only one CPU profile per pod at a time; use its result, or profile another replica."
-	case ok:
-		wait := cpuGap - now.Sub(s.lastEnd)
-		return nil, fmt.Sprintf("the last CPU profile of this pod ended %s ago; CPU profiles of the same pod must be at least %s apart (about %s more). "+
-			"Use the earlier result, profile another replica, or take a cheaper goroutine or heap profile meanwhile.",
-			now.Sub(s.lastEnd).Round(time.Second), cpuGap, wait.Round(time.Second))
-	}
-	s = &cpuState{busy: true}
-	l.pods[pod] = s
-	return func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		s.busy = false
-		s.lastEnd = l.now()
-	}, ""
 }

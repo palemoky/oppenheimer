@@ -55,6 +55,16 @@ type Meta struct {
 	Version   string    `json:"version"`
 	Prompt    string    `json:"prompt_sha256"`
 	StartedAt time.Time `json:"started_at"`
+	// Eval 只在评测的运行里有（agent eval diagnose）。
+	Eval *EvalMeta `json:"eval,omitzero"`
+}
+
+// EvalMeta 是评测的一次运行属于哪个变体的第几遍。系统提示的摘要在 Meta.Prompt 里。
+type EvalMeta struct {
+	Variant string `json:"variant"`
+	Repeat  int    `json:"repeat"`
+	// VariantsSHA256 是变体清单文件的 SHA-256，用来对上是哪一份清单跑出来的。
+	VariantsSHA256 string `json:"variants_sha256"`
 }
 
 // Summary 是一次运行结束时的统计。
@@ -110,9 +120,13 @@ func (s *Store) Dir() string { return s.root.Name() }
 // Close 关闭目录。
 func (s *Store) Close() error { return s.root.Close() }
 
-// Create 建一次运行的目录并写下 meta.json。
+// Create 建一次运行的目录（就是 Store 目录下的 meta.ID）并写下 meta.json。运行号通常是 NewID 给的；
+// 评测用变体名加第几遍。目录已经存在时返回错误：不往别的运行的记录里追加。
 func (s *Store) Create(meta Meta) (*Run, error) {
-	if err := s.root.MkdirAll(meta.ID+"/"+rawDir, 0o750); err != nil {
+	if err := s.root.Mkdir(meta.ID, 0o750); err != nil {
+		return nil, fmt.Errorf("create run dir: %w", err)
+	}
+	if err := s.root.Mkdir(meta.ID+"/"+rawDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create run dir: %w", err)
 	}
 	root, err := s.root.OpenRoot(meta.ID)

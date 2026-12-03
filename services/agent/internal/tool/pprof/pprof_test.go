@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/pprof/profile"
@@ -432,6 +433,92 @@ func TestTimeoutCoversLongestCPUProfile(t *testing.T) {
 	if got := tool.TimeoutOf(c, 15*time.Second); got <= maxCPUSeconds*time.Second {
 		t.Errorf("timeout = %v, want more than the longest CPU profile (%ds)", got, maxCPUSeconds)
 	}
+	queued := New(Config{Pods: pods(), Forwarder: cannedForwarder(t), CPUWait: 2 * time.Minute})
+	if got := tool.TimeoutOf(queued, 15*time.Second); got <= 2*time.Minute+maxCPUSeconds*time.Second {
+		t.Errorf("timeout with CPUWait = %v, want more than the wait plus the longest CPU profile", got)
+	}
+}
+
+// 排队的模式（agent eval diagnose）：另一次运行正在剖析同一个 Pod 时等它结束再抓；间隔按（运行、Pod）算。
+func TestCPUWaitQueuesPerPod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		canned := cannedForwarder(t)
+		var cpuCalls atomic.Int32
+		hold := make(chan struct{})
+		c := New(Config{Pods: pods(), CPUWait: time.Minute, Forwarder: fwdFunc(func(ctx context.Context, pod, path string) ([]byte, error) {
+			if strings.HasPrefix(path, "/debug/pprof/profile") {
+				// 第一次剖析停住，直到测试放行。
+				if cpuCalls.Add(1) == 1 {
+					<-hold
+				}
+			}
+			return canned(ctx, pod, path)
+		})}).(*capturer)
+		cpu := `{"pod":"order-1","type":"cpu","seconds":5}`
+		a, b, d := tool.NewScope("a"), tool.NewScope("b"), tool.NewScope("d")
+
+		first := make(chan tool.Result, 1)
+		go func() { first <- mustCapture(inRun(t.Context(), a, "s1"), t, c, cpu) }()
+		synctest.Wait()
+		second := make(chan tool.Result, 1)
+		go func() { second <- mustCapture(inRun(t.Context(), b, "s1"), t, c, cpu) }()
+		synctest.Wait()
+		if n := cpuCalls.Load(); n != 1 {
+			t.Fatalf("%d CPU profiles of the same pod started at once, want 1 (the second waits)", n)
+		}
+		// 等的时候别的剖析照常。
+		if res := mustCapture(inRun(t.Context(), d, "s1"), t, c, `{"pod":"order-1","type":"goroutine"}`); strings.HasPrefix(res.Text, "Not captured") {
+			t.Errorf("goroutine profile limited while a CPU profile waits: %s", res.Text)
+		}
+		time.Sleep(10 * time.Second)
+		close(hold)
+		for _, ch := range []chan tool.Result{first, second} {
+			if res := <-ch; strings.HasPrefix(res.Text, "Not captured") {
+				t.Errorf("queued capture refused: %s", res.Text)
+			}
+		}
+		// 间隔是各自运行的：a 刚抓过，再抓被挡；d 没抓过，不受 a、b 的影响。
+		res := mustCapture(inRun(t.Context(), a, "s2"), t, c, cpu)
+		wantContains(t, res.Text, "Not captured: the last CPU profile of this pod ended")
+		if res := mustCapture(inRun(t.Context(), d, "s2"), t, c, cpu); strings.HasPrefix(res.Text, "Not captured") {
+			t.Errorf("another run limited by a's gap: %s", res.Text)
+		}
+	})
+}
+
+func TestCPUWaitGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		canned := cannedForwarder(t)
+		hold := make(chan struct{})
+		var cpuCalls atomic.Int32
+		c := New(Config{Pods: pods(), CPUWait: time.Minute, Forwarder: fwdFunc(func(ctx context.Context, pod, path string) ([]byte, error) {
+			if cpuCalls.Add(1) == 1 {
+				<-hold
+			}
+			return canned(ctx, pod, path)
+		})}).(*capturer)
+		cpu := `{"pod":"order-1","type":"cpu","seconds":5}`
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mustCapture(inRun(t.Context(), tool.NewScope("a"), "s1"), t, c, cpu)
+		}()
+		synctest.Wait()
+		start := time.Now()
+		res := mustCapture(inRun(t.Context(), tool.NewScope("b"), "s1"), t, c, cpu)
+		wantContains(t, res.Text, "Not captured: a CPU profile of this pod is already running")
+		if waited := time.Since(start); waited != time.Minute {
+			t.Errorf("gave up after %v, want the CPUWait of 1m", waited)
+		}
+		// ctx 先到期时返回 ctx 的错误（循环记成 timeout）。
+		ctx, cancel := context.WithTimeout(inRun(t.Context(), tool.NewScope("c"), "s1"), 10*time.Second)
+		defer cancel()
+		if _, err := c.Call(ctx, jsontext.Value(cpu)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want DeadlineExceeded", err)
+		}
+		close(hold)
+		<-done
+	})
 }
 
 func TestReadBodyLimit(t *testing.T) {
