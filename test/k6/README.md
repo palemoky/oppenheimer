@@ -1,6 +1,6 @@
 # k6 压测脚本
 
-对网关的 8 个对外接口做压测。k6 固定 v2.4.0，本机用 Docker 镜像 `grafana/k6:2.4.0` 跑，不需要装 k6。
+对网关的对外接口做压测（订单的 8 个接口，加上骑手和配送的接口，见“rider 场景”）。k6 固定 v2.4.0，本机用 Docker 镜像 `grafana/k6:2.4.0` 跑，不需要装 k6。
 
 ## 运行
 
@@ -104,3 +104,72 @@ k6 脚本不能写文件（`handleSummary` 只能在结束时写一次）。办�
 ## 内存
 
 一个虚拟用户占几 MB 是官方说法。本脚本在本机实测（`PRE_VUS=MAX_VUS=50` 对 500，`RATE=1`，看 `docker stats`）：每个虚拟用户约 0.33MB（空闲时容器内存 35MB -> 183MB）。负载下会高一些（响应体、GC）。迭代里的轮询会拉长迭代时间、增加需要的虚拟用户数；不需要响应体的请求（列表、查库存、支付、取消、查支付）用 `responseType: 'none'` 丢弃。
+
+## rider 场景：模拟骑手
+
+一次运行里两个场景同时跑：**riders**（`RIDERS` 名骑手各自每 `REPORT_INTERVAL_S` 秒上报一次位置，有单就取、按比例接和拒、接了一阵子送达）和 **orders**（每秒 `ORDER_RATE` 个带配送的订单：下单、轮询到落库、支付；抽样继续轮询配送进展到有人接单）。骑手的状态以服务端的答复为准，k6 不在虚拟用户之间存状态：骑手轮转取，每次上报应答里 `has_dispatch` 为真才取单，`offered` 的单按单号加轮次和骑手号算出固定的决定（接、拒、不理），所以“不理”的单下次上报还是不理，等 15 秒超时改派；`accepted` 的单按答复里的 `update_time` 算，过了 `DELIVER_S` 就送达。
+
+### 1. 灌数据
+
+骑手和门店来自 `location-seed`（同一个种子同一份数据）。压测用很小的商家数：订单的门店所属商家必须等于 SKU 所属商家，商家数少，任何一个压测 SKU 都能配上很多家门店。
+
+```sh
+# 本机小规模：2 个商家、2000 家门店、2000 名骑手（-k6-out 写 k6 要的数据，tmp/ 不入库）
+(cd services/location && go run ./cmd/location-seed -merchants 2 -stores 2000 -riders 2000 \
+    -k6-out "$PWD/../../tmp/k6data/rider.json")
+```
+
+`location-seed` 会覆盖同名的门店、范围、骑手，但不删多出来的：换了规模要先清空 `location_db` 的 `stores`、`delivery_zones`、`riders`。`-k6-stores`（默认 2000）是数据文件里门店的个数，在全部门店里均匀取样。文件格式：`{"riders":[[id,city,lat,lng],...],"stores":[[id,merchant,lat,lng],...]}`，骑手全部，门店取样。`scripts/k6-local.sh rider` 默认读 `tmp/k6data/rider.json`，`DATA_FILE` 可以改（宿主机路径，只读挂进容器的 `/data`）。
+
+### 2. SKU 和商家
+
+`SKU_MERCHANTS`（默认 `1001:1,1002:1`）写明每个 SKU 属于哪个商家，脚本只用商家有对应 SKU 的门店。默认值取自本机 `make seed`（`inventory_db.sku_stock`：1001、1002、1003 属于商家 1，2001 属于商家 2）和 `scripts/cluster/seed.sh`（同样四个，外加商家 3 的探针 SKU 3001，库存 1 亿）。1001、1002 在本机被压测灌过很多库存，集群上只有 100 和 500，不够压：集群上用 3001 并且灌数据时 `-merchants 3`，`SKU_MERCHANTS=3001:3`。SKU 的库存要够这一轮下的单数（每单 1 件）。
+
+### 3. 限流：每个骑手、每个用户一个假地址，gateway 信任压测机
+
+gateway 按客户端地址限流，默认每个地址每秒 200 次；所有骑手从一个地址发出来会被挡掉一半。做法：脚本给每个请求带 `X-Forwarded-For`（骑手号算出 `11.x.y.z`，用户号算出 `12.x.y.z`：不在回环、链路本地、私网、容器网段里，只是头里的字符串，不会被连接），gateway 配 `TRUSTED_PROXIES` 信任压测机的地址。只有远端地址在受信任列表里才取这个头（`services/gateway/internal/httpapi/clientaddr.go`），不改 gateway 代码。另外按骑手号还有一层：上报位置每个骑手每秒 2 次（突发 10），取单每秒 5 次，脚本每个骑手每 5 秒一次，在范围内。
+
+本机（OrbStack）：容器里的 `host.docker.internal` 是 0.250.250.254，由 OrbStack 转给宿主机，gateway 看到的远端地址是 `::ffff:127.0.0.1`（还原成 IPv4 就是 127.0.0.1）。所以：
+
+```sh
+ORDER_DBS=4 TRUSTED_PROXIES=127.0.0.1,::1 scripts/run-local.sh     # 本机的订单库扩成 4 个时才要 ORDER_DBS=4
+```
+
+注意 `run-local.sh` 起在后台时用 `pkill -TERM -f scripts/run-local.sh` 停，`-INT` 对后台进程无效，旧的一套会继续占着端口，新起的那套就没生效，现象是 `TRUSTED_PROXIES` 设了却仍被限流。验证：`ps -E -p <gateway 的 pid> | tr ' ' '\n' | grep TRUSTED`。不信任（没设 `TRUSTED_PROXIES`）时，`X-Forwarded-For` 被忽略，所有请求算一个地址。集群上要信任入口 Envoy 或发压机的地址，见 `scripts/cluster/e2e.sh` 开头的说明。
+
+### 4. 运行
+
+```sh
+RIDERS=2000 ORDER_RATE=5 DURATION=2m scripts/k6-local.sh rider
+```
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `RIDERS` | 2000 | 骑手数；到达率是 `RIDERS` 个迭代 / `REPORT_INTERVAL_S` 秒，第 i 次迭代取第 `i % RIDERS` 名骑手，数据文件里至少要有这么多 |
+| `REPORT_INTERVAL_S` | 5 | 每名骑手上报的间隔（秒） |
+| `ACCEPT_RATIO` / `REJECT_RATIO` | 0.85 / 0.1 | 看到 `offered` 的单：接的比例、拒的比例，其余不理（等超时改派） |
+| `DELIVER_S` | 20 | 接单多久之后送达（按 `update_time` 算，实际在这之后的下一次上报才送） |
+| `ORDER_RATE` | 5 | 每秒下几单带配送的订单（开环） |
+| `TRACK_RATIO` | 0.2 | 付款后继续轮询配送进展的订单比例 |
+| `TRACK_TIMEOUT_S` / `TRACK_INTERVAL_MS` | 60 / 500 | 跟踪的时限（从付款算）和轮询间隔 |
+| `SKU_MERCHANTS` | `1001:1,1002:1` | 见上 |
+| `DATA_FILE` | `tmp/k6data/rider.json` | 数据文件（宿主机路径） |
+| `ORDER_START_S` | `REPORT_INTERVAL_S` | 订单场景晚多久开始，让骑手先上线 |
+| `DRAIN_S` | `DELIVER_S + 3 x REPORT_INTERVAL_S + 15` | 订单停了之后骑手再多跑多久，让最后的订单被接、被送 |
+| `DURATION`、`MAX_VUS`、`BASE_URL`、`RUN_ID`、`USER_BASE`、`USER_COUNT` | 同上 | 订单场景的持续时间；`MAX_VUS` 同时用于两个场景（默认按速率估算）；用户号范围同上 |
+
+### 5. 结果怎么读
+
+汇总里：
+
+- 上报次数、每秒数（应当等于目标 `RIDERS/REPORT_INTERVAL_S`）、`accepted` 的比例（重复和乱序才会是 false，正常接近 100%）、上报和取单的耗时。`dropped_iterations` 不为 0 说明虚拟用户不够，结果不能当作目标速率下的结果。
+- 骑手动作：取单、接单、拒绝、不理（看到的次数，同一单被看到几次数几次）、送达、`DISPATCH_NOT_OFFERED`（接晚了，被改派或超时，正常现象，不算失败）。
+- 订单：下单、落库、付款受理（带配送）。抽样跟踪：有人接单、派单失败、到时限仍没人接；`lt_pay_to_accept_ms` 是付款被受理到轮询看到 `accepted`，精度受 `TRACK_INTERVAL_MS` 限制，长尾来自被拒和不理的单（15 秒超时才改派）。
+- 原因码计数，`RATE_LIMITED` 和 `OTHER` 按接口拆开，末行是 429 占全部请求的比例：配置对了应当是 0，不是 0 就是限流没绕开（先看 `TRUSTED_PROXIES`）。`DISPATCH_NOT_FOUND`（404）是付款后派单还没建好时的正常结果，计入原因码，但 `getDelivery` 的 404 不算失败。
+- 阈值只有 `http_req_failed` 比例 < 1% 和上报 p99 < 2 秒，小规模试跑不会因为它们失败。
+
+跑完核对：`location_db.dispatches` 各状态的行数（`status`：1 找骑手、2 等接单、3 已接单、4 已送达、5 失败），以及 `ORDER_DBS=4 scripts/recon.sh -pairs dispatch -settle 30s`（已付款的配送订单都有派单）。k6 停了之后骑手不再上报，还在 1、2、3 的单是停在半路的，不是卡住。
+
+### 6. 5 万名骑手满载
+
+数据：`location-seed` 默认规模（5 万名骑手、10 万家门店）加 `-merchants 3 -k6-out ... -k6-stores 5000`。参数：`RIDERS=50000 REPORT_INTERVAL_S=5`（上报 1 万次/秒，加取单），`ORDER_RATE` 按要测的订单量定（骑手 5 万、每单占用一名骑手约 25 秒，订单 500/秒时约有 1.25 万名骑手在送，空闲的骑手要够多），`SKU_MERCHANTS=3001:3`，`TRACK_RATIO` 酌情调低（跟踪的订单一直占着虚拟用户到接单为止）。1 万次/秒的上报要用发压机原生跑 k6（集群上的 `scripts/cluster/k6.sh`），本机容器和同机的服务互相抢 CPU，量出的延迟不可信。

@@ -34,7 +34,8 @@ run_sql mysql "$MYSQL_PORT" "
   DROP DATABASE IF EXISTS e2e_payment_db; CREATE DATABASE e2e_payment_db;
   DROP DATABASE IF EXISTS e2e_merchant_index_db_0; CREATE DATABASE e2e_merchant_index_db_0;
   DROP DATABASE IF EXISTS e2e_merchant_index_db_1; CREATE DATABASE e2e_merchant_index_db_1;
-  DROP DATABASE IF EXISTS e2e_order_archive_db; CREATE DATABASE e2e_order_archive_db;"
+  DROP DATABASE IF EXISTS e2e_order_archive_db; CREATE DATABASE e2e_order_archive_db;
+  DROP DATABASE IF EXISTS e2e_location_db; CREATE DATABASE e2e_location_db;"
 # CDC 的账号只有 order_db_N 的 SELECT 权限（复制脚本给的），e2e 的库要另外授权。授权也在主库上做，靠复制到从库。
 for i in 0 1; do
   port_var="MYSQL_ORDER_${i}_PORT"
@@ -131,6 +132,10 @@ export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:${E2E_OTLP_PORT}"
 export OTEL_BSP_SCHEDULE_DELAY=200
 unset OBS
 export E2E_OTLP_ENDPOINT="$OTEL_EXPORTER_OTLP_ENDPOINT"
+
+# 配送用例（test/e2e/delivery_test.go）的门店、配送范围和骑手：在 location 启动之前灌好，
+# 它启动时全量装进内存，不用等 5 秒一次的增量刷新。灌数据的命令顺带建表。
+MYSQL_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${MYSQL_PORT})/e2e_location_db" "$ROOT/bin/location-e2e-seed"
 
 cd "$ROOT/test/e2e"
 "$ROOT/scripts/run-local.sh" -- go test -race -count=1 -v ./... "$@"

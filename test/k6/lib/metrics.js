@@ -1,5 +1,5 @@
 // 自定义指标、公共阈值、汇总输出。
-import { Counter, Trend } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
 import { cfg } from './config.js';
 
 // 受理耗时：下单请求本身（只记被受理的 202）。
@@ -17,6 +17,21 @@ export const orderFailed = new Counter('lt_order_failed'); // 落库失败：状
 export const paid = new Counter('lt_paid'); // 支付被受理（202）
 export const cancelled = new Counter('lt_cancelled'); // 取消成功（200）
 export const pollTimeout = new Counter('lt_poll_timeout'); // 轮询超时仍是 creating
+
+// 骑手场景。
+export const riderReports = new Counter('lt_rider_reports'); // 上报位置的请求数（不论结果）
+export const riderReportAccepted = new Rate('lt_rider_report_accepted'); // 200 里 accepted=true 的比例
+export const dispatchGets = new Counter('lt_dispatch_gets'); // 骑手取单
+export const dispatchAccepts = new Counter('lt_dispatch_accepts'); // 接单成功（204）
+export const dispatchRejects = new Counter('lt_dispatch_rejects'); // 拒单成功（204）
+export const dispatchIgnored = new Counter('lt_dispatch_ignored'); // 看到了 offered 的单但不理（等超时改派）
+export const dispatchCompletes = new Counter('lt_dispatch_completes'); // 送达成功（204）
+export const dispatchNotOffered = new Counter('lt_dispatch_not_offered'); // 409 DISPATCH_NOT_OFFERED：接晚了，正常，不算失败
+export const deliveryOrders = new Counter('lt_delivery_orders'); // 付款被受理的带配送订单
+export const trackAccepted = new Counter('lt_track_accepted'); // 抽样跟踪的订单：看到有人接单（或已送达）
+export const trackFailed = new Counter('lt_track_failed'); // 跟踪到派单失败
+export const trackTimeout = new Counter('lt_track_timeout'); // 跟踪到时限仍没有人接
+export const payToAcceptMs = new Trend('lt_pay_to_accept_ms', true); // 付款被受理到轮询看到 accepted，精度受 TRACK_INTERVAL_MS 限制
 
 // 原因码的有限集合。不在集合里的一律记成 OTHER，避免标签基数失控。
 export const REASONS = [
@@ -38,6 +53,12 @@ export const REASONS = [
   'PAYMENT_UNAVAILABLE',
   'ORDER_INDEX_UNAVAILABLE',
   'FEATURE_DISABLED',
+  'DISPATCH_NOT_OFFERED',
+  'DISPATCH_NOT_FOUND',
+  'OUT_OF_DELIVERY_RANGE',
+  'STORE_NOT_FOUND',
+  'STORE_MERCHANT_MISMATCH',
+  'CITY_NOT_FOUND',
   'INVALID_ARGUMENT',
   'UNAUTHENTICATED',
   'NOT_FOUND',
@@ -63,6 +84,12 @@ export const OPS = [
   'getPayment',
   'getStock',
   'listMerchantOrders',
+  'getDelivery',
+  'reportRiderLocation',
+  'getRiderDispatch',
+  'acceptDispatch',
+  'rejectDispatch',
+  'completeDispatch',
 ];
 
 function opKeys() {
@@ -74,15 +101,19 @@ function opKeys() {
 function reasonKeys(extra) {
   const out = {};
   for (const r of REASONS) out[`lt_reason{reason:${r}${extra}}`] = ['count>=0'];
+  // 限流和不认识的原因码按接口拆开，看是哪个接口被挡、哪个接口出了没见过的错误码。
+  for (const r of ['RATE_LIMITED', 'OTHER']) {
+    for (const o of OPS) out[`lt_reason{reason:${r},op:${o}}`] = ['count>=0'];
+  }
   return out;
 }
 
 // 公共阈值：下单请求 p99 < 200ms；失败（5xx、超时、连接错误）比例 < 0.1%。
 // 409 和 429 在 api.js 里登记为预期状态码，不进 http_req_failed。
 // 带 count>=0 的条目是为了让带标签的子指标出现在汇总里（k6 只为有阈值的子指标统计），它们永远通过。
-export function thresholds(extra = {}) {
+export function thresholds(extra = {}, base) {
   return Object.assign(
-    {
+    base || {
       'http_req_duration{name:createOrder}': ['p(99)<200'],
       http_req_failed: ['rate<0.001'],
     },
@@ -107,10 +138,10 @@ export function groupThresholds(groups) {
 }
 
 // 所有场景共用的 options 片段。url 标签基数高，去掉；请求用 name 标签区分接口。
-export function baseOptions(scenarios, extraThresholds = {}) {
+export function baseOptions(scenarios, extraThresholds = {}, baseThresholds) {
   return {
     scenarios,
-    thresholds: thresholds(extraThresholds),
+    thresholds: thresholds(extraThresholds, baseThresholds),
     summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
     systemTags: [
       'proto',
@@ -152,6 +183,7 @@ function trendLine(data, key) {
 // 返回 handleSummary 要的 map：stdout 一份简短文本，summary.json 一份完整数据。
 // opts.groups：按组拆分的场景（ratelimit）。
 export function makeSummary(data, scenario, opts = {}) {
+  if (opts.lines) return summaryOut(data, scenario, opts.lines(data));
   const L = [];
   const iters = cnt(data, 'iterations');
   const dropped = cnt(data, 'dropped_iterations');
@@ -192,6 +224,13 @@ export function makeSummary(data, scenario, opts = {}) {
     L.push(`组 ${g}: 下单请求耗时 ${trendLine(data, `http_req_duration{name:createOrder,load_group:${g}}`)}`);
     L.push(`组 ${g}: 受理耗时 ${trendLine(data, `lt_accept_ms{load_group:${g}}`)}`);
   }
+  return summaryOut(data, scenario, L);
+}
+
+export { cnt, trendLine, vals };
+
+// 公共的尾部：阈值结果、stdout 和 summary.json。
+function summaryOut(data, scenario, L) {
   const th = [];
   for (const k of Object.keys(data.metrics)) {
     const t = data.metrics[k].thresholds;
