@@ -23,6 +23,7 @@ import (
 	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
+	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
@@ -256,6 +257,10 @@ type envOptions struct {
 	readMax, archiveMax int
 	// logHandler 非空时代替默认的日志输出，用来断言日志级别。
 	logHandler slog.Handler
+	// location 非空时接到 Deps.Location 上（配送范围校验，delivery_test.go）。默认没有配置 location。
+	location DeliveryChecker
+	// degrade 非空时接到 Deps.Degrade 上，测试用它拨开关。
+	degrade *degrade.Set
 }
 
 func newEnv(t *testing.T) *env {
@@ -338,7 +343,7 @@ func newEnvWith(t *testing.T, opts envOptions) *env {
 		e.coldDB = testdb.NewTemplate(t, order.ArchiveMigrations, order.ArchiveMigrationsDir, order.NewArchiveMigrationData())
 		cold = store.NewCold(e.coldDB)
 	}
-	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, Payments: pays, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
+	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, Payments: pays, Location: opts.location, Degrade: opts.degrade, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
 		Clock:            clock.Now,
 		OrderEventsTopic: testEventsTopic,
 		SubmitTopic:      testSubmitTopic,

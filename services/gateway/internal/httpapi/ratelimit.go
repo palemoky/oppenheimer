@@ -31,12 +31,22 @@ import (
 //   - 热点参数（hot）：只对 hotParams 表里的接口，按路径里某个参数的值（SKU、商家）一个值一个桶，不分用户。
 //     进程内，见 limitHot 和 RateLimit.Hot。
 //
-// 中间件的顺序（从外到内）：traceEntry（链路，见 telemetry.go）→ requestLog → recoverPanic → checkFeature（功能开关，见 degrade.go）→ limitIP → requireUser → limitUserAndRoute
+// 中间件的顺序（从外到内）：traceEntry（链路，见 telemetry.go）→ requestLog → recoverPanic → checkFeature（功能开关，见 degrade.go）→ limitIP → identify → limitUserAndRoute
 // → limitHot → withDeadline → handler。被任何一维拒绝的请求都不调用下游。
 
 // codeRateLimited 是被限流时的原因码。下单的背压是 429 BACKLOGGED，两者要分开：
 // BACKLOGGED 是系统忙，所有人都该退避；RATE_LIMITED 是这个调用方自己太快了。
 const codeRateLimited = "RATE_LIMITED"
+
+// caller 是一个接口的调用方是谁，决定 identify 校验哪组身份头、按“用户加接口”限流时用谁的号分桶。
+type caller uint8
+
+const (
+	// callerUser：用户，身份是 X-User-Id（规范里的全局 security）。
+	callerUser caller = iota
+	// callerRider：骑手，身份是 X-Rider-Id 和 X-Rider-City（规范里这些接口的 security 是 riderId 加 riderCity）。
+	callerRider
+)
 
 // operation 是规范里的一个接口。
 type operation struct {
@@ -45,6 +55,8 @@ type operation struct {
 	path string
 	// id 是规范里的 operationId，限流的配置和键都用它标识接口，不用路径字符串。
 	id string
+	// caller 是调用方。TestOperationsMatchSpec 核对它和规范里这个接口的 security 一致。
+	caller caller
 }
 
 // operations 是“方法 + 路由模板 → operationId”的表。
@@ -54,15 +66,35 @@ type operation struct {
 // TestOperationsMatchSpec 保证它和规范里的 operation、生成代码注册的路由一一对应，规范加了接口而这里没跟上时测试失败。
 // 用数组而不是切片，len(operations) 是常量，统计的计数器可以是定长数组。
 var operations = [...]operation{
-	{http.MethodGet, "/api/v1/orders", "listOrders"},
-	{http.MethodPost, "/api/v1/orders", "createOrder"},
-	{http.MethodGet, "/api/v1/orders/:order_id", "getOrder"},
-	{http.MethodPost, "/api/v1/orders/:order_id/cancel", "cancelOrder"},
-	{http.MethodPost, "/api/v1/orders/:order_id/pay", "payOrder"},
-	{http.MethodGet, "/api/v1/orders/:order_id/payment", "getPayment"},
-	{http.MethodGet, "/api/v1/skus/:sku_id/stock", "getStock"},
-	{http.MethodGet, "/api/v1/merchants/:merchant_id/orders", "listMerchantOrders"},
+	{http.MethodGet, "/api/v1/orders", "listOrders", callerUser},
+	{http.MethodPost, "/api/v1/orders", "createOrder", callerUser},
+	{http.MethodGet, "/api/v1/orders/:order_id", "getOrder", callerUser},
+	{http.MethodPost, "/api/v1/orders/:order_id/cancel", "cancelOrder", callerUser},
+	{http.MethodPost, "/api/v1/orders/:order_id/pay", "payOrder", callerUser},
+	{http.MethodGet, "/api/v1/orders/:order_id/payment", "getPayment", callerUser},
+	{http.MethodGet, "/api/v1/orders/:order_id/delivery", "getDelivery", callerUser},
+	{http.MethodGet, "/api/v1/skus/:sku_id/stock", "getStock", callerUser},
+	{http.MethodGet, "/api/v1/merchants/:merchant_id/orders", "listMerchantOrders", callerUser},
+	{http.MethodGet, "/api/v1/stores/nearby", "listNearbyStores", callerUser},
+	{http.MethodGet, "/api/v1/stores/:store_id/deliverable", "checkDelivery", callerUser},
+	{http.MethodPost, "/api/v1/rider/location", "reportRiderLocation", callerRider},
+	{http.MethodPost, "/api/v1/rider/offline", "setRiderOffline", callerRider},
+	{http.MethodGet, "/api/v1/rider/dispatch", "getRiderDispatch", callerRider},
+	{http.MethodPost, "/api/v1/rider/dispatches/:order_id/accept", "acceptDispatch", callerRider},
+	{http.MethodPost, "/api/v1/rider/dispatches/:order_id/reject", "rejectDispatch", callerRider},
+	{http.MethodPost, "/api/v1/rider/dispatches/:order_id/complete", "completeDispatch", callerRider},
 }
+
+// riderRoutes 是调用方是骑手的路由，identify 按它决定校验哪组身份头。不在表里的（包括没匹配到的）按用户处理。
+var riderRoutes = func() map[routeKey]bool {
+	m := make(map[routeKey]bool)
+	for _, op := range operations {
+		if op.caller == callerRider {
+			m[routeKey{op.method, op.path}] = true
+		}
+	}
+	return m
+}()
 
 // hotParam 是一个接口的热点参数：用路径里哪个参数的值分桶，以及每个值默认的桶。
 type hotParam struct {
@@ -98,6 +130,21 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"listMerchantOrders": {Rate: 10, Burst: 20},
 	// 商品页的展示读，有缓存。
 	"getStock": {Rate: 50, Burst: 100},
+	// 首页和拖动地图时查附近的门店，和翻页差不多的频率。
+	"listNearbyStores": {Rate: 10, Burst: 20},
+	// 结算页对购物车里的门店逐个判断，一次可能有几家。
+	"checkDelivery": {Rate: 20, Burst: 40},
+	// 订单页轮询配送进展，比轮询下单结果慢得多（状态以分钟计变化）。
+	"getDelivery": {Rate: 10, Burst: 20},
+	// 骑手的接口按骑手分桶（见 limitUserAndRoute）。上报位置：骑手端每隔几秒报一次，留出断网恢复后补报的余量。
+	"reportRiderLocation": {Rate: 2, Burst: 10},
+	// 骑手看到 has_dispatch 之后查一次，或者在派单页上轮询。
+	"getRiderDispatch": {Rate: 5, Burst: 10},
+	// 骑手的动作和下单、支付一样：人点的，桶容得下连点和超时后的重试。
+	"setRiderOffline":  {Rate: 5, Burst: 10},
+	"acceptDispatch":   {Rate: 5, Burst: 10},
+	"rejectDispatch":   {Rate: 5, Burst: 10},
+	"completeDispatch": {Rate: 5, Burst: 10},
 }
 
 // OperationIDs 返回规范里所有接口的 operationId，按字母序。
@@ -298,8 +345,11 @@ type routeKey struct{ method, path string }
 type opLimits struct {
 	// index 是它在 operations 里的下标，用来定位统计的计数器。
 	index int
-	// userKeySuffix 是 ":<operationId>"，用户的桶的键是 "u:<用户号>:<operationId>"。
+	// userKeySuffix 是 ":<operationId>"，用户的桶的键是 "u:<用户号>:<operationId>"，
+	// 骑手的接口是 "rd:<骑手号>:<operationId>"（keyPrefix 区分两者）。
 	userKeySuffix string
+	// keyPrefix 是调用方的桶的前缀："u:" 或 "rd:"。
+	keyPrefix string
 	// routeKey 是接口的桶的键 "r:<operationId>"。
 	routeKey    string
 	user, route ratelimit.Limit
@@ -348,6 +398,7 @@ func newRateLimiter(cfg *RateLimit) (rl *rateLimiter, limitIP, limitShared, limi
 		ol := &opLimits{
 			index:         i,
 			userKeySuffix: ":" + op.id,
+			keyPrefix:     callerKeyPrefix(op.caller),
 			routeKey:      "r:" + op.id,
 			user:          cfg.User[op.id],
 			route:         cfg.Route[op.id],
@@ -365,6 +416,14 @@ func newRateLimiter(cfg *RateLimit) (rl *rateLimiter, limitIP, limitShared, limi
 	limitShared = limitShared && rl.shared != nil
 	limitHot = limitHot && rl.hot != nil
 	return rl, limitIP, limitShared, limitHot
+}
+
+// callerKeyPrefix 返回“按用户加接口”这一维的桶的键前缀。骑手和用户的号是两套，前缀不同，同一个数不会撞进同一个桶。
+func callerKeyPrefix(c caller) string {
+	if c == callerRider {
+		return "rd:"
+	}
+	return "u:"
 }
 
 // newHotLimits 返回接口 id 的热点限流参数；没有热点参数、或者默认值和所有单独设的值都不限时返回 nil。
@@ -397,7 +456,7 @@ func (rl *rateLimiter) op(c *gin.Context) *opLimits {
 	return rl.ops[routeKey{c.Request.Method, c.FullPath()}]
 }
 
-// limitIP 按客户端地址限流。在 requireUser 之前：没有身份的洪水在这里就被拒绝，不再解析用户、不碰 Redis。
+// limitIP 按客户端地址限流。在 identify 之前：没有身份的洪水在这里就被拒绝，不再解析用户、不碰 Redis。
 func (s *server) limitIP(c *gin.Context) {
 	rl := s.rl
 	d, err := rl.ip.Allow(c.Request.Context(), ratelimit.Request{Key: clientKey(c.Request, rl.trusted), Limit: rl.ipLimit})
@@ -415,13 +474,14 @@ func (s *server) limitIP(c *gin.Context) {
 
 // limitUserAndRoute 按用户加接口、按接口限流：一次 Allow 判断两个桶，用户的在前、接口的在后。
 // 两个桶全有或全无，被接口的总量拒绝时不扣用户的令牌。某一维不限时照样传，限流器会忽略零值的 Limit。
+// 骑手的接口没有用户号，“用户”这一维按骑手号分桶（callerID），否则所有骑手会挤进同一个桶（用户号 0）。
 func (s *server) limitUserAndRoute(c *gin.Context) {
 	rl := s.rl
 	op := rl.op(c)
 	if op == nil || (!op.user.Enabled() && !op.route.Enabled()) {
 		return
 	}
-	userKey := "u:" + strconv.FormatInt(userID(c), 10) + op.userKeySuffix
+	userKey := op.keyPrefix + strconv.FormatInt(callerID(c), 10) + op.userKeySuffix
 	d, err := rl.shared.Allow(c.Request.Context(),
 		ratelimit.Request{Key: userKey, Limit: op.user},
 		ratelimit.Request{Key: op.routeKey, Limit: op.route},

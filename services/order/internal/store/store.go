@@ -55,6 +55,21 @@ type Order struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	Items          []Item
+	// Delivery 是下单时带的配送信息，没带时为 nil。只在插入（InsertOrder）时用；
+	// GetOrder、LockOrder 读出来的订单不带它，要用时另读（GetDelivery）。
+	Delivery *Delivery
+}
+
+// Delivery 是 order_delivery 表的一行（设计文档 10b 第 4 节）。Lat、Lng 是用户的收货地址，不要写进日志。
+type Delivery struct {
+	StoreID int64
+	Lat     float64
+	Lng     float64
+	// Checked 为 false 表示受理时没有问到 location（不可用或校验被关掉），这一单是放行的。
+	Checked bool
+	// ZoneVersion、StoreMerchantID 只在 Checked 为 true 时有值。
+	ZoneVersion     int64
+	StoreMerchantID int64
 }
 
 // Item 是 order_items 表的一行。
@@ -112,7 +127,7 @@ const (
 
 // tables 是一个 slot 上的物理表名，全部由 sharding.Table 生成。
 type tables struct {
-	orders, items, payments string
+	orders, items, payments, delivery string
 }
 
 // New 返回使用 dbs 的 Store，dbs[i] 是第 i 个库。库的个数必须等于 router.DBs()。
@@ -134,6 +149,7 @@ func New(dbs []*sql.DB, router *sharding.Router, opts ...Option) (*Store, error)
 			orders:   sharding.Table("orders", slot),
 			items:    sharding.Table("order_items", slot),
 			payments: sharding.Table("payment_results", slot),
+			delivery: sharding.Table("order_delivery", slot),
 		}
 	}
 	st := &Store{dbs: dbs, router: router, tables: ts}
@@ -220,6 +236,16 @@ func (s *Store) InsertOrder(ctx context.Context, o *Order) error {
 		if err != nil {
 			return fmt.Errorf("insert order: %w", err)
 		}
+		if d := o.Delivery; d != nil {
+			//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+			_, err := tx.ExecContext(ctx, `INSERT INTO `+tb.delivery+`
+				(order_id, store_id, lat, lng, checked, zone_version, store_merchant_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				o.OrderID, d.StoreID, d.Lat, d.Lng, d.Checked, d.ZoneVersion, d.StoreMerchantID, o.CreatedAt)
+			if err != nil {
+				return fmt.Errorf("insert order delivery: %w", err)
+			}
+		}
 		if len(o.Items) == 0 {
 			return nil
 		}
@@ -248,6 +274,25 @@ func (s *Store) InsertOrder(ctx context.Context, o *Order) error {
 func (s *Store) GetOrder(ctx context.Context, orderID int64) (*Order, error) {
 	slot := s.router.ForOrder(orderID)
 	return getOrder(ctx, s.dbOf(slot), s.tables[slot], "WHERE order_id = ?", orderID)
+}
+
+// GetDelivery 读订单的配送信息，读主库。订单没有带配送信息时 ok 为 false。
+func (s *Store) GetDelivery(ctx context.Context, orderID int64) (d *Delivery, ok bool, err error) {
+	slot := s.router.ForOrder(orderID)
+	return getDelivery(ctx, s.dbOf(slot), s.tables[slot], orderID)
+}
+
+func getDelivery(ctx context.Context, q queryer, tb tables, orderID int64) (*Delivery, bool, error) {
+	var d Delivery
+	err := q.QueryRowContext(ctx, "SELECT store_id, lat, lng, checked, zone_version, store_merchant_id FROM "+tb.delivery+
+		" WHERE order_id = ?", orderID).Scan(&d.StoreID, &d.Lat, &d.Lng, &d.Checked, &d.ZoneVersion, &d.StoreMerchantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("get delivery of order %d: %w", orderID, err)
+	}
+	return &d, true, nil
 }
 
 // GetOrderFromReplica 与 GetOrder 相同，但读订单所在库的从库；没有配置从库时读主库。
@@ -427,6 +472,15 @@ func (t *Tx) LockOrder(ctx context.Context, orderID int64) (*Order, error) {
 	}
 	return scanOrder(t.tx.QueryRowContext(ctx,
 		"SELECT "+orderColumns+" FROM "+t.tables.orders+" WHERE order_id = ? FOR UPDATE", orderID))
+}
+
+// GetDelivery 在事务里读订单的配送信息。订单没有带配送信息时 ok 为 false。
+// 这一行和订单行一起写入、之后不改，所以不用加锁读。
+func (t *Tx) GetDelivery(ctx context.Context, orderID int64) (d *Delivery, ok bool, err error) {
+	if err := t.own(orderID); err != nil {
+		return nil, false, err
+	}
+	return getDelivery(ctx, t.tx, t.tables, orderID)
 }
 
 // GetPaymentResult 读本 slot 上已处理过的支付结果。

@@ -63,7 +63,35 @@ export const cfg = {
   cancelRatio: num('CANCEL_RATIO', 0.2),
   reqTimeout: str('REQ_TIMEOUT', '10s'),
   outDir: str('OUT_DIR', '.'),
+  spoofAddr: false, // rider 场景置 true：每个请求带按骑手号/用户号算出的 X-Forwarded-For（见 api.js）
 };
+
+// 骑手场景（rider.js）的配置。
+const sm = str('SKU_MERCHANTS', '1001:1,1002:1');
+export const rider = {
+  dataFile: str('DATA_FILE', '/data/rider.json'),
+  riders: num('RIDERS', 2000),
+  reportIntervalS: num('REPORT_INTERVAL_S', 5),
+  acceptRatio: num('ACCEPT_RATIO', 0.85),
+  rejectRatio: num('REJECT_RATIO', 0.1),
+  deliverS: num('DELIVER_S', 20),
+  orderRate: num('ORDER_RATE', 5),
+  trackRatio: num('TRACK_RATIO', 0.2),
+  trackTimeoutS: num('TRACK_TIMEOUT_S', 60),
+  trackIntervalMs: num('TRACK_INTERVAL_MS', 500),
+  maxVUs: num('MAX_VUS', 0), // 0 表示按速率估算
+  // SKU 属于哪个商家：1001:1,1002:2 -> {1001: 1, 1002: 2}
+  skuMerchants: Object.fromEntries(
+    sm.split(',').map((x) => x.trim()).filter((x) => x !== '').map((x) => {
+      const [k, v] = x.split(':');
+      if (!k || !v) throw new Error(`SKU_MERCHANTS 格式错误: ${x}（应为 SKU:商家）`);
+      return [k, Number(v)];
+    }),
+  ),
+};
+if (rider.riders < 1) throw new Error('RIDERS 至少是 1');
+if (rider.reportIntervalS <= 0) throw new Error('REPORT_INTERVAL_S 必须大于 0');
+if (rider.acceptRatio + rider.rejectRatio > 1) throw new Error('ACCEPT_RATIO + REJECT_RATIO 不能超过 1');
 
 // 用户号必须落在对账范围内：超出 2^40 的订单会被对账工具当作造数排除。
 if (cfg.userBase + cfg.userCount > USER_LIMIT) {

@@ -69,7 +69,7 @@ func TestMigrationsCreateOnlyOwnSlots(t *testing.T) {
 		conn := testdb.NewTemplate(t, Migrations, MigrationsDir, MigrationData{Slots: r.SlotsOf(db)})
 		want := []string{"outbox", "shard_meta"}
 		for _, s := range r.SlotsOf(db) {
-			for _, base := range []string{"orders", "order_items", "payment_results"} {
+			for _, base := range []string{"orders", "order_items", "payment_results", "order_delivery"} {
 				want = append(want, sharding.Table(base, s))
 			}
 		}
@@ -123,9 +123,9 @@ func TestMigrationResumesAfterPartialRun(t *testing.T) {
 	if err := mysqlx.MigrateTemplate(t.Context(), db, Migrations, MigrationsDir, data); err != nil {
 		t.Fatalf("migrate after partial run: %v", err)
 	}
-	// 00001 的表全部补齐，另加 00003 的 shard_meta。
-	if got := len(tables(t, db)); got != len(creates)+1 {
-		t.Errorf("tables after resume = %d, want %d", got, len(creates)+1)
+	// 00001 的表全部补齐，另加 00003 的 shard_meta 和 00005 每个 slot 一张的 order_delivery。
+	if got, want := len(tables(t, db)), len(creates)+1+len(data.Slots); got != want {
+		t.Errorf("tables after resume = %d, want %d", got, want)
 	}
 }
 

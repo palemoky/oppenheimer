@@ -55,9 +55,15 @@ func TestDegraded(t *testing.T) {
 	if !errx.IsDegraded(err) || !errx.IsDegraded(fmt.Errorf("wrapped: %w", err)) {
 		t.Fatal("IsDegraded = false for a degraded error")
 	}
+	// location 的降级原因码：gateway 靠 IsDegraded 把它映射成 503，漏登记的话骑手的接口在 Redis 坏了时是 400。
+	if !errx.IsDegraded(errx.Degraded(errx.ReasonRiderLocationUnavailable, "rider location unavailable")) {
+		t.Fatal("IsDegraded = false for RIDER_LOCATION_UNAVAILABLE")
+	}
 	for _, other := range []error{
 		nil,
 		errx.New(codes.FailedPrecondition, errx.ReasonInsufficientStock, "no stock"),
+		errx.New(codes.NotFound, errx.ReasonStoreNotFound, "no store"),
+		errx.New(codes.NotFound, errx.ReasonCityNotFound, "no city"),
 		errx.New(codes.ResourceExhausted, errx.ReasonBacklogged, "busy"),
 		status.Error(codes.Unavailable, "down"),
 		errors.New("plain"),

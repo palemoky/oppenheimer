@@ -12,6 +12,36 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for DispatchStatus.
+const (
+	DispatchStatusAccepted    DispatchStatus = "accepted"
+	DispatchStatusDelivered   DispatchStatus = "delivered"
+	DispatchStatusFailed      DispatchStatus = "failed"
+	DispatchStatusOffered     DispatchStatus = "offered"
+	DispatchStatusPending     DispatchStatus = "pending"
+	DispatchStatusUnspecified DispatchStatus = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the DispatchStatus enum.
+func (e DispatchStatus) Valid() bool {
+	switch e {
+	case DispatchStatusAccepted:
+		return true
+	case DispatchStatusDelivered:
+		return true
+	case DispatchStatusFailed:
+		return true
+	case DispatchStatusOffered:
+		return true
+	case DispatchStatusPending:
+		return true
+	case DispatchStatusUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OrderStatus.
 const (
 	OrderStatusCancelled      OrderStatus = "cancelled"
@@ -104,8 +134,69 @@ type CreateOrderItem struct {
 
 // CreateOrderRequest defines model for CreateOrderRequest.
 type CreateOrderRequest struct {
-	Items []CreateOrderItem `json:"items"`
+	// Delivery 配送信息。带上它的订单付款后会派给骑手。
+	Delivery *OrderDelivery    `json:"delivery,omitempty"`
+	Items    []CreateOrderItem `json:"items"`
 }
+
+// Delivery 一笔订单的配送进展（用户看的），没有任何坐标。
+type Delivery struct {
+	// CreateTime 派单建立的时间（订单付款之后）
+	CreateTime time.Time `json:"create_time"`
+
+	// FailReason 派单失败的原因码（例如 `NO_RIDER`），只在 `failed` 时出现。
+	FailReason *string `json:"fail_reason,omitempty"`
+
+	// OrderId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	OrderId Id `json:"order_id"`
+
+	// RiderId 接单的骑手，只在 `accepted`、`delivered` 时出现。
+	//
+	// Examples: 9007199254741994
+	RiderId *Id `json:"rider_id,omitempty"`
+
+	// Status 派单的状态。`pending` 在找骑手；`offered` 派给了一名骑手，等他接；`accepted` 骑手已接单、正在送；
+	// `delivered` 已送达；`failed` 付款后很久都没有骑手接，派单失败。骑手拒绝或者超时不答时从 `offered` 回到 `pending`。
+	Status DispatchStatus `json:"status"`
+
+	// StoreId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	StoreId    Id        `json:"store_id"`
+	UpdateTime time.Time `json:"update_time"`
+}
+
+// DeliveryCheck defines model for DeliveryCheck.
+type DeliveryCheck struct {
+	// Deliverable 收货地址是否在门店的配送范围里
+	Deliverable bool `json:"deliverable"`
+
+	// StoreId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	StoreId Id `json:"store_id"`
+
+	// ZoneVersion 作出判断时用的配送范围的版本，排查时用来对上是哪一版范围
+	ZoneVersion int64 `json:"zone_version"`
+}
+
+// DispatchAttempt defines model for DispatchAttempt.
+type DispatchAttempt struct {
+	// Attempt 从 `GET /api/v1/rider/dispatch` 读到的轮次。
+	Attempt int32 `json:"attempt"`
+}
+
+// DispatchStatus 派单的状态。`pending` 在找骑手；`offered` 派给了一名骑手，等他接；`accepted` 骑手已接单、正在送；
+// `delivered` 已送达；`failed` 付款后很久都没有骑手接，派单失败。骑手拒绝或者超时不答时从 `offered` 回到 `pending`。
+type DispatchStatus string
 
 // Error defines model for Error.
 type Error struct {
@@ -178,6 +269,37 @@ type Money struct {
 	Currency string `json:"currency"`
 }
 
+// NearbyStore defines model for NearbyStore.
+type NearbyStore struct {
+	// DistanceM 到查询点的球面直线距离，米
+	//
+	// Examples: 356.2
+	DistanceM float64 `json:"distance_m"`
+
+	// MerchantId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	MerchantId Id `json:"merchant_id"`
+
+	// Position WGS84 坐标，单位度。
+	Position Point `json:"position"`
+
+	// StoreId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	StoreId Id `json:"store_id"`
+}
+
+// NearbyStoreList defines model for NearbyStoreList.
+type NearbyStoreList struct {
+	// Stores 按距离从近到远
+	Stores []NearbyStore `json:"stores"`
+}
+
 // Order defines model for Order.
 type Order struct {
 	CreateTime time.Time `json:"create_time"`
@@ -209,6 +331,19 @@ type Order struct {
 	//
 	// Examples: 9007199254741994
 	UserId Id `json:"user_id"`
+}
+
+// OrderDelivery 配送信息。带上它的订单付款后会派给骑手。
+type OrderDelivery struct {
+	// Destination 收货地址。
+	Destination Point `json:"destination"`
+
+	// StoreId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	StoreId Id `json:"store_id"`
 }
 
 // OrderItem defines model for OrderItem.
@@ -308,6 +443,78 @@ type Payment struct {
 // PaymentStatus 支付单状态。`refunded` 表示支付成功后因订单已关闭或金额不符而退款。
 type PaymentStatus string
 
+// Point WGS84 坐标，单位度。
+type Point struct {
+	// Lat Examples: 31.2304
+	Lat float64 `json:"lat"`
+
+	// Lng Examples: 121.4737
+	Lng float64 `json:"lng"`
+}
+
+// RiderDispatch 派给骑手的一单（骑手看的），带门店和收货地址的位置。派单号就是订单号。
+type RiderDispatch struct {
+	// Attempt 第几轮派单，从 1 开始。接单、拒绝时原样带上。
+	Attempt    int32     `json:"attempt"`
+	CreateTime time.Time `json:"create_time"`
+
+	// Destination 收货地址（送到哪）。
+	Destination Point `json:"destination"`
+
+	// OfferExpireTime 接单的截止时间，只在 `offered` 时出现。过了这个时间这一单会改派给别人。
+	OfferExpireTime *time.Time `json:"offer_expire_time,omitempty"`
+
+	// OrderId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	OrderId Id `json:"order_id"`
+
+	// Status 只会是 `offered` 或 `accepted`。
+	Status DispatchStatus `json:"status"`
+
+	// StoreId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	StoreId Id `json:"store_id"`
+
+	// StorePosition 门店的位置（去哪取）。
+	StorePosition Point     `json:"store_position"`
+	UpdateTime    time.Time `json:"update_time"`
+}
+
+// RiderDispatchResult defines model for RiderDispatchResult.
+type RiderDispatchResult struct {
+	// Dispatch 骑手手里的那一单；骑手空闲时是 `null`。
+	Dispatch *RiderDispatch `json:"dispatch"`
+}
+
+// RiderLocationAck defines model for RiderLocationAck.
+type RiderLocationAck struct {
+	// Accepted false 表示已经有一个时间不比这次早的位置，这次上报被丢掉了（不是错误，不用重发）。
+	Accepted bool `json:"accepted"`
+
+	// HasDispatch true 表示有一单派给了这名骑手（等他接，或者他正在送）。只是提示，可能早或晚几秒，
+	// 以 `GET /api/v1/rider/dispatch` 的答复为准。
+	HasDispatch bool `json:"has_dispatch"`
+}
+
+// RiderLocationReport defines model for RiderLocationReport.
+type RiderLocationReport struct {
+	// Position WGS84 坐标，单位度。
+	Position Point `json:"position"`
+
+	// ReportedAtMs 骑手端采到这个位置的时间，Unix 毫秒（正整数）。用来丢掉乱序和重复的上报，也是判断骑手在不在线的依据，
+	// 所以要用采样的时间，不要用发送的时间。
+	//
+	//
+	// Examples: 1764720000000
+	ReportedAtMs int64 `json:"reported_at_ms"`
+}
+
 // SimulatedOutcome 指定模拟支付的结果，仅用于测试。省略时由支付服务决定。
 type SimulatedOutcome string
 
@@ -339,6 +546,12 @@ type Stock struct {
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
+// Lat defines model for Lat.
+type Lat = float64
+
+// Lng defines model for Lng.
+type Lng = float64
+
 // MerchantId defines model for MerchantId.
 type MerchantId = string
 
@@ -347,6 +560,9 @@ type OrderId = string
 
 // SkuId defines model for SkuId.
 type SkuId = string
+
+// StoreId defines model for StoreId.
+type StoreId = string
 
 // BadRequest defines model for BadRequest.
 type BadRequest = Error
@@ -399,11 +615,44 @@ type CreateOrderParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ListNearbyStoresParams defines parameters for ListNearbyStores.
+type ListNearbyStoresParams struct {
+	// Lat 纬度，WGS84 的度，[-90, 90]。
+	Lat Lat `form:"lat" json:"lat"`
+
+	// Lng 经度，WGS84 的度，[-180, 180]。
+	Lng Lng `form:"lng" json:"lng"`
+
+	// RadiusM 半径，米，(0, 10000]。
+	RadiusM float64 `form:"radius_m" json:"radius_m"`
+
+	// Limit 最多返回多少家，1 到 100，默认 20。
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// CheckDeliveryParams defines parameters for CheckDelivery.
+type CheckDeliveryParams struct {
+	// Lat 纬度，WGS84 的度，[-90, 90]。
+	Lat Lat `form:"lat" json:"lat"`
+
+	// Lng 经度，WGS84 的度，[-180, 180]。
+	Lng Lng `form:"lng" json:"lng"`
+}
+
 // CreateOrderJSONRequestBody defines body for CreateOrder for application/json ContentType.
 type CreateOrderJSONRequestBody = CreateOrderRequest
 
 // PayOrderJSONRequestBody defines body for PayOrder for application/json ContentType.
 type PayOrderJSONRequestBody = PayOrderRequest
+
+// AcceptDispatchJSONRequestBody defines body for AcceptDispatch for application/json ContentType.
+type AcceptDispatchJSONRequestBody = DispatchAttempt
+
+// RejectDispatchJSONRequestBody defines body for RejectDispatch for application/json ContentType.
+type RejectDispatchJSONRequestBody = DispatchAttempt
+
+// ReportRiderLocationJSONRequestBody defines body for ReportRiderLocation for application/json ContentType.
+type ReportRiderLocationJSONRequestBody = RiderLocationReport
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -422,15 +671,42 @@ type ServerInterface interface {
 	// CancelOrder 取消订单
 	// (POST /api/v1/orders/{order_id}/cancel)
 	CancelOrder(c *gin.Context, orderId OrderId)
+	// GetDelivery 查询订单的配送进展
+	// (GET /api/v1/orders/{order_id}/delivery)
+	GetDelivery(c *gin.Context, orderId OrderId)
 	// PayOrder 发起支付
 	// (POST /api/v1/orders/{order_id}/pay)
 	PayOrder(c *gin.Context, orderId OrderId)
 	// GetPayment 查询订单的支付单
 	// (GET /api/v1/orders/{order_id}/payment)
 	GetPayment(c *gin.Context, orderId OrderId)
+	// GetRiderDispatch 查询骑手手里的那一单
+	// (GET /api/v1/rider/dispatch)
+	GetRiderDispatch(c *gin.Context)
+	// AcceptDispatch 骑手接单
+	// (POST /api/v1/rider/dispatches/{order_id}/accept)
+	AcceptDispatch(c *gin.Context, orderId OrderId)
+	// CompleteDispatch 骑手送达
+	// (POST /api/v1/rider/dispatches/{order_id}/complete)
+	CompleteDispatch(c *gin.Context, orderId OrderId)
+	// RejectDispatch 骑手拒绝派单
+	// (POST /api/v1/rider/dispatches/{order_id}/reject)
+	RejectDispatch(c *gin.Context, orderId OrderId)
+	// ReportRiderLocation 骑手上报位置
+	// (POST /api/v1/rider/location)
+	ReportRiderLocation(c *gin.Context)
+	// SetRiderOffline 骑手下线
+	// (POST /api/v1/rider/offline)
+	SetRiderOffline(c *gin.Context)
 	// GetStock 查询库存
 	// (GET /api/v1/skus/{sku_id}/stock)
 	GetStock(c *gin.Context, skuId SkuId)
+	// ListNearbyStores 查询附近的门店
+	// (GET /api/v1/stores/nearby)
+	ListNearbyStores(c *gin.Context, params ListNearbyStoresParams)
+	// CheckDelivery 判断收货地址在不在门店的配送范围里
+	// (GET /api/v1/stores/{store_id}/deliverable)
+	CheckDelivery(c *gin.Context, storeId StoreId, params CheckDeliveryParams)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -630,6 +906,31 @@ func (siw *ServerInterfaceWrapper) CancelOrder(c *gin.Context) {
 	siw.Handler.CancelOrder(c, orderId)
 }
 
+// GetDelivery operation middleware
+func (siw *ServerInterfaceWrapper) GetDelivery(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetDelivery(c, orderId)
+}
+
 // PayOrder operation middleware
 func (siw *ServerInterfaceWrapper) PayOrder(c *gin.Context) {
 
@@ -680,6 +981,120 @@ func (siw *ServerInterfaceWrapper) GetPayment(c *gin.Context) {
 	siw.Handler.GetPayment(c, orderId)
 }
 
+// GetRiderDispatch operation middleware
+func (siw *ServerInterfaceWrapper) GetRiderDispatch(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetRiderDispatch(c)
+}
+
+// AcceptDispatch operation middleware
+func (siw *ServerInterfaceWrapper) AcceptDispatch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AcceptDispatch(c, orderId)
+}
+
+// CompleteDispatch operation middleware
+func (siw *ServerInterfaceWrapper) CompleteDispatch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CompleteDispatch(c, orderId)
+}
+
+// RejectDispatch operation middleware
+func (siw *ServerInterfaceWrapper) RejectDispatch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RejectDispatch(c, orderId)
+}
+
+// ReportRiderLocation operation middleware
+func (siw *ServerInterfaceWrapper) ReportRiderLocation(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ReportRiderLocation(c)
+}
+
+// SetRiderOffline operation middleware
+func (siw *ServerInterfaceWrapper) SetRiderOffline(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SetRiderOffline(c)
+}
+
 // GetStock operation middleware
 func (siw *ServerInterfaceWrapper) GetStock(c *gin.Context) {
 
@@ -703,6 +1118,101 @@ func (siw *ServerInterfaceWrapper) GetStock(c *gin.Context) {
 	}
 
 	siw.Handler.GetStock(c, skuId)
+}
+
+// ListNearbyStores operation middleware
+func (siw *ServerInterfaceWrapper) ListNearbyStores(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListNearbyStoresParams
+
+	// ------------- Required query parameter "lat" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "lat", c.Request.URL.Query(), &params.Lat, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lat: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "lng" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "lng", c.Request.URL.Query(), &params.Lng, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lng: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "radius_m" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "radius_m", c.Request.URL.Query(), &params.RadiusM, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter radius_m: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListNearbyStores(c, params)
+}
+
+// CheckDelivery operation middleware
+func (siw *ServerInterfaceWrapper) CheckDelivery(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId StoreId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CheckDeliveryParams
+
+	// ------------- Required query parameter "lat" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "lat", c.Request.URL.Query(), &params.Lat, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lat: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "lng" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "lng", c.Request.URL.Query(), &params.Lng, runtime.BindQueryParameterOptions{Type: "number", Format: "double"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter lng: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CheckDelivery(c, storeId, params)
 }
 
 // GinServerOptions provides options for the Gin server.
@@ -738,6 +1248,15 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/cancel", wrapper.CancelOrder)
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/pay", wrapper.PayOrder)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/payment", wrapper.GetPayment)
+	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)
 	router.GET(options.BaseURL+"/api/v1/skus/:sku_id/stock", wrapper.GetStock)
+	router.GET(options.BaseURL+"/api/v1/stores/nearby", wrapper.ListNearbyStores)
+	router.GET(options.BaseURL+"/api/v1/stores/:store_id/deliverable", wrapper.CheckDelivery)
 	router.GET(options.BaseURL+"/api/v1/merchants/:merchant_id/orders", wrapper.ListMerchantOrders)
+	router.POST(options.BaseURL+"/api/v1/rider/location", wrapper.ReportRiderLocation)
+	router.POST(options.BaseURL+"/api/v1/rider/offline", wrapper.SetRiderOffline)
+	router.GET(options.BaseURL+"/api/v1/rider/dispatch", wrapper.GetRiderDispatch)
+	router.POST(options.BaseURL+"/api/v1/rider/dispatches/:order_id/accept", wrapper.AcceptDispatch)
+	router.POST(options.BaseURL+"/api/v1/rider/dispatches/:order_id/reject", wrapper.RejectDispatch)
+	router.POST(options.BaseURL+"/api/v1/rider/dispatches/:order_id/complete", wrapper.CompleteDispatch)
 }

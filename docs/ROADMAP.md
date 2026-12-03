@@ -14,7 +14,7 @@
 | 7 | 推荐（可选）：7a 入门（多路召回、排序、兜底），7b 按需深入 | 集群 | [phase-7-recommendation.md](plan/phase-7-recommendation.md) | ⬜ |
 | 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | ⬜ |
 | 9 | 风控 | 集群 | [phase-9-risk.md](plan/phase-9-risk.md) | ⬜ |
-| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | 🟡 10a（和 4b 并行，分支 `phase-10a`） |
+| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | 🟡 10a 做完并合进 `main`；10b 进行中（和 6a 并行，分支 `phase-10b`） |
 | 11 | Rust 优化（可选） | 集群 | [phase-11-rust.md](plan/phase-11-rust.md) | ⬜ |
 
 ## 顺序说明

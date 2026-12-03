@@ -77,6 +77,8 @@ const (
 	admissionQueueUnavailable   = "order_queue_unavailable"
 	admissionArchiveUnavailable = "archive_unavailable"
 	admissionReadBusy           = "read_busy"
+	admissionOutOfRange         = "out_of_delivery_range"
+	admissionStoreNotFound      = "store_not_found"
 	admissionCanceled           = "canceled"
 	admissionDeadlineExceeded   = "deadline_exceeded"
 	admissionUnavailable        = "unavailable"
@@ -89,6 +91,7 @@ var admissionOpts = optsByValue("outcome",
 	admissionInventoryUnavail,
 	admissionKeyReused, admissionSKUNotFound, admissionInsufficientStock, admissionPurchaseLimit,
 	admissionBacklogged, admissionQueueUnavailable, admissionArchiveUnavailable, admissionReadBusy,
+	admissionOutOfRange, admissionStoreNotFound,
 	admissionCanceled, admissionDeadlineExceeded, admissionUnavailable, admissionInternal,
 )
 
@@ -120,6 +123,8 @@ var admissionByReason = map[string]string{
 	errx.ReasonOrderQueueUnavailable:   admissionQueueUnavailable,
 	errx.ReasonArchiveUnavailable:      admissionArchiveUnavailable,
 	ReasonReadBusy:                     admissionReadBusy,
+	errx.ReasonOutOfDeliveryRange:      admissionOutOfRange,
+	errx.ReasonStoreNotFound:           admissionStoreNotFound,
 }
 
 // admissionOutcomeOf 按受理返回的错误归类：先看原因码，没有原因码的按 gRPC 状态码（调用方取消、超时、

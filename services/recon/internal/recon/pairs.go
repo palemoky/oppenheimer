@@ -19,10 +19,12 @@ const (
 	PairPayment = "payment"
 	PairStock   = "stock"
 	PairArchive = "archive"
+	// PairDispatch 核对已支付的配送订单和派单（设计文档 10b 的 5.8）。不在默认的几对里，要显式给出。
+	PairDispatch = "dispatch"
 )
 
 // PairNames 是全部的 Pair，按建议的执行顺序。
-var PairNames = []string{PairReplica, PairIndex, PairPayment, PairStock, PairArchive}
+var PairNames = []string{PairReplica, PairIndex, PairPayment, PairStock, PairArchive, PairDispatch}
 
 // 状态码，与各服务表里的注释一致（proto 的枚举值）。
 const (
@@ -157,6 +159,8 @@ func Build(name string, topo Topology) (Pair, error) {
 		return b.stock()
 	case PairArchive:
 		return b.archive()
+	case PairDispatch:
+		return b.dispatch()
 	}
 	return Pair{}, fmt.Errorf("recon: unknown pair %q", name)
 }
@@ -300,4 +304,44 @@ func (b *builder) stock() (Pair, error) {
 		Cols: cols(fmt.Sprintf("CASE o.status WHEN %d THEN 2 ELSE 1 END", reservationConfirmed)),
 	}
 	return Pair{Name: PairStock, Comparisons: []Comparison{{Name: PairStock, Left: left, Right: &right}}}, nil
+}
+
+// dispatch：已支付的配送订单和派单一一对应，用户和门店相同（设计文档 10b 的 5.8，ADR-0064 的“后果”）。
+//
+// 这两份数据在两个库里，靠 order.events 的 paid 事件传递，没有事务保证。订单已支付而没有派单表现为“只在左”：
+// paid 事件丢了、进了死信，或者 location 的消费停住了。有派单而订单不是已支付表现为“只在右”，不该出现
+// （订单的已支付是终态）。派单走到哪一步（待派、已派、送达、失败）不比：订单库里没有对应的东西。
+//
+// 两点和别的对不一样：
+//
+//   - 左侧只有热库。order_delivery 是工作表，归档时跟着订单删掉、不进冷库（设计文档 10b 第 11 节），所以已归档的
+//     配送订单在左侧没有行，它们的派单会表现为“只在右”。**这一对要带 -since 或 -from 跑，窗口短于归档的年龄**；
+//     全量跑只在没有归档过的环境里有意义。
+//   - 不比收货坐标。它是用户的住址，而报告里会打出差异行的列值；坐标对不上的后果也只是骑手送错地方，
+//     不是这一对要守的“每一单都有人管”。
+//
+// 派单是付款之后异步建的：付款晚于水位线的订单（下单早、付款晚）第一次读可能还没有派单，靠复查（-recheck）滤掉。
+func (b *builder) dispatch() (Pair, error) {
+	if b.topo.Location == nil {
+		return Pair{}, errors.New("recon: pair dispatch needs the location database")
+	}
+	id := []merkle.Column{{Name: "order_id", Expr: "d.order_id"}}
+	where := and("o.status = "+strconv.Itoa(orderPaid), "o."+notSeeded)
+	left := Side{
+		Name: "paid orders with delivery",
+		Tables: b.hot(b.readers(), func(slot int) (string, string) {
+			return sharding.Table("order_delivery", slot) + " d JOIN " + sharding.Table("orders", slot) + " o ON o.order_id = d.order_id", where
+		}),
+		Key: "d.order_id", ID: id,
+		Cols: []merkle.Column{{Name: "user_id", Expr: "o.user_id"}, {Name: "store_id", Expr: "d.store_id"}},
+	}
+	right := Side{
+		Name: "dispatches", Key: "d.order_id", ID: id,
+		Tables: []Table{{
+			DB: b.topo.Location, Label: b.topo.Location.Name + ".dispatches", From: "dispatches d",
+			Where: "d." + notSeeded, RangeIndexed: true, // 主键
+		}},
+		Cols: []merkle.Column{{Name: "user_id", Expr: "d.user_id"}, {Name: "store_id", Expr: "d.store_id"}},
+	}
+	return Pair{Name: PairDispatch, Comparisons: []Comparison{{Name: PairDispatch, Left: left, Right: &right}}}, nil
 }

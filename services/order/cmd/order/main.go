@@ -20,6 +20,7 @@ import (
 
 	"github.com/palemoky/oppenheimer/api/eventx"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
@@ -179,6 +180,15 @@ const (
 	paymentHopTimeout = paymentHopBudget + grpcx.SidecarMargin
 )
 
+// locationHopBudget 是 order 调 location 这一跳的预算（deploy/envoy/order.yaml 的 to_location 出站路由的 timeout），
+// 有测试核对。这一跳只有“受理带配送的订单之前校验配送范围”（设计文档 10b 第 4 节），在受理路径上、有用户在等，
+// 所以按“正常有多快”定而不是按“区分慢和坏”定：location 判断时不做 I/O，200 毫秒已经是出了问题。
+// 超时不是失败：order 放行这一单并记下没有校验。
+const (
+	locationHopBudget  = 200 * time.Millisecond
+	locationHopTimeout = locationHopBudget + grpcx.SidecarMargin
+)
+
 // reserveMethod 是 Reserve 的完整方法名：进程里按它取时限，两份边车配置里按它（HTTP/2 的 :path）匹配路由。
 const reserveMethod = inventoryv1.InventoryService_Reserve_FullMethodName
 
@@ -251,11 +261,13 @@ type config struct {
 	// paymentEventsConcurrency 是支付结果的消费者每个分区的并发度，见 defaultPaymentEventsConcurrency。
 	paymentEventsConcurrency int
 	// closeConcurrency 是延迟关单的消费者每个分区的并发度，见 defaultCloseConcurrency。
-	closeConcurrency   int
-	workerID           int64
-	workerLeasePerDB   bool
-	inventoryAddr      string
-	paymentAddr        string
+	closeConcurrency int
+	workerID         int64
+	workerLeasePerDB bool
+	inventoryAddr    string
+	paymentAddr      string
+	// locationAddr 为空表示没有配置 location：带配送的订单不校验配送范围，直接放行。
+	locationAddr       string
 	paymentTimeout     time.Duration
 	idempotencyTTL     time.Duration
 	sweeper            service.SweeperConfig
@@ -293,9 +305,11 @@ func loadConfig() (config, error) {
 		grpcAddr:      cmp.Or(os.Getenv("GRPC_ADDR"), ":9081"),
 		inventoryAddr: cmp.Or(os.Getenv("INVENTORY_ADDR"), "127.0.0.1:9082"),
 		paymentAddr:   cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083"),
-		kafkaPrefix:   os.Getenv("KAFKA_PREFIX"),
-		redisAddr:     cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix:   os.Getenv("REDIS_PREFIX"),
+		// 没有默认地址：order 的这份代码会先于 location 部署。
+		locationAddr: os.Getenv("LOCATION_ADDR"),
+		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
+		redisAddr:    cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
+		redisPrefix:  os.Getenv("REDIS_PREFIX"),
 	}
 	// 旧的 MYSQL_DSN 指向分片前的 order_db，不能当作任何一个分片库。还设着它说明部署配置没跟上，
 	// 静默忽略会让服务连上默认的本机库，所以直接拒绝启动。
@@ -721,6 +735,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	defer payConn.Close()
+	// 下单时校验配送范围（设计文档 10b 第 4 节）。没有配置时是 nil：带配送的订单不校验、直接放行。
+	// 声明成接口类型：把一个 nil 的具体客户端塞进接口，service 里“有没有配置”的判断就失效了。
+	var location service.DeliveryChecker
+	if cfg.locationAddr != "" {
+		locConn, err := grpcx.Dial(cfg.locationAddr, grpcx.WithHopTimeout(locationHopTimeout))
+		if err != nil {
+			return err
+		}
+		defer locConn.Close()
+		location = locationv1.NewLocationServiceClient(locConn)
+	} else {
+		logger.WarnContext(ctx, "LOCATION_ADDR is not set; orders with delivery are admitted without a delivery range check")
+	}
 
 	rctx, rcancel := context.WithTimeout(ctx, redisStartTimeout)
 	defer rcancel()
@@ -839,6 +866,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Sender:     producer,
 		Inventory:  inventoryv1.NewInventoryServiceClient(conn),
 		Payments:   paymentv1.NewPaymentServiceClient(payConn),
+		Location:   location,
 		IDs:        ids,
 		Logger:     logger,
 		OrderCache: orderCache,

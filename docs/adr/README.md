@@ -90,3 +90,4 @@
 | [0061](0061-requests-for-n-minus-one.md) | 业务服务、边车、入口 Envoy 的 CPU requests 统一乘约 0.65，MySQL 的内存 requests 降到 2304Mi（limits 不变）：让一个工作节点的 requests 放得下另一个节点的副本。代价是 requests 不再等于拐点处的用量，节点可以超卖内存；拐点没有重压 | 已采纳，2026-12-02 |
 | [0062](0062-agent-eval-concurrent-contestants.md) | 评测诊断 Agent：一次故障注入里在 Mac mini 上并发跑多个配置各 3 遍，问题和开始时刻由流水线定；判分离线做、判分器先对着参照标注校验；28 个场景现在就分成开发集 20 和留出集 8。注入贵（半小时一个）、诊断便宜（几美分），所以把便宜的一头做宽。代价：参赛者不是线上那个进程，参照标注是主会话给的不是人给的，只分辨得出大的差别 | 已采纳，2026-12-03 |
 | [0063](0063-retrieval-on-postgres.md) | 检索放在 Postgres 上（pgvector，不建近似索引）；关键词在应用里按两个字分词后写进 `tsvector`，另写进程内的 BM25 作对比；关键词和向量两路用倒数排名融合；向量模型是本机 Ollama 的 `bge-m3`；代码是单独的模块 `retrieval/`；原来在分支上叫 0047，2026-12-03 合进 `main` 时和 inventory 的 0047 撞号，改成 0063 | 已采纳 |
+| [0064](0064-dispatch-state-and-rider-occupancy.md) | 派单的状态单独成表（`location_db` 的 `dispatches`），不并进订单状态机，`PAID` 仍是终态；骑手的占用是 `riders.current_order_id` 上的条件更新，和派单的状态转换在一个事务里；Redis 的 `rider:busy` 只是提示；每一轮派单有轮次，转换都带轮次。放弃了并进订单状态机、Redis 脚本占用、分布式锁 | 已采纳，2026-12-03 |

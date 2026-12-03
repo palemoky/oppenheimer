@@ -38,6 +38,20 @@ const (
 
 	ReasonPaymentNotFound = "PAYMENT_NOT_FOUND"
 
+	// ReasonStoreNotFound：门店不存在，或者没有配送范围（location）。
+	ReasonStoreNotFound = "STORE_NOT_FOUND"
+	// ReasonOutOfDeliveryRange：收货地址不在门店的配送范围里（order 受理时问 location 得到的，FAILED_PRECONDITION）。
+	ReasonOutOfDeliveryRange = "OUT_OF_DELIVERY_RANGE"
+	// ReasonStoreMerchantMismatch：订单的门店不属于商品所在的商家（订单的失败原因，预占之后才判断得出）。
+	ReasonStoreMerchantMismatch = "STORE_MERCHANT_MISMATCH"
+	// ReasonDispatchNotFound：没有这笔订单的派单（location 的派单，设计文档 10b 第 5 节）。
+	ReasonDispatchNotFound = "DISPATCH_NOT_FOUND"
+	// ReasonDispatchNotOffered：这一单现在不是“这一轮派给了这名骑手”的状态（超时改派了、派给了别人、轮次不对）。
+	// FAILED_PRECONDITION：请求合法，只是晚了一步，骑手端丢掉这一单即可。
+	ReasonDispatchNotOffered = "DISPATCH_NOT_OFFERED"
+	// ReasonCityNotFound：city_id 不是已知的城市（location）。
+	ReasonCityNotFound = "CITY_NOT_FOUND"
+
 	// 以下是“降级”的原因码，见 Degraded。
 	//
 	// ReasonStockGateUnavailable：库存闸门（Redis）不可用，暂不受理下单；或者查的订单还没落库，说不清它的状态。
@@ -59,22 +73,26 @@ const (
 	ReasonPaymentUnavailable = "PAYMENT_UNAVAILABLE"
 	// ReasonOrderIndexUnavailable：商家订单索引的库连不上，商家订单列表暂时查不到（ADR-0047）。
 	ReasonOrderIndexUnavailable = "ORDER_INDEX_UNAVAILABLE"
+	// ReasonRiderLocationUnavailable：骑手的位置索引（Redis）不可用，或者这个功能被人工关掉了；
+	// 位置上报、下线、查附近的骑手暂时做不了，附近的门店和配送范围判断照常（设计文档 10a 第 6 节）。
+	ReasonRiderLocationUnavailable = "RIDER_LOCATION_UNAVAILABLE"
 	// ReasonFeatureDisabled：这个功能被人工关掉了（降级开关）。
 	ReasonFeatureDisabled = "FEATURE_DISABLED"
 )
 
 // degradedReasons 是全部降级原因码。
 var degradedReasons = map[string]bool{
-	ReasonStockGateUnavailable:    true,
-	ReasonOrderLandingUnavailable: true,
-	ReasonInventoryUnavailable:    true,
-	ReasonOrderQueueUnavailable:   true,
-	ReasonOrderUnavailable:        true,
-	ReasonArchiveUnavailable:      true,
-	ReasonOrderShardUnavailable:   true,
-	ReasonPaymentUnavailable:      true,
-	ReasonOrderIndexUnavailable:   true,
-	ReasonFeatureDisabled:         true,
+	ReasonStockGateUnavailable:     true,
+	ReasonOrderLandingUnavailable:  true,
+	ReasonInventoryUnavailable:     true,
+	ReasonOrderQueueUnavailable:    true,
+	ReasonOrderUnavailable:         true,
+	ReasonArchiveUnavailable:       true,
+	ReasonOrderShardUnavailable:    true,
+	ReasonPaymentUnavailable:       true,
+	ReasonOrderIndexUnavailable:    true,
+	ReasonRiderLocationUnavailable: true,
+	ReasonFeatureDisabled:          true,
 }
 
 // Degraded 构造“这个服务是好的，但它的某个依赖不可用（或功能被关掉），所以这个请求现在做不了”的错误。

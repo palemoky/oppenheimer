@@ -19,18 +19,12 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/location/internal/geo"
 	"github.com/palemoky/oppenheimer/services/location/internal/storeindex"
-)
-
-// location 自己的原因码。pkg/errx 是所有服务共用的原因码登记处，这几个应该登记在那里；
-// 10a 期间不改 pkg/（和 4b 并行），先放在这里，10b 接入 gateway 之前挪过去（gateway 要按原因码映射 HTTP 状态）。
-const (
-	// ReasonStoreNotFound 门店不存在，或者没有配送范围。
-	ReasonStoreNotFound = "STORE_NOT_FOUND"
+	"github.com/palemoky/oppenheimer/services/location/internal/zone"
 )
 
 // ZoneChecker 判断坐标在不在门店的配送范围里，由 zone.Cache 实现。
 type ZoneChecker interface {
-	Check(storeID int64, p geo.Point) (deliverable bool, version int64, found bool)
+	CheckStore(storeID int64, p geo.Point) (zone.Result, bool)
 }
 
 // Service 实现 locationv1.LocationServiceServer。
@@ -96,20 +90,21 @@ func (s *Service) CheckDelivery(ctx context.Context, req *locationv1.CheckDelive
 		return nil, err
 	}
 	// 门店号记在 span 上。收货地址的坐标不记：它是用户的住址，链路数据的保存和查看比订单库宽松得多。
-	setSpanInt(ctx, spanStoreID, req.GetStoreId())
-	deliverable, version, found := s.zones.Check(req.GetStoreId(), dest)
+	otelx.SetStore(ctx, req.GetStoreId())
+	res, found := s.zones.CheckStore(req.GetStoreId(), dest)
+	deliverable := res.Deliverable
 	switch {
 	case !found:
 		deliveryChecks.Add(ctx, 1, checkNotFound)
 		// 业务上的结果，不是故障：记原因码，不把 span 标成 Error。
-		otelx.SetReason(ctx, ReasonStoreNotFound)
-		return nil, errx.New(codes.NotFound, ReasonStoreNotFound, "store %d has no delivery zone", req.GetStoreId())
+		otelx.SetReason(ctx, errx.ReasonStoreNotFound)
+		return nil, errx.New(codes.NotFound, errx.ReasonStoreNotFound, "store %d has no delivery zone", req.GetStoreId())
 	case deliverable:
 		deliveryChecks.Add(ctx, 1, checkDeliverable)
 	default:
 		deliveryChecks.Add(ctx, 1, checkOutOfZone)
 	}
-	return &locationv1.CheckDeliveryResponse{Deliverable: deliverable, ZoneVersion: version}, nil
+	return &locationv1.CheckDeliveryResponse{Deliverable: deliverable, ZoneVersion: res.Version, MerchantId: res.MerchantID}, nil
 }
 
 // pointOf 校验并转换请求里的坐标。field 是字段名，写进错误信息。
@@ -119,7 +114,8 @@ func pointOf(field string, p *locationv1.Point) (geo.Point, error) {
 	}
 	pt := geo.Point{Lat: p.GetLat(), Lng: p.GetLng()}
 	if !pt.Valid() {
-		return geo.Point{}, invalid("%s (%v, %v) is not a valid WGS84 coordinate", field, p.GetLat(), p.GetLng())
+		// 不把坐标的值写进错误信息：它可能是用户的住址，而错误信息会被调用方记进日志。
+		return geo.Point{}, invalid("%s is not a valid WGS84 coordinate: latitude must be in [-90, 90] and longitude in [-180, 180]", field)
 	}
 	return pt, nil
 }

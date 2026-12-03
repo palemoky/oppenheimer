@@ -361,6 +361,47 @@ func spanAttrs(s sdktrace.ReadOnlySpan) map[attribute.Key]attribute.Value {
 	return m
 }
 
+func TestSetStoreAndSetRider(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	tracer := tp.Tracer("test")
+
+	ctx, span := tracer.Start(t.Context(), "all")
+	SetStore(ctx, 7)
+	SetRider(ctx, 9001, 3)
+	span.End()
+
+	ctx, span = tracer.Start(t.Context(), "city-only")
+	SetStore(ctx, 0)
+	SetRider(ctx, 0, 3)
+	span.End()
+
+	// 没有 span 时什么也不做，不 panic。
+	SetStore(t.Context(), 1)
+	SetRider(t.Context(), 1, 1)
+
+	byName := make(map[string]sdktrace.ReadOnlySpan)
+	for _, s := range sr.Ended() {
+		byName[s.Name()] = s
+	}
+	a := spanAttrs(byName["all"])
+	for key, want := range map[attribute.Key]int64{"app.store_id": 7, "app.rider_id": 9001, "app.city_id": 3} {
+		if got := a[key].AsInt64(); got != want {
+			t.Errorf("%s = %v, want %d", key, got, want)
+		}
+	}
+	b := spanAttrs(byName["city-only"])
+	if got := b["app.city_id"].AsInt64(); got != 3 {
+		t.Errorf("app.city_id = %v, want 3", got)
+	}
+	for _, key := range []attribute.Key{"app.store_id", "app.rider_id"} {
+		if _, ok := b[key]; ok {
+			t.Errorf("%s is set for a zero id, want absent", key)
+		}
+	}
+}
+
 func TestSetOrderAndSetReason(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))

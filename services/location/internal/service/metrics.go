@@ -5,7 +5,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 )
@@ -31,7 +30,7 @@ var (
 	riderReports = otelx.Counter(meter, "location.rider.reports",
 		"位置上报的次数，按结果分：accepted（生效）、dropped（过期、乱序、重复、下线之前发出的）")
 	riderDegraded = otelx.Counter(meter, "location.rider.degraded",
-		"骑手位置索引的操作因为降级没有执行的次数，按操作分（report、offline、nearby、sweep）和原因分（switch_off、breaker_open、failed）")
+		"骑手位置索引的操作因为降级没有执行的次数，按操作分（report、offline、nearby、sweep、busy、reconcile）和原因分（switch_off、breaker_open、failed）")
 	riderSwept = otelx.Counter(meter, "location.rider.swept",
 		"后台清理删掉的过期骑手数")
 )
@@ -52,6 +51,9 @@ const (
 	opOffline = "offline"
 	opNearby  = "nearby"
 	opSweep   = "sweep"
+	// 派单在位置索引里记“骑手忙不忙”的两种操作（设计文档 10b 的 5.4）。
+	opBusy      = "busy"
+	opReconcile = "reconcile"
 
 	causeSwitchOff   = "switch_off"
 	causeBreakerOpen = "breaker_open"
@@ -61,7 +63,7 @@ const (
 // degradedOpts 是 riderDegraded 的全部标签组合。
 var degradedOpts = func() map[[2]string]metric.AddOption {
 	m := map[[2]string]metric.AddOption{}
-	for _, op := range []string{opReport, opOffline, opNearby, opSweep} {
+	for _, op := range []string{opReport, opOffline, opNearby, opSweep, opBusy, opReconcile} {
 		for _, cause := range []string{causeSwitchOff, causeBreakerOpen, causeFailed} {
 			m[[2]string{op, cause}] = metric.WithAttributes(attribute.String("op", op), attribute.String("cause", cause))
 		}
@@ -74,19 +76,3 @@ func countDegraded(ctx context.Context, op, cause string) {
 		riderDegraded.Add(ctx, 1, opt)
 	}
 }
-
-// setSpanInt 把一个整数记在 ctx 当前的 span 上。ctx 里没有 span 或者 span 没被采样时什么也不做。
-//
-// pkg/otelx 里有 SetOrder、SetUser，没有门店和骑手的；10a 不改 pkg/，先放在这里，以后挪过去。
-func setSpanInt(ctx context.Context, key string, v int64) {
-	if span := trace.SpanFromContext(ctx); span.IsRecording() {
-		span.SetAttributes(attribute.Int64(key, v))
-	}
-}
-
-// span 上的属性名，和 pkg/otelx 的 app.order_id、app.user_id 一个风格。
-const (
-	spanStoreID = "app.store_id"
-	spanRiderID = "app.rider_id"
-	spanCityID  = "app.city_id"
-)

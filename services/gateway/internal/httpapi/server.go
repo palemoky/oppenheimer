@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
@@ -26,7 +27,7 @@ const (
 	DefaultCallTimeout = 5 * time.Second
 	// DownstreamHopBudget 是 gateway 给任一下游的单跳预算（设计文档 1d 5.6）。总时限 5 秒，给下游 3 秒：
 	// 下游超时之后 gateway 还来得及返回明确的错误，而不是和下游在同一刻一起超时。
-	// 这个数写在 deploy/envoy/gateway.yaml 四条出站路由的 timeout 上（TestHopTimeoutMatchesEnvoy 核对），由边车执行：
+	// 这个数写在 deploy/envoy/gateway.yaml 每条出站路由的 timeout 上（TestHopTimeoutMatchesEnvoy 核对），由边车执行：
 	// 只有边车自己的路由超时到期才计入异常检测，慢下游才会被摘除。
 	DownstreamHopBudget = 3 * time.Second
 	// DownstreamHopTimeout 是进程里的单跳时限，由 grpcx.WithHopTimeout 加在每条下游连接上。
@@ -43,6 +44,12 @@ type Deps struct {
 	Payment    paymentv1.PaymentServiceClient
 	Inventory  inventoryv1.InventoryServiceClient
 	OrderIndex orderindexv1.OrderIndexServiceClient
+	// Location 是可选的：为 nil 时（没配 LOCATION_ADDR）门店和骑手位置的接口答 503 FEATURE_DISABLED，其余接口照常。
+	// gateway 的这份代码会先于 location 部署，不能因为少一个下游就起不来或者每个请求都去连一个不存在的地址。
+	Location locationv1.LocationServiceClient
+	// Dispatch 是派单（和 Location 在同一个进程、同一条连接上），同样可选：为 nil 时派单的接口答 503 FEATURE_DISABLED。
+	// 字段是接口类型，调用方只在配置了的时候赋值：把一个 nil 的具体类型的指针赋给它，接口就不是 nil 了，判断会失效。
+	Dispatch locationv1.DispatchServiceClient
 }
 
 // Config 是 HTTP 层的可调参数，零值取默认。
@@ -51,7 +58,7 @@ type Config struct {
 	CallTimeout time.Duration
 	// RateLimit 为 nil 时不限流。
 	RateLimit *RateLimit
-	// Degrade 不为 nil 时，New 把非核心接口的开关（merchant_orders、user_orders、stock_query）登记到它上面；
+	// Degrade 不为 nil 时，New 把非核心接口的开关（见 degrade.go 的 features 表）登记到它上面；
 	// 调用方在 New 之后再 Apply 初始值、把它挂到内部端口上。为 nil 时没有开关，接口一直可用。
 	Degrade *degrade.Set
 }
@@ -125,7 +132,7 @@ func New(deps Deps, cfg Config) http.Handler {
 	if limitIP {
 		mw = append(mw, s.limitIP)
 	}
-	mw = append(mw, s.requireUser)
+	mw = append(mw, s.identify)
 	if limitShared {
 		mw = append(mw, s.limitUserAndRoute)
 	}

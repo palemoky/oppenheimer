@@ -337,3 +337,309 @@ var LocationService_ServiceDesc = grpc.ServiceDesc{
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "oppenheimer/location/v1/location.proto",
 }
+
+const (
+	DispatchService_GetDispatch_FullMethodName      = "/oppenheimer.location.v1.DispatchService/GetDispatch"
+	DispatchService_GetRiderDispatch_FullMethodName = "/oppenheimer.location.v1.DispatchService/GetRiderDispatch"
+	DispatchService_AcceptDispatch_FullMethodName   = "/oppenheimer.location.v1.DispatchService/AcceptDispatch"
+	DispatchService_RejectDispatch_FullMethodName   = "/oppenheimer.location.v1.DispatchService/RejectDispatch"
+	DispatchService_CompleteDispatch_FullMethodName = "/oppenheimer.location.v1.DispatchService/CompleteDispatch"
+)
+
+// DispatchServiceClient is the client API for DispatchService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// DispatchService 是派单：订单付款后派给门店附近的一名骑手，等他接单、送达（设计文档 10b 第 5 节，ADR-0064）。
+// 派单由 order.events 的 paid 事件触发，没有“创建派单”的接口。它和 LocationService 在同一个进程里，
+// 接口分开是为了以后拆出去时只搬实现。
+//
+// 一笔订单一条派单，派单号就是订单号。状态：
+//
+//	PENDING ──▶ OFFERED ──▶ ACCEPTED ──▶ DELIVERED
+//	   ▲           │
+//	   └───────────┘  骑手拒绝，或者 15 秒没有答复：轮次（attempt）加一，重新找骑手
+//	PENDING ──▶ FAILED    付款后 10 分钟还没有人接
+//
+// 骑手的三个动作（接单、拒绝、送达）都幂等：同一个骑手对同一轮重复调用得到同样的结果。
+// 它们共同的错误：
+//
+//	FAILED_PRECONDITION  reason=DISPATCH_NOT_OFFERED   这一单现在不是“这一轮派给了这名骑手”的状态：
+//	                                                   已经超时改派、派给了别人、轮次不对，或者没有这一单。
+//	                                                   骑手端应当丢掉手里的这一单，重新调 GetRiderDispatch。
+type DispatchServiceClient interface {
+	// GetDispatch 返回一笔订单的配送进展。user_id 不是下单的人时和没有这一单是同一个答案。
+	//
+	// 错误：
+	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
+	GetDispatch(ctx context.Context, in *GetDispatchRequest, opts ...grpc.CallOption) (*GetDispatchResponse, error)
+	// GetRiderDispatch 返回骑手手里的那一单（等他接的，或者他正在送的）。没有时 dispatch 为空，不是错误。
+	GetRiderDispatch(ctx context.Context, in *GetRiderDispatchRequest, opts ...grpc.CallOption) (*GetRiderDispatchResponse, error)
+	// AcceptDispatch 是骑手接单（OFFERED → ACCEPTED）。
+	AcceptDispatch(ctx context.Context, in *AcceptDispatchRequest, opts ...grpc.CallOption) (*AcceptDispatchResponse, error)
+	// RejectDispatch 是骑手拒绝（OFFERED → PENDING，重新找骑手，不再找他）。
+	RejectDispatch(ctx context.Context, in *RejectDispatchRequest, opts ...grpc.CallOption) (*RejectDispatchResponse, error)
+	// CompleteDispatch 是骑手送达（ACCEPTED → DELIVERED），之后他可以接下一单。
+	CompleteDispatch(ctx context.Context, in *CompleteDispatchRequest, opts ...grpc.CallOption) (*CompleteDispatchResponse, error)
+}
+
+type dispatchServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewDispatchServiceClient(cc grpc.ClientConnInterface) DispatchServiceClient {
+	return &dispatchServiceClient{cc}
+}
+
+func (c *dispatchServiceClient) GetDispatch(ctx context.Context, in *GetDispatchRequest, opts ...grpc.CallOption) (*GetDispatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDispatchResponse)
+	err := c.cc.Invoke(ctx, DispatchService_GetDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dispatchServiceClient) GetRiderDispatch(ctx context.Context, in *GetRiderDispatchRequest, opts ...grpc.CallOption) (*GetRiderDispatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRiderDispatchResponse)
+	err := c.cc.Invoke(ctx, DispatchService_GetRiderDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dispatchServiceClient) AcceptDispatch(ctx context.Context, in *AcceptDispatchRequest, opts ...grpc.CallOption) (*AcceptDispatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AcceptDispatchResponse)
+	err := c.cc.Invoke(ctx, DispatchService_AcceptDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dispatchServiceClient) RejectDispatch(ctx context.Context, in *RejectDispatchRequest, opts ...grpc.CallOption) (*RejectDispatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RejectDispatchResponse)
+	err := c.cc.Invoke(ctx, DispatchService_RejectDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dispatchServiceClient) CompleteDispatch(ctx context.Context, in *CompleteDispatchRequest, opts ...grpc.CallOption) (*CompleteDispatchResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CompleteDispatchResponse)
+	err := c.cc.Invoke(ctx, DispatchService_CompleteDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DispatchServiceServer is the server API for DispatchService service.
+// All implementations must embed UnimplementedDispatchServiceServer
+// for forward compatibility.
+//
+// DispatchService 是派单：订单付款后派给门店附近的一名骑手，等他接单、送达（设计文档 10b 第 5 节，ADR-0064）。
+// 派单由 order.events 的 paid 事件触发，没有“创建派单”的接口。它和 LocationService 在同一个进程里，
+// 接口分开是为了以后拆出去时只搬实现。
+//
+// 一笔订单一条派单，派单号就是订单号。状态：
+//
+//	PENDING ──▶ OFFERED ──▶ ACCEPTED ──▶ DELIVERED
+//	   ▲           │
+//	   └───────────┘  骑手拒绝，或者 15 秒没有答复：轮次（attempt）加一，重新找骑手
+//	PENDING ──▶ FAILED    付款后 10 分钟还没有人接
+//
+// 骑手的三个动作（接单、拒绝、送达）都幂等：同一个骑手对同一轮重复调用得到同样的结果。
+// 它们共同的错误：
+//
+//	FAILED_PRECONDITION  reason=DISPATCH_NOT_OFFERED   这一单现在不是“这一轮派给了这名骑手”的状态：
+//	                                                   已经超时改派、派给了别人、轮次不对，或者没有这一单。
+//	                                                   骑手端应当丢掉手里的这一单，重新调 GetRiderDispatch。
+type DispatchServiceServer interface {
+	// GetDispatch 返回一笔订单的配送进展。user_id 不是下单的人时和没有这一单是同一个答案。
+	//
+	// 错误：
+	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
+	GetDispatch(context.Context, *GetDispatchRequest) (*GetDispatchResponse, error)
+	// GetRiderDispatch 返回骑手手里的那一单（等他接的，或者他正在送的）。没有时 dispatch 为空，不是错误。
+	GetRiderDispatch(context.Context, *GetRiderDispatchRequest) (*GetRiderDispatchResponse, error)
+	// AcceptDispatch 是骑手接单（OFFERED → ACCEPTED）。
+	AcceptDispatch(context.Context, *AcceptDispatchRequest) (*AcceptDispatchResponse, error)
+	// RejectDispatch 是骑手拒绝（OFFERED → PENDING，重新找骑手，不再找他）。
+	RejectDispatch(context.Context, *RejectDispatchRequest) (*RejectDispatchResponse, error)
+	// CompleteDispatch 是骑手送达（ACCEPTED → DELIVERED），之后他可以接下一单。
+	CompleteDispatch(context.Context, *CompleteDispatchRequest) (*CompleteDispatchResponse, error)
+	mustEmbedUnimplementedDispatchServiceServer()
+}
+
+// UnimplementedDispatchServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedDispatchServiceServer struct{}
+
+func (UnimplementedDispatchServiceServer) GetDispatch(context.Context, *GetDispatchRequest) (*GetDispatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) GetRiderDispatch(context.Context, *GetRiderDispatchRequest) (*GetRiderDispatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRiderDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) AcceptDispatch(context.Context, *AcceptDispatchRequest) (*AcceptDispatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AcceptDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) RejectDispatch(context.Context, *RejectDispatchRequest) (*RejectDispatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RejectDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) CompleteDispatch(context.Context, *CompleteDispatchRequest) (*CompleteDispatchResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CompleteDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) mustEmbedUnimplementedDispatchServiceServer() {}
+func (UnimplementedDispatchServiceServer) testEmbeddedByValue()                         {}
+
+// UnsafeDispatchServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to DispatchServiceServer will
+// result in compilation errors.
+type UnsafeDispatchServiceServer interface {
+	mustEmbedUnimplementedDispatchServiceServer()
+}
+
+func RegisterDispatchServiceServer(s grpc.ServiceRegistrar, srv DispatchServiceServer) {
+	// If the following call panics, it indicates UnimplementedDispatchServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&DispatchService_ServiceDesc, srv)
+}
+
+func _DispatchService_GetDispatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDispatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).GetDispatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_GetDispatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).GetDispatch(ctx, req.(*GetDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DispatchService_GetRiderDispatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRiderDispatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).GetRiderDispatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_GetRiderDispatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).GetRiderDispatch(ctx, req.(*GetRiderDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DispatchService_AcceptDispatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AcceptDispatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).AcceptDispatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_AcceptDispatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).AcceptDispatch(ctx, req.(*AcceptDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DispatchService_RejectDispatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RejectDispatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).RejectDispatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_RejectDispatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).RejectDispatch(ctx, req.(*RejectDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DispatchService_CompleteDispatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CompleteDispatchRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).CompleteDispatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_CompleteDispatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).CompleteDispatch(ctx, req.(*CompleteDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// DispatchService_ServiceDesc is the grpc.ServiceDesc for DispatchService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var DispatchService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "oppenheimer.location.v1.DispatchService",
+	HandlerType: (*DispatchServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "GetDispatch",
+			Handler:    _DispatchService_GetDispatch_Handler,
+		},
+		{
+			MethodName: "GetRiderDispatch",
+			Handler:    _DispatchService_GetRiderDispatch_Handler,
+		},
+		{
+			MethodName: "AcceptDispatch",
+			Handler:    _DispatchService_AcceptDispatch_Handler,
+		},
+		{
+			MethodName: "RejectDispatch",
+			Handler:    _DispatchService_RejectDispatch_Handler,
+		},
+		{
+			MethodName: "CompleteDispatch",
+			Handler:    _DispatchService_CompleteDispatch_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "oppenheimer/location/v1/location.proto",
+}

@@ -1,11 +1,12 @@
 // Package rider 是骑手的位置索引：每个骑手只留最新的一个位置，放在 Redis 里（设计文档 10a 第 6 节，ADR-0046）。
 //
-// 每个城市三个键，键名里带 {城市号} 的哈希标签：一个脚本里碰的键都属于同一个城市，以后上 Redis Cluster
+// 每个城市四个键，键名里带 {城市号} 的哈希标签：一个脚本里碰的键都属于同一个城市，以后上 Redis Cluster
 // 时它们在同一个槽里，脚本照样能跑。
 //
 //	rider:geo:{city}   GEO（有序集合）  骑手号 → 位置
 //	rider:seen:{city}  有序集合         骑手号 → 最新一次上报的时间（毫秒）
 //	rider:off:{city}   有序集合         骑手号 → 下线的时间（毫秒），只留一个过期时间那么久
+//	rider:busy:{city}  有序集合         骑手号 → 被派单占上的时间（毫秒）。只是提示，事实在 MySQL（见 busy.go）
 //
 // 三件事各是一个 Lua 脚本，在 Redis 里原子地执行：上报、下线、查附近。分成几条命令发的话，
 // 两次上报、上报和下线、上报和清理之间都能交错出“位置是新的、时间是旧的”这种对不上的状态。
@@ -48,10 +49,14 @@ var ErrUnsupportedLatitude = errors.New("rider: latitude is beyond what the loca
 
 // reportScript 是一次上报。
 //
-//	KEYS: geo, seen, off
+//	KEYS: geo, seen, off, busy
 //	ARGV: 骑手号, 经度, 纬度, 上报时间(毫秒), 过期的界线(毫秒，早于它的上报不要)
 //
-// 返回 1 表示生效，0 表示被丢掉。丢掉的三种情况，顺序有讲究：
+// 返回两位：第 0 位是这次上报生效了没有，第 1 位是骑手在不在 busy 里（有没有派给他的单，设计文档 10b 的 5.6）。
+// 第 1 位和这次上报生效与否无关：被丢掉的上报也照样告诉他有单。顺手在这里看是因为同一个脚本、同一个槽，
+// 不多一次往返；5 万名骑手不用各自去轮询 MySQL。
+//
+// 丢掉的三种情况，顺序有讲究：
 //
 //  1. 上报时间早于过期的界线：这个位置写进去也立刻算过期，不写。有了这一条，下线的标记只用留一个过期时间那么久。
 //  2. 上报时间不晚于下线的时间：这是骑手下线之前发出、路上耽搁了的上报。没有这一条，下线后晚到的一次上报
@@ -61,18 +66,20 @@ var ErrUnsupportedLatitude = errors.New("rider: latitude is beyond what the loca
 // 第 3 条让上报是幂等的：同一次上报执行两遍，第二遍被丢掉，状态不变。所以客户端库自己重试是安全的
 // （只是重试的那一次返回 0，调用方看到的 accepted 是 false，它只是个提示）。
 var reportScript = redis.NewScript(`
+local busy = 0
+if redis.call('ZSCORE', KEYS[4], ARGV[1]) then busy = 2 end
 local ts = tonumber(ARGV[4])
-if ts < tonumber(ARGV[5]) then return 0 end
+if ts < tonumber(ARGV[5]) then return busy end
 local off = redis.call('ZSCORE', KEYS[3], ARGV[1])
 if off then
-  if ts <= tonumber(off) then return 0 end
+  if ts <= tonumber(off) then return busy end
   redis.call('ZREM', KEYS[3], ARGV[1])
 end
 local seen = redis.call('ZSCORE', KEYS[2], ARGV[1])
-if seen and ts <= tonumber(seen) then return 0 end
+if seen and ts <= tonumber(seen) then return busy end
 redis.call('GEOADD', KEYS[1], ARGV[2], ARGV[3], ARGV[1])
 redis.call('ZADD', KEYS[2], ts, ARGV[1])
-return 1
+return 1 + busy
 `)
 
 // offlineScript 是骑手下线：从位置和上报时间里去掉，记下下线的时间。
@@ -88,9 +95,9 @@ redis.call('ZADD', KEYS[3], 'GT', ARGV[2], ARGV[1])
 return 1
 `)
 
-// nearbyScript 查附近在线的骑手。
+// nearbyScript 查附近在线、空闲的骑手。
 //
-//	KEYS: geo, seen
+//	KEYS: geo, seen, busy
 //	ARGV: 经度, 纬度, 半径(米), 最多几个, 过期的界线(毫秒)
 //
 // 返回若干个 {骑手号, 经度, 纬度, 上报时间}，由近到远，都是字符串（Lua 的数返回给 Redis 时小数部分会被截掉）。
@@ -101,6 +108,10 @@ return 1
 // 为什么放在脚本里而不是取回来再过滤：GEOSEARCH 的 COUNT 是在过滤之前截断的。先取最近的 N 个、
 // 回到进程里发现其中几个过期了，结果就不足 N 个，而圈里明明还有在线的骑手。脚本里发现不够时把 COUNT 翻倍重查，
 // 直到够了或者圈里的骑手取完了。清理在跑的时候过期的骑手很少，几乎总是第一轮就够。
+//
+// 被派单占着的骑手（在 busy 里的）也在这里过滤，理由相同：商圈里最近的 N 个可能全是忙的。
+// busy 只是提示（事实在 MySQL 的 riders.current_order_id），它错了不会派错单，只会让匹配多试几个候选，
+// 或者让某个骑手暂时不被查到，由对账改回来（设计文档 10b 的 5.4）。
 var nearbyScript = redis.NewScript(`
 local limit = tonumber(ARGV[4])
 local cutoff = tonumber(ARGV[5])
@@ -110,7 +121,7 @@ while true do
   local out = {}
   for _, item in ipairs(found) do
     local seen = redis.call('ZSCORE', KEYS[2], item[1])
-    if seen and tonumber(seen) >= cutoff then
+    if seen and tonumber(seen) >= cutoff and not redis.call('ZSCORE', KEYS[3], item[1]) then
       out[#out + 1] = {item[1], item[2][1], item[2][2], seen}
       if #out == limit then break end
     end
@@ -178,13 +189,24 @@ func (x *Index) TTL() time.Duration { return x.ttl }
 
 func (x *Index) keys(cityID int32) []string {
 	tag := "{" + strconv.FormatInt(int64(cityID), 10) + "}"
-	return []string{x.prefix + "rider:geo:" + tag, x.prefix + "rider:seen:" + tag, x.prefix + "rider:off:" + tag}
+	return []string{
+		x.prefix + "rider:geo:" + tag, x.prefix + "rider:seen:" + tag,
+		x.prefix + "rider:off:" + tag, x.prefix + "rider:busy:" + tag,
+	}
 }
 
 // cutoff 返回过期的界线：上报时间早于它的不算在线。
 func (x *Index) cutoff() int64 { return x.now().Add(-x.ttl).UnixMilli() }
 
-// Report 记下骑手的位置。accepted 为 false 表示这次上报被丢掉了（过期的、乱序的、重复的、下线之前发出的），不是错误。
+// Reported 是一次上报的结果。
+type Reported struct {
+	// Accepted 为 false 表示这次上报被丢掉了（过期的、乱序的、重复的、下线之前发出的），不是错误。
+	Accepted bool
+	// Busy 表示骑手在 busy 里：有一单派给了他（等他接，或者他在送）。只是提示，详情和裁决在 MySQL。
+	Busy bool
+}
+
+// Report 记下骑手的位置。
 //
 // reportedAt 是骑手端的时间，在线不在线、上报的先后都按它算，所以不能全信：
 //   - 骑手端的时钟快了一小时，他的上报时间就在一小时以后。这个位置一小时之内不会过期（人早下线了还在被派单），
@@ -192,19 +214,19 @@ func (x *Index) cutoff() int64 { return x.now().Add(-x.ttl).UnixMilli() }
 //   - 时钟慢的没有这种危害：慢得不多照常生效，慢过 TTL 的被当成过期的丢掉，这个骑手等于一直不在线，会被发现。
 //
 // 为什么不干脆用服务端收到的时间：那样乱序就分不出来了。两次上报先发的后到时，按到达时间算，旧位置会盖掉新位置。
-func (x *Index) Report(ctx context.Context, cityID int32, riderID int64, pos geo.Point, reportedAt time.Time) (accepted bool, err error) {
+func (x *Index) Report(ctx context.Context, cityID int32, riderID int64, pos geo.Point, reportedAt time.Time) (Reported, error) {
 	if pos.Lat > MaxAbsLat || pos.Lat < -MaxAbsLat {
-		return false, fmt.Errorf("%w: %v", ErrUnsupportedLatitude, pos.Lat)
+		return Reported{}, fmt.Errorf("%w: %v", ErrUnsupportedLatitude, pos.Lat)
 	}
 	if reportedAt.After(x.now().Add(x.skew)) {
-		return false, fmt.Errorf("%w: %s", ErrFutureTimestamp, reportedAt.UTC().Format(time.RFC3339Nano))
+		return Reported{}, fmt.Errorf("%w: %s", ErrFutureTimestamp, reportedAt.UTC().Format(time.RFC3339Nano))
 	}
 	n, err := reportScript.Run(ctx, x.rdb, x.keys(cityID),
 		riderID, formatCoord(pos.Lng), formatCoord(pos.Lat), reportedAt.UnixMilli(), x.cutoff()).Int()
 	if err != nil {
-		return false, fmt.Errorf("report rider location: %w", err)
+		return Reported{}, fmt.Errorf("report rider location: %w", err)
 	}
-	return n == 1, nil
+	return Reported{Accepted: n&1 != 0, Busy: n&2 != 0}, nil
 }
 
 // SetOffline 让骑手下线：立刻从索引里去掉，并且让下线之前发出的上报不再生效。骑手本来就不在线时也成功。
@@ -213,7 +235,7 @@ func (x *Index) Report(ctx context.Context, cityID int32, riderID int64, pos geo
 // 骑手端慢的话，下线后马上再上线，头几次上报会被当成“下线之前的”丢掉；骑手端快的话，下线之前最后几秒发出的上报
 // 晚到时不会被挡住，他会在索引里多留到过期。
 func (x *Index) SetOffline(ctx context.Context, cityID int32, riderID int64) error {
-	if err := offlineScript.Run(ctx, x.rdb, x.keys(cityID), riderID, x.now().UnixMilli()).Err(); err != nil {
+	if err := offlineScript.Run(ctx, x.rdb, x.keys(cityID)[:3], riderID, x.now().UnixMilli()).Err(); err != nil {
 		return fmt.Errorf("set rider offline: %w", err)
 	}
 	return nil
@@ -236,12 +258,13 @@ type Hit struct {
 // 按原样的半径去查，离圆周最后那几米的骑手会被 Redis 判在圈外。放大千分之一盖住这个差别，再加 1 米盖住坐标压缩的误差。
 func searchRadius(radiusM float64) float64 { return radiusM*1.001 + 1 }
 
-// Nearby 返回以 center 为圆心、radiusM 以内在线的骑手，由近到远，最多 limit 个。
+// Nearby 返回以 center 为圆心、radiusM 以内在线、没被派单占着的骑手，由近到远，最多 limit 个。
 func (x *Index) Nearby(ctx context.Context, cityID int32, center geo.Point, radiusM float64, limit int) ([]Hit, error) {
 	if center.Lat > MaxAbsLat || center.Lat < -MaxAbsLat {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupportedLatitude, center.Lat)
 	}
-	raw, err := nearbyScript.Run(ctx, x.rdb, x.keys(cityID)[:2],
+	keys := x.keys(cityID)
+	raw, err := nearbyScript.Run(ctx, x.rdb, []string{keys[0], keys[1], keys[3]},
 		formatCoord(center.Lng), formatCoord(center.Lat), formatCoord(searchRadius(radiusM)), limit, x.cutoff()).Slice()
 	if err != nil {
 		return nil, fmt.Errorf("nearby riders: %w", err)
@@ -300,7 +323,7 @@ func parseHit(item any) (Hit, error) {
 // 它只管不让键无限地变大：在线不在线由 Nearby 在查询时判断，这里晚一点、漏一轮都不影响结果。
 // 每个实例都可以跑，不用选主：删的是“上报时间早于界线的”，谁删都一样，重复删什么也不会发生。
 func (x *Index) Sweep(ctx context.Context, cityID int32) (removed int, err error) {
-	keys := x.keys(cityID)
+	keys := x.keys(cityID)[:3]
 	for {
 		n, err := sweepScript.Run(ctx, x.rdb, keys, x.cutoff(), sweepBatch).Int()
 		if err != nil {

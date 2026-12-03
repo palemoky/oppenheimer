@@ -50,7 +50,8 @@ func newFixture(t *testing.T) *fixture {
 // report 上报一次，上报时间是时钟的当前时间加 offset。
 func (f *fixture) report(city int32, id int64, pos geo.Point, offset time.Duration) bool {
 	f.t.Helper()
-	ok, err := f.idx.Report(f.t.Context(), city, id, pos, f.clock.Now().Add(offset))
+	res, err := f.idx.Report(f.t.Context(), city, id, pos, f.clock.Now().Add(offset))
+	ok := res.Accepted
 	if err != nil {
 		f.t.Fatalf("Report(rider %d): %v", id, err)
 	}
@@ -454,7 +455,8 @@ func TestConcurrentReportsKeepTheNewestPosition(t *testing.T) {
 		wg.Go(func() {
 			for j := range ch {
 				at := base.Add(time.Duration(j.seq) * 50 * time.Millisecond)
-				ok, err := f.idx.Report(t.Context(), 1, j.rider, posAt(j.rider, j.seq), at)
+				res, err := f.idx.Report(t.Context(), 1, j.rider, posAt(j.rider, j.seq), at)
+				ok := res.Accepted
 				if err != nil {
 					t.Error(err)
 					return
@@ -556,5 +558,84 @@ func TestConcurrentReportsOfflineAndSweepKeepTheKeysConsistent(t *testing.T) {
 	}
 	if hits := f.nearby(1, 10000, 100); int64(len(hits)) != n {
 		t.Errorf("%d riders in the index after sweep but Nearby finds %d", n, len(hits))
+	}
+}
+
+// 忙的骑手（rider:busy）不被查出来，而且和过期的过滤一样不让结果短缺：最近的几个都忙时，后面空闲的补上来。
+func TestNearbySkipsBusyRiders(t *testing.T) {
+	f := newFixture(t)
+	for id := int64(1); id <= 10; id++ {
+		f.report(1, id, geo.Offset(center, float64(100*id), 0), 0)
+	}
+	// 最近的 6 个都忙。
+	for id := int64(1); id <= 6; id++ {
+		if err := f.idx.SetBusy(t.Context(), 1, id, f.clock.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hits := f.nearby(1, 5000, 3)
+	if len(hits) != 3 || hits[0].RiderID != 7 || hits[1].RiderID != 8 || hits[2].RiderID != 9 {
+		t.Fatalf("nearby with the six closest riders busy = %v, want riders 7, 8, 9", hits)
+	}
+	// 另一个城市的 busy 是另一个键。
+	f.report(2, 1, center, 0)
+	if hits := f.nearby(2, 1000, 5); len(hits) != 1 {
+		t.Errorf("rider 1 of city 2 is hidden by the busy mark of city 1: %v", hits)
+	}
+	if err := f.idx.ClearBusy(t.Context(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if hits := f.nearby(1, 5000, 1); len(hits) != 1 || hits[0].RiderID != 1 {
+		t.Errorf("after clearing the mark: %v, want rider 1", hits)
+	}
+	// 清两遍、清一个不在里面的都成功。
+	if err := f.idx.ClearBusy(t.Context(), 1, 1); err != nil {
+		t.Errorf("clearing twice: %v", err)
+	}
+}
+
+// 上报的应答带着“有没有派给你的单”，和这次上报生效与否无关。
+func TestReportTellsTheRiderAboutADispatch(t *testing.T) {
+	f := newFixture(t)
+	report := func(offset time.Duration) rider.Reported {
+		t.Helper()
+		res, err := f.idx.Report(t.Context(), 1, 1, center, f.clock.Now().Add(offset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := report(0); !res.Accepted || res.Busy {
+		t.Errorf("first report: %+v, want accepted and not busy", res)
+	}
+	if err := f.idx.SetBusy(t.Context(), 1, 1, f.clock.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if res := report(time.Second); !res.Accepted || !res.Busy {
+		t.Errorf("report while busy: %+v, want accepted and busy", res)
+	}
+	// 重复的、过期的上报被丢掉，但照样告诉他有单。
+	if res := report(time.Second); res.Accepted || !res.Busy {
+		t.Errorf("duplicate report while busy: %+v, want dropped and busy", res)
+	}
+	if res := report(-time.Hour); res.Accepted || !res.Busy {
+		t.Errorf("stale report while busy: %+v, want dropped and busy", res)
+	}
+	// 下线不改变忙不忙：手里的单还在。清理也不碰 busy。
+	if err := f.idx.SetOffline(t.Context(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.idx.Sweep(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Minute)
+	if res := report(0); !res.Accepted || !res.Busy {
+		t.Errorf("report after going offline and back: %+v, want accepted and busy", res)
+	}
+	if err := f.idx.ClearBusy(t.Context(), 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if res := report(time.Second); res.Busy {
+		t.Errorf("report after the dispatch ended: %+v, want not busy", res)
 	}
 }

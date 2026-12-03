@@ -7,6 +7,7 @@ require (
 	github.com/palemoky/oppenheimer/api v0.0.0
 	github.com/palemoky/oppenheimer/pkg v0.0.0
 	github.com/palemoky/oppenheimer/services/inventory v0.0.0
+	github.com/palemoky/oppenheimer/services/location v0.0.0
 	github.com/palemoky/oppenheimer/services/order v0.0.0
 	github.com/palemoky/oppenheimer/services/orderindex v0.0.0
 	github.com/palemoky/oppenheimer/services/payment v0.0.0
@@ -60,3 +61,5 @@ replace (
 	github.com/palemoky/oppenheimer/services/orderindex => ../orderindex
 	github.com/palemoky/oppenheimer/services/payment => ../payment
 )
+
+replace github.com/palemoky/oppenheimer/services/location => ../location

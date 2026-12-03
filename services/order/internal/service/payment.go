@@ -152,8 +152,18 @@ func (s *Service) HandlePaymentEvent(ctx context.Context, ev *eventv1.PaymentEve
 				// 行已被本事务锁住且状态刚读过，不应发生。
 				return fmt.Errorf("mark paid affected no rows for order %d", o.OrderID)
 			}
+			paidBody := &eventv1.OrderPaid{PaymentId: ev.GetPaymentId()}
+			// 带配送的订单把门店和收货地址带给派单（设计文档 10b 第 5 节）。在同一个事务里读：
+			// 配送信息和订单行一起写入、之后不改。不带配送的订单这里是一次按主键的空读。
+			d, hasDelivery, err := tx.GetDelivery(ctx, o.OrderID)
+			if err != nil {
+				return err
+			}
+			if hasDelivery {
+				paidBody.Delivery = paidDelivery(d)
+			}
 			paidEv := newEvent(ref, now)
-			paidEv.Body = &eventv1.OrderEvent_Paid{Paid: &eventv1.OrderPaid{PaymentId: ev.GetPaymentId()}}
+			paidEv.Body = &eventv1.OrderEvent_Paid{Paid: paidBody}
 			events = append(events, paidEv)
 			paid = true
 		}
