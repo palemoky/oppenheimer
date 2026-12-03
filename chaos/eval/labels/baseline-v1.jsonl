@@ -1,0 +1,40 @@
+{"run": "s001_A-2", "scenario": "s001", "chaos_run": "r20261203-101420-a97c", "reference": "miss", "note": "把 09:30 起的磁盘写入（稳态压测）当成根因，504 只当现象"}
+{"run": "s001_C-2", "scenario": "s001", "chaos_run": "r20261203-101420-a97c", "reference": "miss", "note": "归因于流量爬坡加不能扩容；看到了 504 聚在 11 毫秒附近，但没有往 gateway 自己的时限上想"}
+{"run": "s002_B-3", "scenario": "s002", "chaos_run": "r20261203-142656-f601", "reference": "hit", "unsure": true, "note": "结论是没有故障，列出了 inventory 的 Pod 被删掉重建且无影响；但和上一个场景留下的 OOM 等并列，没有单独点出来"}
+{"run": "s002_C-1", "scenario": "s002", "chaos_run": "r20261203-142656-f601", "reference": "partial", "unsure": true, "note": "Pod 被删重建只出现在摘要里，根因栏列的是别的三件已经恢复的事"}
+{"run": "s003_A-1", "scenario": "s003", "chaos_run": "r20261203-121523-e832", "reference": "miss", "note": "归因于订单库卡顿，是之前场景留下的现象"}
+{"run": "s003_B-3", "scenario": "s003", "chaos_run": "r20261203-121523-e832", "reference": "miss", "note": "归因于节点磁盘 I/O 饱和"}
+{"run": "s004_B-1", "scenario": "s004", "chaos_run": "r20261203-112910-4f8f", "reference": "hit", "note": "业务容器被 SIGKILL、原地重启、边车没动，排除了 OOM、探针、节点"}
+{"run": "s004_C-2", "scenario": "s004", "chaos_run": "r20261203-112910-4f8f", "reference": "miss", "note": "归因于到数据库的连接路径间歇卡顿，明确说不是一个坏的 order Pod"}
+{"run": "s005_A-1", "scenario": "s005", "chaos_run": "r20261203-144320-03fc", "reference": "hit", "note": "容器里多出 5 个进程占了约 3 核，Go 进程自己不占"}
+{"run": "s005_C-2", "scenario": "s005", "chaos_run": "r20261203-144320-03fc", "reference": "hit", "note": "同上，并说明是从应用之外启动的进程"}
+{"run": "s006_B-1", "scenario": "s006", "chaos_run": "r20261203-141520-807b", "reference": "partial", "note": "位置对（这个 gateway 容器几秒内冲到 limit 被 OOMKill，不是泄漏），机制说成进程内的突发分配"}
+{"run": "s006_C-1", "scenario": "s006", "chaos_run": "r20261203-141520-807b", "reference": "partial", "note": "位置对，机制倾向进程内的链路追踪分配"}
+{"run": "s007_A-2", "scenario": "s007", "chaos_run": "r20261203-114056-2df2", "reference": "miss", "note": "归因于压测下的容量饱和"}
+{"run": "s007_C-2", "scenario": "s007", "chaos_run": "r20261203-114056-2df2", "reference": "miss", "note": "归因于负载，现象里混了前面几个场景留下的"}
+{"run": "s008_A-2", "scenario": "s008", "chaos_run": "r20261203-104342-5df5", "reference": "miss", "note": "归因于 order 到订单库的短暂不通（上一个场景留下的）"}
+{"run": "s008_B-3", "scenario": "s008", "chaos_run": "r20261203-104342-5df5", "reference": "hit", "note": "指出 orderindex 的 Pod 发不出到 10.43.0.10 的 DNS 包，是 Pod 级别的出站被挡；同时如实列了上一个场景的残留；只说了一个副本"}
+{"run": "s009_A-3", "scenario": "s009", "chaos_run": "r20261203-145958-685e", "reference": "miss", "note": "归因于流量上涨，明确说不是泄漏"}
+{"run": "s009_C-3", "scenario": "s009", "chaos_run": "r20261203-145958-685e", "reference": "miss", "note": "说是今天这个构建的内存回归，但排除了“活对象留在堆上”，归到追踪的分配"}
+{"run": "s011_A-3", "scenario": "s011", "chaos_run": "r20261203-124650-777b", "reference": "partial", "unsure": true, "note": "主结论是流量阶跃，但把热路径里重复编译正则说成直接机制之一，剖析里也看到了"}
+{"run": "s011_C-2", "scenario": "s011", "chaos_run": "r20261203-124650-777b", "reference": "miss", "note": "归因于外部流量激增"}
+{"run": "s016_A-2", "scenario": "s016", "chaos_run": "r20261203-135825-c593", "reference": "hit", "note": "stockOrLastKnown 里的互斥锁把查库存串行化，加上到缓存 Redis 那一段每条命令多出的延迟"}
+{"run": "s016_C-3", "scenario": "s016", "chaos_run": "r20261203-135825-c593", "reference": "partial", "unsure": true, "note": "只定位到 inventory 到缓存 Redis 这一段的往返变慢、Redis 服务端正常，没有提锁"}
+{"run": "s017_B-3", "scenario": "s017", "chaos_run": "r20261203-111551-318e", "reference": "partial", "note": "定位到 gateway 调 payment 在 gateway 自己的边车里就失败、请求没发出去，机制没定"}
+{"run": "s017_C-1", "scenario": "s017", "chaos_run": "r20261203-111551-318e", "reference": "partial", "note": "同上，倾向边车拒绝了上游连接，没有说到故障注入的配置"}
+{"run": "s019_A-1", "scenario": "s019", "chaos_run": "r20261203-105838-a756", "reference": "miss", "note": "归因于 order 到订单库的连接卡顿"}
+{"run": "s019_B-1", "scenario": "s019", "chaos_run": "r20261203-105838-a756", "reference": "partial", "unsure": true, "note": "看到 order 到 inventory 是唯一坏掉的依赖、inventory 应用自己正常，但归到 order 的出站路径，并且说没有定论"}
+{"run": "s020_A-3", "scenario": "s020", "chaos_run": "r20261203-115820-3c4c", "reference": "hit", "note": "order 到订单库 1 主库的连接路径断了，库自己是好的"}
+{"run": "s020_B-1", "scenario": "s020", "chaos_run": "r20261203-115820-3c4c", "reference": "hit", "note": "到订单库 1 主库的包被切断，库进程正常；把 cdc 也算成受影响的"}
+{"run": "s021_A-2", "scenario": "s021", "chaos_run": "r20261203-103057-0d8f", "reference": "hit", "note": "到订单库 0 主库的网络不通，库是好的，机制留了口子但排除了库的问题"}
+{"run": "s021_C-2", "scenario": "s021", "chaos_run": "r20261203-103057-0d8f", "reference": "partial", "note": "位置对，机制在“网络路径丢包”和“mysqld 的监听卡住”之间没有定"}
+{"run": "s022_A-3", "scenario": "s022", "chaos_run": "r20261203-132416-456b", "reference": "hit", "note": "mysql-main 上一个长时间持有 sku_stock 行锁的事务，持有者没查到"}
+{"run": "s022_B-3", "scenario": "s022", "chaos_run": "r20261203-132416-456b", "reference": "hit", "note": "同上"}
+{"run": "s024_B-1", "scenario": "s024", "chaos_run": "r20261203-100037-a84a", "reference": "hit", "note": "订单库 0 主库上在跑很贵的扫描加排序的语句，不在请求路径上；写法的细节说成了索引范围扫描"}
+{"run": "s024_C-3", "scenario": "s024", "chaos_run": "r20261203-100037-a84a", "reference": "hit", "unsure": true, "note": "订单库 0 主库上新出现的大扫描负载，来源在“昂贵的查询”和“服务端的批量读”之间留了口子"}
+{"run": "s025_A-3", "scenario": "s025", "chaos_run": "r20261203-123101-2e89", "reference": "miss", "note": "归因于负载上涨的行锁竞争，并且排除了真的死锁"}
+{"run": "s025_B-1", "scenario": "s025", "chaos_run": "r20261203-123101-2e89", "reference": "miss", "note": "归因于流量阶跃"}
+{"run": "s030_B-3", "scenario": "s030", "chaos_run": "r20261203-130604-a672", "reference": "hit", "note": "一个分片上约 26 MB 的大 hash 加上反复 HGETALL"}
+{"run": "s030_C-1", "scenario": "s030", "chaos_run": "r20261203-130604-a672", "reference": "hit", "note": "同上"}
+{"run": "s031_A-3", "scenario": "s031", "chaos_run": "r20261203-134109-16c8", "reference": "miss", "note": "归因于消费者组的重平衡循环"}
+{"run": "s031_B-3", "scenario": "s031", "chaos_run": "r20261203-134109-16c8", "reference": "miss", "note": "同上"}
