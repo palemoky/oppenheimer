@@ -14,45 +14,45 @@
 | | |
 |---|---|
 | 阶段 | **6a（诊断 Agent 的评测）**。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6a`，PR #28，推到了 `93b5411`（CI 全过）。之后的改动没有提交，清单在“上次做到哪”；提交时只 add 自己的文件 |
+| 分支 | `phase-6a`，PR #28，推到了 `2985525`（CI 全过）。之后的文档改动没有提交；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
-| 没做的 | 基线（动集群，要先问主人）；判分器的一致率在基线之后补标约 40 份再跑一次。判分器第一批（93%）和 e2e 里的走通 2026-12-03 做完了 |
+| 没做的 | 判分器的第二批校验（从基线的报告里补标约 40 份，不动集群）。基线 2026-12-03 跑完了，数是初步的 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063，原来在分支上叫 0047）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-03 约 05:10 UTC。**
+**写于 2026-12-03 约 16:35 UTC。**
 
-- **判分器一致率的第一批过线**（04:34 UTC）：28 份里“命中 / 不是命中”93%，只偏严不偏松；同一份判两遍类别不同的约一成。数在[计划文件](plan/phase-6-agent.md) 6a“判分器先被评测”下面。已提交推送（`93b5411`，PR #28 的 CI 全过）。
-- **流水线在 `oppenheimer-e2e` 里走通了**（主人 12-03 同意；04:50 到 05:02 UTC，场景 s002，三个诊断进程并发）：注入、找运行号、提问、并发诊断、恢复、对账、`judge`、`report` 整条链都通，没有改脚本。e2e 那一套做完删了。过程和碰到的三件事在计划文件 6a“走通”那一项下面。
-- **三个 Dockerfile 漏了新模块**：`retrieval`、`services/location` 合进 `main` 之后，`deploy/docker/` 下三个 Dockerfile 的依赖层没有复制它们的 `go.mod`，镜像构建直接失败。本分支修了，**`main` 上还是坏的**，这个修正合回去之前别的分支构建镜像都会撞上。
-- **基线挂了定时，正在等**（05:21 UTC 起的后台进程，不依赖会话）：`tmp/agent-eval/baseline-v1-launch.sh`，进程号在同目录的 `.pid`，日志 `tmp/agent-eval/baseline-v1-launch.log`。它 09:25 UTC 备 SKU 13946 到 13965（各 8 万）、起 8 小时稳态压测，预热够并过了 10:00 UTC 之后先做一次稳态检查，再 `agent-eval.sh run --pass baseline-v1`，跑完停压测。做法、顺序、估时登记在计划文件 6a 的基线那一项。**接手时先看日志和 `make agent-eval-status PASS=baseline-v1`、`scripts/cluster/chaos-run.sh status`**；要放弃：杀掉那个进程（它的 trap 会恢复进行中的注入），再 `make chaos-steady ARGS=stop`。**09:25 UTC 之后本机不跑测试、lint、构建。** 跑完 SKU 下次从 13966 起。
-- **没有提交的**：`docs/plan/phase-6-agent.md`、本文件（登记基线的做法）。其余的都提交推送了（`925dfc5`）。
-- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；参照标注只有 28 份（`chaos/eval/labels/history-v1.jsonl`），基线之后从开发集再标约 40 份。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
+- **基线跑完了**（10:00 到 16:12 UTC，一口气，无人值守）：开发集 20 个场景全部 `recovered`，180 份报告都交了，对账全是 0，压测停了。`judge` 和 `report` 也跑了（判分器 v1）。**初步的数**：A（基线）按运行命中 32%，B 35%，C 33%，按场景成对比三者分不出高下；A 有三分之二的报告撞 25 轮上限截断。表和几条观察在[计划文件](plan/phase-6-agent.md) 6a 基线那一项下面，明细在 `chaos/eval/runs/baseline-v1/`（不入库，主人盲测前不读）。
+- **这些数还不能当结论**：判分器只在 28 份（提示词就是对着它们调的）上过了九成。要从这一轮开发集的报告里按场景分层再标约 40 份，`agree` 也过九成才算数。
+- 之前做完的：判分器一致率第一批 93%；流水线在 e2e 里走通；三个 Dockerfile 漏新模块的修正合进了 `main`（PR #29）。
+- **没有提交的**：`docs/plan/phase-6-agent.md`、本文件、`docs/progress/phase-6.md`（基线的结果和 SKU 号的更正）。`phase-6a` 推到了 `2985525`（PR #28，CI 全过），还没有合 `main`（`main` 上多一个 PR #29 的合并提交，内容本分支已有）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
+- 可能有另一个会话在做阶段 10（主人 12-03 问过）：它应该在单独的 worktree 或 MacBook 上，不改本文件。
 
 ## 等主人定的
 
-1. （定了，见下面“主人已经定了的”）基线怎么排。
-2. PR #29（Dockerfile 的修正，从 `main` 单独开的分支 `fix-docker-go-work-modules`）等主人合；同一个提交也在 `phase-6a` 上（`fc976c1`）。
+没有在等的。基线之后要定的会是 6b 先改什么（轮数、巡检问题怎么查、把握怎么报），等第二批校验过了再提。
 
 主人已经定了的：
 
-- **基线今晚一口气跑完**（12-03）：无人值守，09:25 UTC 起压测，10:00 UTC 起依次跑 20 个场景，约 16:00 UTC 结束。
 - 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
+- 基线一口气跑完（12-03，已经做了）。
 - 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
 - 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
 - 拐点以上比原来差先记着；入口 Envoy 的替身差 5m 不专门去挤。
 
 ## 下一步
 
-1. 看基线跑得怎么样（见“上次做到哪”的接手方法）。中途停了的：`state` 是 `failed-recover` 或者停在中间的场景，先确认集群干净再带 `REDO=1` 续跑，注意高峰价时段和压测还在不在（8 小时到 17:25 UTC 自己结束）。
-2. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`（命令在计划文件），然后 `agent eval report`。判分器两遍不一致约一成，汇总时要处理（多判几遍取多数，或者算进误差）。
-3. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
-4. 盲测（推后）。
+1. **补标约 40 份**（不动集群，主会话做，不下放）：从 `chaos/eval/runs/baseline-v1/` 按场景分层抽（每个场景 2 份，三个变体都要有），对着 `chaos/scenarios/<编号>/truth.md` 读报告和关键步骤，四选一并写明拿不准的；**标的时候不看判分器给的结果**。写成 `chaos/eval/labels/baseline-v1.jsonl`（格式同 `history-v1.jsonl`），再跑 `agent eval agree`（参数见 `-h`；低谷价是 UTC 工作日 04:00 到 06:00、10:00 到次日 01:00，周末全天；`DEEPSEEK_API_KEY` 从 `.env` 导出）。过九成：勾掉计划里“判分器先被评测”和“基线”两项，主人抽查。不过：改 `internal/judge/prompt.md`、升 `judge.Version`，两批都重跑，再 `judge -rejudge` 和 `report`。
+2. 判分器两遍不一致约一成，汇总时怎么处理（多判几遍取多数，或者算进误差）要在出正式的数之前定。
+3. 阶段 4 留下、要等发压顺带做的四件（量 A3 等，见 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)）**这次基线没有顺带做**；这 6 小时的压测数据还在 Prometheus 里，能从指标回看的可以回看，其余的等下一次发压。
+4. 6a 做完后写 6b 先改什么的提议。
+5. 盲测（推后）。
 
 ## 集群现在
 
-**2026-12-03 00:55 UTC 看的；05:04 UTC 走通之后看过：`oppenheimer` 里 15 个 Pod 在跑（另有 7 个跑完的 Job），只有 Watchdog 在响。这次会话只动过 `oppenheimer-e2e`（起了一套、对 s002 注入一次、删了），`oppenheimer` 没有改；共用的中间件里 `e2e_*` 库、topic、键都清了。**
+**2026-12-03 00:55 UTC 看的；16:27 UTC 基线结束后看过：三个节点 Ready，`oppenheimer` 里 16 个 Pod 在跑（order 有一个重启过一次，是 s004 的预期结果），只有 Watchdog 在响，没有进行中的实验，没有残留的 chaos 对象。基线的 20 次注入都恢复了；下面各条是基线之前的状态，被注入动过又恢复的部分（Pod 的年龄、可能的主从角色）没有逐条重新核对。**
 
 - 三个节点 Ready（`k3s-agent-1` 15 GiB）。探针起着，压测停了，对账的两个 CronJob 恢复了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有告警在响（SLO 的中档、慢档燃烧告警可能还要响一阵）。没有进行中的故障实验。`kafka-dual-0` 12-02 13:17 起是新的 Pod（V4 删过三次）。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
@@ -60,7 +60,7 @@
 - **Redis**：闸门主库是 `redis-gate-1`（K6a 切过去的，没有回切）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库 3、4、5 分在三个节点（K6c 之后换过主）。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0；`service-deferrable` 这个类删了。
 - `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
-- **SKU 下次从 13946 起。**
+- **SKU 下次从 13986 起。**
 - Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
