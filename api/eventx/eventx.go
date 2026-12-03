@@ -177,3 +177,30 @@ func UnmarshalOrderCloseDue(value []byte) (*eventv1.OrderCloseDue, error) {
 	}
 	return m, nil
 }
+
+// TopicDispatchEvents 是派单事件的 topic 的基础名（设计文档 10b 的 5.7）。
+const TopicDispatchEvents = "dispatch.events"
+
+// GroupLocationOrderEvents 是 location 里的派单消费 order.events 的消费者组的基础名。
+const GroupLocationOrderEvents = "location.order-events"
+
+// MarshalDispatchEvent 序列化 DispatchEvent，返回消息的 key（订单号）和 value。
+func MarshalDispatchEvent(ev *eventv1.DispatchEvent) (key, value []byte, err error) {
+	if ev.GetOrderId() <= 0 {
+		return nil, nil, errors.New("eventx: dispatch event without order_id")
+	}
+	value, err = proto.Marshal(ev)
+	if err != nil {
+		return nil, nil, fmt.Errorf("eventx: marshal dispatch event: %w", err)
+	}
+	return OrderKey(ev.GetOrderId()), value, nil
+}
+
+// UnmarshalDispatchEvent 反序列化 DispatchEvent。
+func UnmarshalDispatchEvent(value []byte) (*eventv1.DispatchEvent, error) {
+	ev := &eventv1.DispatchEvent{}
+	if err := proto.Unmarshal(value, ev); err != nil {
+		return nil, fmt.Errorf("eventx: unmarshal dispatch event: %w", err)
+	}
+	return ev, nil
+}

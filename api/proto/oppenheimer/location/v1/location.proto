@@ -82,6 +82,8 @@ message CheckDeliveryResponse {
   bool deliverable = 1;
   // 作出判断时用的配送范围的版本。排查“为什么这一单被接了”时对得上是哪一版范围。
   int64 zone_version = 2;
+  // 这家门店所属的商家。下单时 order 拿它和商品所在的商家比（设计文档 10b 的 4.3）。
+  int64 merchant_id = 3;
 }
 
 message ReportRiderLocationRequest {
@@ -97,6 +99,10 @@ message ReportRiderLocationRequest {
 message ReportRiderLocationResponse {
   // false：已有一个时间戳不比这次旧的位置，这次上报被丢掉了。
   bool accepted = 1;
+  // true：有一单派给了这名骑手（等他接，或者他正在送）。骑手端看到它就调 DispatchService.GetRiderDispatch 取详情。
+  // 它是从位置索引里顺手读出来的提示，和 accepted 无关，可能比实际情况晚或者早几秒：
+  // 以 GetRiderDispatch 的答复为准（设计文档 10b 的 5.6）。
+  bool has_dispatch = 2;
 }
 
 message SetRiderOfflineRequest {
@@ -127,3 +133,110 @@ message RiderHit {
 message NearbyRidersResponse {
   repeated RiderHit riders = 1;
 }
+
+// DispatchService 是派单：订单付款后派给门店附近的一名骑手，等他接单、送达（设计文档 10b 第 5 节，ADR-0064）。
+// 派单由 order.events 的 paid 事件触发，没有“创建派单”的接口。它和 LocationService 在同一个进程里，
+// 接口分开是为了以后拆出去时只搬实现。
+//
+// 一笔订单一条派单，派单号就是订单号。状态：
+//
+//   PENDING ──▶ OFFERED ──▶ ACCEPTED ──▶ DELIVERED
+//      ▲           │
+//      └───────────┘  骑手拒绝，或者 15 秒没有答复：轮次（attempt）加一，重新找骑手
+//   PENDING ──▶ FAILED    付款后 10 分钟还没有人接
+//
+// 骑手的三个动作（接单、拒绝、送达）都幂等：同一个骑手对同一轮重复调用得到同样的结果。
+// 它们共同的错误：
+//   FAILED_PRECONDITION  reason=DISPATCH_NOT_OFFERED   这一单现在不是“这一轮派给了这名骑手”的状态：
+//                                                      已经超时改派、派给了别人、轮次不对，或者没有这一单。
+//                                                      骑手端应当丢掉手里的这一单，重新调 GetRiderDispatch。
+service DispatchService {
+  // GetDispatch 返回一笔订单的配送进展。user_id 不是下单的人时和没有这一单是同一个答案。
+  //
+  // 错误：
+  //   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
+  rpc GetDispatch(GetDispatchRequest) returns (GetDispatchResponse);
+
+  // GetRiderDispatch 返回骑手手里的那一单（等他接的，或者他正在送的）。没有时 dispatch 为空，不是错误。
+  rpc GetRiderDispatch(GetRiderDispatchRequest) returns (GetRiderDispatchResponse);
+
+  // AcceptDispatch 是骑手接单（OFFERED → ACCEPTED）。
+  rpc AcceptDispatch(AcceptDispatchRequest) returns (AcceptDispatchResponse);
+
+  // RejectDispatch 是骑手拒绝（OFFERED → PENDING，重新找骑手，不再找他）。
+  rpc RejectDispatch(RejectDispatchRequest) returns (RejectDispatchResponse);
+
+  // CompleteDispatch 是骑手送达（ACCEPTED → DELIVERED），之后他可以接下一单。
+  rpc CompleteDispatch(CompleteDispatchRequest) returns (CompleteDispatchResponse);
+}
+
+enum DispatchStatus {
+  DISPATCH_STATUS_UNSPECIFIED = 0;
+  DISPATCH_STATUS_PENDING = 1;
+  DISPATCH_STATUS_OFFERED = 2;
+  DISPATCH_STATUS_ACCEPTED = 3;
+  DISPATCH_STATUS_DELIVERED = 4;
+  DISPATCH_STATUS_FAILED = 5;
+}
+
+// Dispatch 是一条派单。
+message Dispatch {
+  int64 order_id = 1;
+  int64 store_id = 2;
+  DispatchStatus status = 3;
+  // 第几轮派单，从 1 开始。骑手的三个动作都要带上它读到的这个数。
+  int32 attempt = 4;
+  // OFFERED、ACCEPTED、DELIVERED 时是骑手号，其余为 0。
+  int64 rider_id = 5;
+  // OFFERED 时骑手接单的截止时间（毫秒时间戳），其余为 0。
+  int64 offer_expire_at_ms = 6;
+  // FAILED 时的原因码，例如 NO_RIDER。
+  string fail_reason = 7;
+  int64 created_at_ms = 8;
+  int64 updated_at_ms = 9;
+  // 门店和收货地址的位置。只在 GetRiderDispatch 的答复里有（骑手要知道去哪取、送到哪）；
+  // GetDispatch 不带：收货地址是用户自己的，没必要再发回去，少一处出现就少一处泄露。
+  Point store_position = 10;
+  Point destination = 11;
+}
+
+message GetDispatchRequest {
+  int64 order_id = 1;
+  int64 user_id = 2;
+}
+
+message GetDispatchResponse {
+  Dispatch dispatch = 1;
+}
+
+message GetRiderDispatchRequest {
+  int64 rider_id = 1;
+}
+
+message GetRiderDispatchResponse {
+  // 骑手空闲时为空。
+  Dispatch dispatch = 1;
+}
+
+message AcceptDispatchRequest {
+  int64 order_id = 1;
+  int64 rider_id = 2;
+  int32 attempt = 3;
+}
+
+message AcceptDispatchResponse {}
+
+message RejectDispatchRequest {
+  int64 order_id = 1;
+  int64 rider_id = 2;
+  int32 attempt = 3;
+}
+
+message RejectDispatchResponse {}
+
+message CompleteDispatchRequest {
+  int64 order_id = 1;
+  int64 rider_id = 2;
+}
+
+message CompleteDispatchResponse {}

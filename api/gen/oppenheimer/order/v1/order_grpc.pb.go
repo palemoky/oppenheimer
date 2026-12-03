@@ -45,6 +45,12 @@ type OrderServiceClient interface {
 	//   FAILED_PRECONDITION  reason=PURCHASE_LIMIT_EXCEEDED 超出该 SKU 的每人限购数量
 	//   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED  同一幂等键对应的请求内容不同
 	//   UNAVAILABLE                                          Redis 或 Kafka 暂不可用，本次没有受理；用同一幂等键重试
+	//
+	// 带 delivery 的请求在受理之前先问 location 收货地址在不在门店的配送范围里（设计文档 10b 第 4 节）：
+	//   NOT_FOUND            reason=STORE_NOT_FOUND         门店不存在，或者没有配送范围
+	//   FAILED_PRECONDITION  reason=OUT_OF_DELIVERY_RANGE   收货地址不在门店的配送范围里
+	// location 问不到（不可用、超时）或者校验被关掉时照常受理，订单上记着“没有校验”。
+	// 门店不属于商品所在的商家要到预占之后才知道：订单置为 FAILED，原因 STORE_MERCHANT_MISMATCH。
 	SubmitOrder(ctx context.Context, in *SubmitOrderRequest, opts ...grpc.CallOption) (*SubmitOrderResponse, error)
 	// GetOrder 查询订单。订单不属于该用户时等同于不存在。
 	//
@@ -136,6 +142,12 @@ type OrderServiceServer interface {
 	//   FAILED_PRECONDITION  reason=PURCHASE_LIMIT_EXCEEDED 超出该 SKU 的每人限购数量
 	//   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED  同一幂等键对应的请求内容不同
 	//   UNAVAILABLE                                          Redis 或 Kafka 暂不可用，本次没有受理；用同一幂等键重试
+	//
+	// 带 delivery 的请求在受理之前先问 location 收货地址在不在门店的配送范围里（设计文档 10b 第 4 节）：
+	//   NOT_FOUND            reason=STORE_NOT_FOUND         门店不存在，或者没有配送范围
+	//   FAILED_PRECONDITION  reason=OUT_OF_DELIVERY_RANGE   收货地址不在门店的配送范围里
+	// location 问不到（不可用、超时）或者校验被关掉时照常受理，订单上记着“没有校验”。
+	// 门店不属于商品所在的商家要到预占之后才知道：订单置为 FAILED，原因 STORE_MERCHANT_MISMATCH。
 	SubmitOrder(context.Context, *SubmitOrderRequest) (*SubmitOrderResponse, error)
 	// GetOrder 查询订单。订单不属于该用户时等同于不存在。
 	//
