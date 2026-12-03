@@ -16,7 +16,7 @@
 | 阶段 | **6a（诊断 Agent 的评测）**。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
 | 分支 | `phase-6a`（从合了 PR #27 的 `main` 建的，`012eb1b`）。**这次会话的改动全部没有提交**（主人没有要求）；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
-| 没做的 | 判分器的一致率（等低谷价）、在 e2e 里走通一个场景、基线（后两件动集群，要先问主人） |
+| 没做的 | 在 e2e 里走通一个场景、基线（都动集群，要先问主人）；判分器的一致率第一批（28 份）2026-12-03 过线（93%，只偏严不偏松，数在计划文件 6a 那一项下面），基线之后补标约 40 份再跑一次 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063，原来在分支上叫 0047）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
@@ -46,9 +46,9 @@
 
 ## 下一步
 
-1. **跑判分器的一致率**（不动集群，只调模型；低谷价是 UTC 工作日 04:00 到 06:00、10:00 之后到次日 01:00，周末全天；高峰时命令自己会拒绝）：
+1. （做完了，2026-12-03 04:34 UTC）判分器一致率的第一批过线，`judge` 可以用 v1 的提示词去判基线。重跑的命令（只调模型，高峰价时自己会拒绝；密钥从 `.env` 里取 `DEEPSEEK_API_KEY` 导出）：
    `make agent-eval-build && tmp/agent-eval/agent eval agree -labels chaos/eval/labels/history-v1.jsonl -runs-dir chaos/eval/history/runs -out chaos/eval/agree/history-v1`
-   “命中 / 不是命中”不到九成时退出码是 1。看混淆矩阵是不是偏松；不过关就改 `internal/judge/prompt.md`（改了要升 `judge.Version`）。结果记到计划文件那一项下面，给主人的只有数。
+   改 `internal/judge/prompt.md` 要升 `judge.Version` 并重跑。
 2. 主人同意后做“等主人定的”第 1 件，再做第 2 件（基线正式开跑前 `make down`，二进制先构建好）。
 3. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`，然后 `agent eval report`。
 4. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
