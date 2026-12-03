@@ -323,6 +323,16 @@ func TestRateLimitKeysUseOperationID(t *testing.T) {
 		"getPayment":         {http.MethodGet, "/api/v1/orders/1/payment"},
 		"getStock":           {http.MethodGet, "/api/v1/skus/1/stock"},
 		"listMerchantOrders": {http.MethodGet, "/api/v1/merchants/1/orders"},
+		"listNearbyStores":   {http.MethodGet, "/api/v1/stores/nearby?lat=31.23&lng=121.47&radius_m=1000"},
+		"checkDelivery":      {http.MethodGet, "/api/v1/stores/1/deliverable?lat=31.23&lng=121.47"},
+		"getDelivery":        {http.MethodGet, "/api/v1/orders/1/delivery"},
+		// 骑手的接口：“用户”这一维按骑手号分桶，前缀是 rd:，不和用户号 7 撞在一起。
+		"reportRiderLocation": {http.MethodPost, "/api/v1/rider/location"},
+		"setRiderOffline":     {http.MethodPost, "/api/v1/rider/offline"},
+		"getRiderDispatch":    {http.MethodGet, "/api/v1/rider/dispatch"},
+		"acceptDispatch":      {http.MethodPost, "/api/v1/rider/dispatches/1/accept"},
+		"rejectDispatch":      {http.MethodPost, "/api/v1/rider/dispatches/1/reject"},
+		"completeDispatch":    {http.MethodPost, "/api/v1/rider/dispatches/1/complete"},
 	}
 	for _, id := range httpapi.OperationIDs() {
 		p, ok := paths[id]
@@ -330,10 +340,16 @@ func TestRateLimitKeysUseOperationID(t *testing.T) {
 			t.Errorf("no sample request for operation %s; add one here", id)
 			continue
 		}
-		wantRateLimited(t, send(t, e.h, p[0], p[1], "7", ""), "user", 0)
+		wantKey := "u:7:" + id
+		var hdr []string
+		if strings.HasPrefix(p[1], "/api/v1/rider/") {
+			wantKey = "rd:8:" + id
+			hdr = []string{"X-Rider-Id", "8", "X-Rider-City", "310"}
+		}
+		wantRateLimited(t, send(t, e.h, p[0], p[1], "7", "", hdr...), "user", 0)
 		got := deny.last
-		if len(got) != 2 || got[0].Key != "u:7:"+id || got[1].Key != "r:"+id {
-			t.Errorf("%s: limiter got %+v, want keys u:7:%s and r:%s", id, got, id, id)
+		if len(got) != 2 || got[0].Key != wantKey || got[1].Key != "r:"+id {
+			t.Errorf("%s: limiter got %+v, want keys %s and r:%s", id, got, wantKey, id)
 		}
 	}
 }

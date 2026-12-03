@@ -32,6 +32,29 @@ func TestFeaturesMatchSpec(t *testing.T) {
 	}
 }
 
+// TestLocationSwitches 保证由 location 回答的接口都标了 location（没配 LOCATION_ADDR 时启动就关上），
+// 别的没有标。漏标的话，没配 location 时它的请求要走过限流才在 handler 里被拒，/degrade 里也显示是开着的。
+func TestLocationSwitches(t *testing.T) {
+	want := map[string]bool{
+		"listNearbyStores": true, "checkDelivery": true, "getDelivery": true,
+		"reportRiderLocation": true, "setRiderOffline": true, "getRiderDispatch": true,
+		"acceptDispatch": true, "rejectDispatch": true, "completeDispatch": true,
+	}
+	for id, f := range features {
+		if f.location != want[id] {
+			t.Errorf("features[%s].location = %v, want %v", id, f.location, want[id])
+		}
+	}
+	for id := range want {
+		if _, ok := features[id]; !ok {
+			t.Errorf("location-backed operation %s has no switch", id)
+		}
+	}
+	if got := LocationSwitches(); len(got) != len(want) {
+		t.Errorf("LocationSwitches() = %v, want %d names", got, len(want))
+	}
+}
+
 // TestEveryOperationDocuments503 保证规范里每个接口都声明了 503，ServiceUnavailable 带 Retry-After 头，
 // 并且列出了全部降级原因码。
 func TestEveryOperationDocuments503(t *testing.T) {
@@ -67,6 +90,7 @@ func TestEveryOperationDocuments503(t *testing.T) {
 		errx.ReasonArchiveUnavailable,
 		errx.ReasonPaymentUnavailable,
 		errx.ReasonOrderIndexUnavailable,
+		errx.ReasonRiderLocationUnavailable,
 		errx.ReasonFeatureDisabled,
 	} {
 		if !strings.Contains(resp.Description, "`"+code+"`") {

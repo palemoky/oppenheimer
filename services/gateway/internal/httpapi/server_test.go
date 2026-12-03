@@ -19,6 +19,7 @@ import (
 
 	commonv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/common/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
@@ -105,8 +106,97 @@ func (f *fakeOrderIndex) ListMerchantOrders(_ context.Context, in *orderindexv1.
 	return f.list(in)
 }
 
+// fakeLocation 记录调用次数和最后一次请求；没设对应的函数时调用它是测试的错误（会 panic）。
+type fakeLocation struct {
+	locationv1.LocationServiceClient
+	nearby       func(*locationv1.NearbyStoresRequest) (*locationv1.NearbyStoresResponse, error)
+	check        func(*locationv1.CheckDeliveryRequest) (*locationv1.CheckDeliveryResponse, error)
+	report       func(*locationv1.ReportRiderLocationRequest) (*locationv1.ReportRiderLocationResponse, error)
+	offline      func(*locationv1.SetRiderOfflineRequest) (*locationv1.SetRiderOfflineResponse, error)
+	lastNearby   *locationv1.NearbyStoresRequest
+	lastCheck    *locationv1.CheckDeliveryRequest
+	lastReport   *locationv1.ReportRiderLocationRequest
+	lastOffline  *locationv1.SetRiderOfflineRequest
+	nearbyCalls  int
+	checkCalls   int
+	reportCalls  int
+	offlineCalls int
+}
+
+func (f *fakeLocation) NearbyStores(_ context.Context, in *locationv1.NearbyStoresRequest, _ ...grpc.CallOption) (*locationv1.NearbyStoresResponse, error) {
+	f.nearbyCalls++
+	f.lastNearby = in
+	return f.nearby(in)
+}
+
+func (f *fakeLocation) CheckDelivery(_ context.Context, in *locationv1.CheckDeliveryRequest, _ ...grpc.CallOption) (*locationv1.CheckDeliveryResponse, error) {
+	f.checkCalls++
+	f.lastCheck = in
+	return f.check(in)
+}
+
+func (f *fakeLocation) ReportRiderLocation(_ context.Context, in *locationv1.ReportRiderLocationRequest, _ ...grpc.CallOption) (*locationv1.ReportRiderLocationResponse, error) {
+	f.reportCalls++
+	f.lastReport = in
+	return f.report(in)
+}
+
+func (f *fakeLocation) SetRiderOffline(_ context.Context, in *locationv1.SetRiderOfflineRequest, _ ...grpc.CallOption) (*locationv1.SetRiderOfflineResponse, error) {
+	f.offlineCalls++
+	f.lastOffline = in
+	return f.offline(in)
+}
+
+// fakeDispatch 和 fakeLocation 一样：记录调用次数和最后一次请求，没设对应的函数时调用它会 panic。
+type fakeDispatch struct {
+	locationv1.DispatchServiceClient
+	get          func(*locationv1.GetDispatchRequest) (*locationv1.GetDispatchResponse, error)
+	riderGet     func(*locationv1.GetRiderDispatchRequest) (*locationv1.GetRiderDispatchResponse, error)
+	accept       func(*locationv1.AcceptDispatchRequest) (*locationv1.AcceptDispatchResponse, error)
+	reject       func(*locationv1.RejectDispatchRequest) (*locationv1.RejectDispatchResponse, error)
+	complete     func(*locationv1.CompleteDispatchRequest) (*locationv1.CompleteDispatchResponse, error)
+	lastGet      *locationv1.GetDispatchRequest
+	lastRiderGet *locationv1.GetRiderDispatchRequest
+	lastAccept   *locationv1.AcceptDispatchRequest
+	lastReject   *locationv1.RejectDispatchRequest
+	lastComplete *locationv1.CompleteDispatchRequest
+	calls        int
+}
+
+func (f *fakeDispatch) GetDispatch(_ context.Context, in *locationv1.GetDispatchRequest, _ ...grpc.CallOption) (*locationv1.GetDispatchResponse, error) {
+	f.calls++
+	f.lastGet = in
+	return f.get(in)
+}
+
+func (f *fakeDispatch) GetRiderDispatch(_ context.Context, in *locationv1.GetRiderDispatchRequest, _ ...grpc.CallOption) (*locationv1.GetRiderDispatchResponse, error) {
+	f.calls++
+	f.lastRiderGet = in
+	return f.riderGet(in)
+}
+
+func (f *fakeDispatch) AcceptDispatch(_ context.Context, in *locationv1.AcceptDispatchRequest, _ ...grpc.CallOption) (*locationv1.AcceptDispatchResponse, error) {
+	f.calls++
+	f.lastAccept = in
+	return f.accept(in)
+}
+
+func (f *fakeDispatch) RejectDispatch(_ context.Context, in *locationv1.RejectDispatchRequest, _ ...grpc.CallOption) (*locationv1.RejectDispatchResponse, error) {
+	f.calls++
+	f.lastReject = in
+	return f.reject(in)
+}
+
+func (f *fakeDispatch) CompleteDispatch(_ context.Context, in *locationv1.CompleteDispatchRequest, _ ...grpc.CallOption) (*locationv1.CompleteDispatchResponse, error) {
+	f.calls++
+	f.lastComplete = in
+	return f.complete(in)
+}
+
 type env struct {
 	orderIndex *fakeOrderIndex
+	location   *fakeLocation
+	dispatch   *fakeDispatch
 	h          http.Handler
 	order      *fakeOrder
 	payment    *fakePayment
@@ -121,9 +211,11 @@ func newEnv(t *testing.T) *env {
 		payment:    &fakePayment{},
 		inventory:  &fakeInventory{},
 		orderIndex: &fakeOrderIndex{},
+		location:   &fakeLocation{},
+		dispatch:   &fakeDispatch{},
 		logs:       &bytes.Buffer{},
 	}
-	e.h = httpapi.New(httpapi.Deps{Order: e.order, Payment: e.payment, Inventory: e.inventory, OrderIndex: e.orderIndex}, httpapi.Config{
+	e.h = httpapi.New(httpapi.Deps{Order: e.order, Payment: e.payment, Inventory: e.inventory, OrderIndex: e.orderIndex, Location: e.location, Dispatch: e.dispatch}, httpapi.Config{
 		Logger:      slog.New(slog.NewJSONHandler(e.logs, nil)),
 		CallTimeout: time.Second,
 	})

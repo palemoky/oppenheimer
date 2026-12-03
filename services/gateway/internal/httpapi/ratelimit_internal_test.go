@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,8 @@ const (
 // specOperation 是规范里的一个 operation。
 type specOperation struct {
 	method, path, id string
+	// security 是这个接口自己的 security 要求里出现的方案名；没写（沿用全局的 userId）时为 nil。
+	security []string
 	// responses 是状态码 → 引用的 components.responses（内联定义的为空）。
 	responses map[string]string
 }
@@ -60,7 +63,8 @@ func loadSpec(t *testing.T) (ops []specOperation, responses map[string]yaml.Node
 				continue // parameters、summary 等不是 operation
 			}
 			var op struct {
-				OperationID string `yaml:"operationId"`
+				OperationID string                `yaml:"operationId"`
+				Security    []map[string][]string `yaml:"security"`
 				Responses   map[string]struct {
 					Ref string `yaml:"$ref"`
 				} `yaml:"responses"`
@@ -69,6 +73,12 @@ func loadSpec(t *testing.T) (ops []specOperation, responses map[string]yaml.Node
 				t.Fatalf("decode %s %s: %v", key, path, err)
 			}
 			so := specOperation{method: method, path: path, id: op.OperationID, responses: map[string]string{}}
+			for _, req := range op.Security {
+				for name := range req {
+					so.security = append(so.security, name)
+				}
+			}
+			slices.Sort(so.security)
 			for code, r := range op.Responses {
 				so.responses[code] = strings.TrimPrefix(r.Ref, "#/components/responses/")
 			}
@@ -92,12 +102,14 @@ func TestOperationsMatchSpec(t *testing.T) {
 	specOps, _ := loadSpec(t)
 
 	table := map[routeKey]string{}
+	callers := map[routeKey]caller{}
 	for _, op := range operations {
 		k := routeKey{op.method, op.path}
 		if _, dup := table[k]; dup {
 			t.Errorf("duplicate route %v in operations", k)
 		}
 		table[k] = op.id
+		callers[k] = op.caller
 	}
 	for _, so := range specOps {
 		k := routeKey{so.method, ginPath(so.path)}
@@ -105,6 +117,18 @@ func TestOperationsMatchSpec(t *testing.T) {
 			t.Errorf("spec operation %s (%s %s) is missing from operations", so.id, so.method, so.path)
 		} else if got != so.id {
 			t.Errorf("operations maps %v to %q, spec says %q", k, got, so.id)
+		}
+		// 调用方和规范的 security 一致：骑手的接口只用 riderId 加 riderCity，其余沿用全局的 userId（不写 security）。
+		// 对不上时 identify 会校验错误的身份头。
+		want := callerUser
+		switch {
+		case slices.Equal(so.security, []string{"riderCity", "riderId"}):
+			want = callerRider
+		case so.security != nil:
+			t.Errorf("spec operation %s has security %v; identify only knows the global userId and riderId+riderCity", so.id, so.security)
+		}
+		if got, ok := callers[k]; ok && got != want {
+			t.Errorf("operations says %s is called by %v, spec security %v says %v", so.id, got, so.security, want)
 		}
 	}
 	if len(table) != len(specOps) {
@@ -198,8 +222,8 @@ func TestHopTimeoutMatchesEnvoy(t *testing.T) {
 	if DownstreamHopTimeout >= DefaultCallTimeout {
 		t.Errorf("DownstreamHopTimeout %v must be shorter than DefaultCallTimeout %v", DownstreamHopTimeout, DefaultCallTimeout)
 	}
-	// gateway 的边车只有出站监听，四个下游各一个。
-	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true}
+	// gateway 的边车只有出站监听，每个下游一个。
+	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true}
 	for _, l := range doc.StaticResources.Listeners {
 		if !want[l.Name] {
 			t.Errorf("unexpected listener %q; update this test if the gateway got a new downstream", l.Name)

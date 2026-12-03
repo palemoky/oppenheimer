@@ -1,4 +1,5 @@
-// Command gateway 是 gateway 服务的入口：对外 HTTP，对内调用 order、payment、inventory、orderindex 四个服务。
+// Command gateway 是 gateway 服务的入口：对外 HTTP，对内调用 order、payment、inventory、orderindex 四个服务，
+// 配了 LOCATION_ADDR 时还有 location（位置和派单）。
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"os"
 
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
@@ -47,6 +49,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	inventoryAddr := cmp.Or(os.Getenv("INVENTORY_ADDR"), "127.0.0.1:9082")
 	paymentAddr := cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083")
 	orderIndexAddr := cmp.Or(os.Getenv("ORDERINDEX_ADDR"), "127.0.0.1:9084")
+	// location 是可选的下游，没有默认地址：没配时门店的两个接口答 503 FEATURE_DISABLED（httpapi.Deps.Location）。
+	// 这份代码会先于 location 部署，不能因为它不在就起不来。
+	locationAddr := os.Getenv("LOCATION_ADDR")
 	// 限流的配置先读：写错了就不启动，不必等连下游。
 	rlCfg, err := loadRateLimitConfig(os.LookupEnv)
 	if err != nil {
@@ -80,6 +85,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("dial orderindex: %w", err)
 	}
 	defer orderIndexConn.Close()
+	// 两个客户端都声明成接口类型、只在配置了的时候赋值：nil 的具体类型塞进接口后接口不是 nil，handler 的判断会失效。
+	// 派单（DispatchService）和位置在同一个进程里，共用一条连接。
+	var (
+		location locationv1.LocationServiceClient
+		dispatch locationv1.DispatchServiceClient
+	)
+	if locationAddr != "" {
+		locationConn, err := grpcx.Dial(locationAddr, hop)
+		if err != nil {
+			return fmt.Errorf("dial location: %w", err)
+		}
+		defer locationConn.Close()
+		location = locationv1.NewLocationServiceClient(locationConn)
+		dispatch = locationv1.NewDispatchServiceClient(locationConn)
+	} else {
+		logger.WarnContext(ctx, "LOCATION_ADDR is not set; store, rider and delivery routes answer 503 FEATURE_DISABLED")
+	}
 
 	// 限流的 Redis 连不上不阻止启动，见 newRateLimitRedis。defer 逆序执行：它在所有组件停止之后关闭。
 	rateLimit, rlReporter, closeRateLimit := newRateLimit(ctx, logger, rlCfg)
@@ -92,10 +114,22 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Payment:    paymentv1.NewPaymentServiceClient(paymentConn),
 		Inventory:  inventoryv1.NewInventoryServiceClient(inventoryConn),
 		OrderIndex: orderindexv1.NewOrderIndexServiceClient(orderIndexConn),
+		Location:   location,
+		Dispatch:   dispatch,
 	}, httpapi.Config{Logger: logger, RateLimit: rateLimit, Degrade: switches})
 	// 名字写错就拒绝启动：被悄悄忽略的话，人以为关了其实没关。
 	if err := switches.Apply(os.Getenv(degrade.Env)); err != nil {
 		return fmt.Errorf("apply %s: %w", degrade.Env, err)
+	}
+	// 没配 location 时把由它回答的接口（门店、骑手、配送进展）的开关关上，排在 Apply 之后：环境变量里写了 auto 也不算数。
+	// 这样被拒的请求在限流之前就挡掉（checkFeature），/degrade 里也看得到是关着的；
+	// 有人再把开关打开时，handler 里对 Deps.Location、Deps.Dispatch 为 nil 的判断仍然兜底。
+	if location == nil {
+		for _, name := range httpapi.LocationSwitches() {
+			if err := switches.SetMode(name, degrade.ModeOff); err != nil {
+				return fmt.Errorf("switch off %s: %w", name, err)
+			}
+		}
 	}
 
 	readiness := &app.Readiness{}

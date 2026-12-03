@@ -14,8 +14,10 @@ info:
     - 时间是 RFC 3339 格式的 UTC 时间。
     - 请求体里出现未定义的字段会被拒绝（400）。
     - 所有错误响应的结构相同，见 `Error`。500 的响应不透出内部错误消息。
-    - 网关按客户端地址、按用户加接口、按接口限流，查库存和商家订单列表还按路径里的 ID 限流（热点参数），
-      超出时返回 429（`RATE_LIMITED`），见 `TooManyRequests`。
+    - 网关按客户端地址、按用户加接口（骑手的接口按骑手加接口）、按接口限流，查库存和商家订单列表还按路径里的 ID 限流
+      （热点参数），超出时返回 429（`RATE_LIMITED`），见 `TooManyRequests`。
+    - 调用方的身份：用户的接口用 `X-User-Id`，骑手的接口（`/api/v1/rider/` 开头）用 `X-Rider-Id` 和 `X-Rider-City`，
+      见 `securitySchemes`。两者都直接信任，不是鉴权（系统里没有登录）。
     - 依赖不可用或功能被关掉时，受影响的接口返回 503 和具体的原因码，其余接口照常，见 `ServiceUnavailable`。
     - 访问日志里的 499 表示客户端在响应返回前断开了连接（Nginx 的约定，不是标准状态码）。
       客户端收不到这个响应，所以各接口不声明它。
@@ -36,6 +38,10 @@ tags:
     description: 库存
   - name: merchants
     description: 商家视角的查询
+  - name: stores
+    description: 门店和配送范围（位置服务）
+  - name: riders
+    description: 骑手端：上报位置、接单、送达（身份是 `X-Rider-Id` 和 `X-Rider-City`，不是 `X-User-Id`）
 
 paths:
   /api/v1/orders:
@@ -116,6 +122,11 @@ paths:
         库存不足、超出限购、商品不存在在提交时就能判断，直接返回错误，不会进入队列。
 
         幂等：同一用户用相同的 `Idempotency-Key` 重复提交，只产生一个订单，重复请求返回同一个订单（当前状态）。
+
+        配送：请求体带 `delivery`（门店和收货坐标）的订单，付款后会派给骑手。提交时先判断收货地址在不在门店的
+        配送范围里，不在就直接返回错误（下单前可以用 `GET /api/v1/stores/{store_id}/deliverable` 先问一次）。
+        位置服务暂时不可用时订单照常受理，不做这项判断。门店不属于商品所在的商家时，订单会在轮询中变成 `failed`。
+        `delivery` 算在幂等键对应的请求内容里。不带 `delivery` 的订单没有任何变化。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -143,7 +154,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: 商品不存在
+          description: 商品不存在；或者 `delivery` 里的门店不存在、没有配送范围（`STORE_NOT_FOUND`）
           headers:
             X-Trace-Id:
               $ref: '#/components/headers/TraceId'
@@ -153,7 +164,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: |
-            库存不足（`INSUFFICIENT_STOCK`）、超出每人限购数量（`PURCHASE_LIMIT_EXCEEDED`），
+            库存不足（`INSUFFICIENT_STOCK`）、超出每人限购数量（`PURCHASE_LIMIT_EXCEEDED`）、
+            收货地址不在门店的配送范围里（`OUT_OF_DELIVERY_RANGE`），
             或幂等键已被内容不同的请求使用（`IDEMPOTENCY_KEY_REUSED`）
           headers:
             X-Trace-Id:
@@ -307,6 +319,42 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/v1/orders/{order_id}/delivery:
+    get:
+      operationId: getDelivery
+      tags: [orders]
+      summary: 查询订单的配送进展
+      description: |
+        返回带配送的订单付款之后派给骑手的进展：在找骑手（`pending`）、等骑手接单（`offered`）、骑手已接单（`accepted`）、
+        已送达（`delivered`），或者一直没有骑手接、派单失败了（`failed`，原因见 `fail_reason`）。
+
+        派单在订单付款之后异步建立：刚付款时、订单不带配送、还没付款，或者订单不是当前用户的，都返回 404
+        （`DISPATCH_NOT_FOUND`），付款后稍等再查。响应里没有任何坐标（门店、收货地址、骑手的位置都没有）。
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: 配送进展
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/v1/skus/{sku_id}/stock:
     get:
       operationId: getStock
@@ -324,6 +372,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Stock'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/stores/nearby:
+    get:
+      operationId: listNearbyStores
+      tags: [stores]
+      summary: 查询附近的门店
+      description: |
+        返回以 (`lat`, `lng`) 为圆心、`radius_m` 米以内的门店，按距离从近到远，距离相同的按门店号升序。
+        恰好在半径上的门店算在内。没有门店时返回空数组，不是错误。
+
+        坐标是 WGS84 的度；距离是球面直线距离（米），不是路网距离。
+        参数超出范围（纬度不在 [-90, 90]、经度不在 [-180, 180]、`radius_m` 不在 (0, 10000]、`limit` 不在 [1, 100]）时返回 400。
+      parameters:
+        - $ref: '#/components/parameters/Lat'
+        - $ref: '#/components/parameters/Lng'
+        - name: radius_m
+          in: query
+          required: true
+          description: 半径，米，(0, 10000]。
+          schema:
+            type: number
+            format: double
+            exclusiveMinimum: 0
+            maximum: 10000
+        - name: limit
+          in: query
+          required: false
+          description: 最多返回多少家，1 到 100，默认 20。
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 附近的门店
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NearbyStoreList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/stores/{store_id}/deliverable:
+    get:
+      operationId: checkDelivery
+      tags: [stores]
+      summary: 判断收货地址在不在门店的配送范围里
+      description: |
+        判断坐标 (`lat`, `lng`) 在不在门店的配送范围（一个多边形）里，落在边上算在范围内。
+
+        配送范围变更后最多 5 秒内，前后两次查询可能给出不同的答案。
+        门店不存在或者没有配送范围时返回 404（`STORE_NOT_FOUND`）。
+      parameters:
+        - $ref: '#/components/parameters/StoreId'
+        - $ref: '#/components/parameters/Lat'
+        - $ref: '#/components/parameters/Lng'
+      responses:
+        '200':
+          description: 判断结果
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryCheck'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -397,6 +536,220 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/v1/rider/location:
+    post:
+      operationId: reportRiderLocation
+      tags: [riders]
+      summary: 骑手上报位置
+      description: |
+        上报骑手当前的位置，骑手端在线时每隔几秒调一次。只保留最新的一个位置：`reported_at_ms` 不比已经收到的新时，
+        这一次被丢掉（`accepted` 为 false），所以重复和乱序的上报都是安全的，失败了可以直接重发。
+        超过 30 秒没有上报的骑手不再算在线，不会被派单。
+
+        `has_dispatch` 为 true 表示有一单派给了这名骑手（等他接，或者他正在送），骑手端看到它就调
+        `GET /api/v1/rider/dispatch` 取详情。它只是提示，可能比实际情况早或晚几秒，以那个接口的答复为准。
+
+        `X-Rider-City` 不是已知的城市时返回 404（`CITY_NOT_FOUND`）。
+      security:
+        - riderId: []
+          riderCity: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiderLocationReport'
+      responses:
+        '200':
+          description: 上报的结果
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiderLocationAck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/rider/offline:
+    post:
+      operationId: setRiderOffline
+      tags: [riders]
+      summary: 骑手下线
+      description: |
+        让骑手立刻下线，不再被派单。骑手本来就不在线时也成功（幂等）。
+        手里已经有一单（等他接的或正在送的）时，那一单不受影响。
+      security:
+        - riderId: []
+          riderCity: []
+      responses:
+        '204':
+          description: 已下线
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/rider/dispatch:
+    get:
+      operationId: getRiderDispatch
+      tags: [riders]
+      summary: 查询骑手手里的那一单
+      description: |
+        返回派给这名骑手、等他接的那一单（`offered`），或者他已经接了、正在送的那一单（`accepted`）。
+        骑手空闲时 `dispatch` 是 `null`，不是错误。
+
+        这是骑手唯一能看到门店位置和收货地址的接口。`offered` 的单要在 `offer_expire_time` 之前接，
+        过期了会改派给别人。
+      security:
+        - riderId: []
+          riderCity: []
+      responses:
+        '200':
+          description: 骑手手里的那一单
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiderDispatchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/rider/dispatches/{order_id}/accept:
+    post:
+      operationId: acceptDispatch
+      tags: [riders]
+      summary: 骑手接单
+      description: |
+        接下派给自己的这一单（`offered` → `accepted`）。`attempt` 是 `GET /api/v1/rider/dispatch` 里读到的那个数。
+        派单号就是订单号。
+
+        幂等：对同一单的同一轮重复接单得到同样的结果。这一单现在不是“这一轮派给了这名骑手”的状态
+        （已经超时改派、派给了别人、轮次不对，或者没有这一单）时返回 409（`DISPATCH_NOT_OFFERED`），
+        骑手端应当丢掉手里的这一单，重新调 `GET /api/v1/rider/dispatch`。
+      security:
+        - riderId: []
+          riderCity: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchAttempt'
+      responses:
+        '204':
+          description: 已接单
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/rider/dispatches/{order_id}/reject:
+    post:
+      operationId: rejectDispatch
+      tags: [riders]
+      summary: 骑手拒绝派单
+      description: |
+        拒绝派给自己的这一单（`offered` → `pending`）：重新找骑手，不会再派给他。`attempt` 和错误同接单。
+      security:
+        - riderId: []
+          riderCity: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchAttempt'
+      responses:
+        '204':
+          description: 已拒绝
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/rider/dispatches/{order_id}/complete:
+    post:
+      operationId: completeDispatch
+      tags: [riders]
+      summary: 骑手送达
+      description: |
+        把自己正在送的这一单标成送达（`accepted` → `delivered`），之后可以接下一单。幂等。
+        这一单不是这名骑手接下的、正在送的状态时返回 409（`DISPATCH_NOT_OFFERED`）。
+      security:
+        - riderId: []
+          riderCity: []
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '204':
+          description: 已送达
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
 components:
   securitySchemes:
     userId:
@@ -405,7 +758,22 @@ components:
       name: X-User-Id
       description: |
         当前用户的 ID（正整数）。1a 没有真实鉴权，这个请求头就代表已登录用户。
-        缺少或非法时返回 401。
+        缺少或非法时返回 401。骑手的接口不用它。
+    riderId:
+      type: apiKey
+      in: header
+      name: X-Rider-Id
+      description: |
+        骑手的 ID（正整数），和 `X-Rider-City` 一起用在骑手的接口上。**不是鉴权**：系统里没有登录，
+        网关直接信任这个请求头（和 `X-User-Id` 一样），由骑手端的接入层负责填对。
+        缺少或不是正整数时返回 400（`INVALID_ARGUMENT`）。
+    riderCity:
+      type: apiKey
+      in: header
+      name: X-Rider-City
+      description: |
+        骑手所在城市的 ID（正整数，不超过 2147483647），骑手端从骑手的资料里带上它（位置按城市分开存放），
+        同样直接信任。缺少或不合法时返回 400（`INVALID_ARGUMENT`）；不是已知的城市时上报位置返回 404（`CITY_NOT_FOUND`）。
 
   parameters:
     IdempotencyKey:
@@ -441,6 +809,34 @@ components:
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
+    StoreId:
+      name: store_id
+      in: path
+      required: true
+      description: 门店 ID（正整数的十进制字符串）
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
+    Lat:
+      name: lat
+      in: query
+      required: true
+      description: 纬度，WGS84 的度，[-90, 90]。
+      schema:
+        type: number
+        format: double
+        minimum: -90
+        maximum: 90
+    Lng:
+      name: lng
+      in: query
+      required: true
+      description: 经度，WGS84 的度，[-180, 180]。
+      schema:
+        type: number
+        format: double
+        minimum: -180
+        maximum: 180
 
   headers:
     TraceId:
@@ -463,7 +859,7 @@ components:
 
   responses:
     BadRequest:
-      description: 请求参数非法（`INVALID_ARGUMENT`）
+      description: 请求参数非法（`INVALID_ARGUMENT`）。骑手的接口缺少或带了非法的 `X-Rider-Id`、`X-Rider-City` 也是它。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'
@@ -481,7 +877,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: 资源不存在，或不属于当前用户
+      description: |
+        资源不存在，或不属于当前用户。原因码是具体的，例如 `ORDER_NOT_FOUND`、`STORE_NOT_FOUND`、
+        `DISPATCH_NOT_FOUND`（订单没有派单）、`CITY_NOT_FOUND`（骑手的城市不是已知的）。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'
@@ -490,7 +888,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: 当前状态不允许这个操作（`FAILED_PRECONDITION` 或更具体的原因码）
+      description: |
+        当前状态不允许这个操作（`FAILED_PRECONDITION` 或更具体的原因码）。骑手的派单动作是 `DISPATCH_NOT_OFFERED`：
+        这一单已经不是这一轮派给这名骑手的了，丢掉它，重新查询骑手手里的那一单。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'
@@ -512,7 +912,8 @@ components:
         请求被拒绝，没有产生任何效果（没有创建或修改任何东西）。原因码有三种，客户端的处理不同：
 
         - `RATE_LIMITED`：调用方自己太快了，超出了配额。按 `Retry-After` 等待之后再重试，不要立刻重试。
-          `message` 里说明是哪一维的限制：`ip`（同一个客户端地址的所有请求）、`user`（同一个用户对这个接口）、
+          `message` 里说明是哪一维的限制：`ip`（同一个客户端地址的所有请求）、`user`（同一个用户对这个接口；
+          骑手的接口是同一个骑手对这个接口）、
           `route`（这个接口所有用户的总量）、`hot`（这个接口下同一个参数值的所有请求，不分用户：
           查库存按 `sku_id`，商家订单列表按 `merchant_id`）。其他用户、其他接口通常不受影响。
         - `BACKLOGGED`：只在下单时出现。系统忙（等待落库的订单积压过多），与调用方的速率无关，所有人都应当退避；
@@ -547,8 +948,10 @@ components:
             别的用户不受影响。
           - `PAYMENT_UNAVAILABLE`：支付服务暂时不可用，创建或查询支付单做不了；取消待支付的订单前要向它核对有没有已成功的支付，这时也取消不了。
           - `ORDER_INDEX_UNAVAILABLE`：商家订单列表暂时查不到。
+          - `RIDER_LOCATION_UNAVAILABLE`：骑手的位置暂时存不进去也查不到，上报位置、下线做不了。
           - `FEATURE_DISABLED`：这个功能被暂时关掉了（维护或保护核心功能）。目前可能被关掉的是下单、
-            订单列表、商家订单列表、查库存；查单个订单、取消、支付不会被关掉。
+            订单列表、商家订单列表、查库存、查附近的门店、判断配送范围、查配送进展，以及骑手的全部接口；
+            查单个订单、取消、支付不会被关掉。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'
@@ -602,6 +1005,19 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/CreateOrderItem'
+        delivery:
+          $ref: '#/components/schemas/OrderDelivery'
+
+    OrderDelivery:
+      description: 配送信息。带上它的订单付款后会派给骑手。
+      type: object
+      required: [store_id, destination]
+      properties:
+        store_id:
+          $ref: '#/components/schemas/Id'
+        destination:
+          description: 收货地址。
+          $ref: '#/components/schemas/Point'
 
     CreateOrderItem:
       type: object
@@ -796,6 +1212,173 @@ components:
         stale:
           description: 为 true 时这是上一次查到的数：库存的库这一刻不通，没有读到现在的。不出现或为 false 时是现在的数。
           type: boolean
+
+    Point:
+      description: WGS84 坐标，单位度。
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          format: double
+          examples: [31.2304]
+        lng:
+          type: number
+          format: double
+          examples: [121.4737]
+
+    NearbyStoreList:
+      type: object
+      required: [stores]
+      properties:
+        stores:
+          description: 按距离从近到远
+          type: array
+          items:
+            $ref: '#/components/schemas/NearbyStore'
+
+    NearbyStore:
+      type: object
+      required: [store_id, merchant_id, position, distance_m]
+      properties:
+        store_id:
+          $ref: '#/components/schemas/Id'
+        merchant_id:
+          $ref: '#/components/schemas/Id'
+        position:
+          $ref: '#/components/schemas/Point'
+        distance_m:
+          description: 到查询点的球面直线距离，米
+          type: number
+          format: double
+          examples: [356.2]
+
+    DispatchStatus:
+      description: |
+        派单的状态。`pending` 在找骑手；`offered` 派给了一名骑手，等他接；`accepted` 骑手已接单、正在送；
+        `delivered` 已送达；`failed` 付款后很久都没有骑手接，派单失败。骑手拒绝或者超时不答时从 `offered` 回到 `pending`。
+      type: string
+      enum: [unspecified, pending, offered, accepted, delivered, failed]
+
+    Delivery:
+      description: 一笔订单的配送进展（用户看的），没有任何坐标。
+      type: object
+      required: [order_id, store_id, status, create_time, update_time]
+      properties:
+        order_id:
+          $ref: '#/components/schemas/Id'
+        store_id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/DispatchStatus'
+        rider_id:
+          description: 接单的骑手，只在 `accepted`、`delivered` 时出现。
+          $ref: '#/components/schemas/Id'
+        fail_reason:
+          description: 派单失败的原因码（例如 `NO_RIDER`），只在 `failed` 时出现。
+          type: string
+        create_time:
+          description: 派单建立的时间（订单付款之后）
+          type: string
+          format: date-time
+        update_time:
+          type: string
+          format: date-time
+
+    RiderDispatch:
+      description: 派给骑手的一单（骑手看的），带门店和收货地址的位置。派单号就是订单号。
+      type: object
+      required: [order_id, store_id, status, attempt, store_position, destination, create_time, update_time]
+      properties:
+        order_id:
+          $ref: '#/components/schemas/Id'
+        store_id:
+          $ref: '#/components/schemas/Id'
+        status:
+          description: 只会是 `offered` 或 `accepted`。
+          $ref: '#/components/schemas/DispatchStatus'
+        attempt:
+          description: 第几轮派单，从 1 开始。接单、拒绝时原样带上。
+          type: integer
+          format: int32
+        offer_expire_time:
+          description: 接单的截止时间，只在 `offered` 时出现。过了这个时间这一单会改派给别人。
+          type: string
+          format: date-time
+        store_position:
+          description: 门店的位置（去哪取）。
+          $ref: '#/components/schemas/Point'
+        destination:
+          description: 收货地址（送到哪）。
+          $ref: '#/components/schemas/Point'
+        create_time:
+          type: string
+          format: date-time
+        update_time:
+          type: string
+          format: date-time
+
+    RiderDispatchResult:
+      type: object
+      required: [dispatch]
+      properties:
+        dispatch:
+          description: 骑手手里的那一单；骑手空闲时是 `null`。
+          oneOf:
+            - $ref: '#/components/schemas/RiderDispatch'
+            - type: 'null'
+
+    RiderLocationReport:
+      type: object
+      required: [position, reported_at_ms]
+      properties:
+        position:
+          $ref: '#/components/schemas/Point'
+        reported_at_ms:
+          description: |
+            骑手端采到这个位置的时间，Unix 毫秒（正整数）。用来丢掉乱序和重复的上报，也是判断骑手在不在线的依据，
+            所以要用采样的时间，不要用发送的时间。
+          type: integer
+          format: int64
+          minimum: 1
+          examples: [1764720000000]
+
+    RiderLocationAck:
+      type: object
+      required: [accepted, has_dispatch]
+      properties:
+        accepted:
+          description: false 表示已经有一个时间不比这次早的位置，这次上报被丢掉了（不是错误，不用重发）。
+          type: boolean
+        has_dispatch:
+          description: |
+            true 表示有一单派给了这名骑手（等他接，或者他正在送）。只是提示，可能早或晚几秒，
+            以 `GET /api/v1/rider/dispatch` 的答复为准。
+          type: boolean
+
+    DispatchAttempt:
+      type: object
+      required: [attempt]
+      properties:
+        attempt:
+          description: 从 `GET /api/v1/rider/dispatch` 读到的轮次。
+          type: integer
+          format: int32
+          minimum: 1
+
+    DeliveryCheck:
+      type: object
+      required: [store_id, deliverable, zone_version]
+      properties:
+        store_id:
+          $ref: '#/components/schemas/Id'
+        deliverable:
+          description: 收货地址是否在门店的配送范围里
+          type: boolean
+        zone_version:
+          description: 作出判断时用的配送范围的版本，排查时用来对上是哪一版范围
+          type: integer
+          format: int64
 
     Error:
       type: object

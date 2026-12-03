@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -32,19 +33,52 @@ const (
 	SwitchMerchantOrders = "merchant_orders"
 	SwitchUserOrders     = "user_orders"
 	SwitchStockQuery     = "stock_query"
+	SwitchNearbyStores   = "nearby_stores"
+	SwitchDeliveryCheck  = "delivery_check_query"
+	// 配送（location 的派单和骑手位置，设计文档 10b）。每条路由一个开关，和上面一样。
+	SwitchDeliveryQuery       = "delivery_query"
+	SwitchRiderLocationReport = "rider_location_report"
+	SwitchRiderOffline        = "rider_offline"
+	SwitchRiderDispatchQuery  = "rider_dispatch_query"
+	SwitchDispatchAccept      = "dispatch_accept"
+	SwitchDispatchReject      = "dispatch_reject"
+	SwitchDispatchComplete    = "dispatch_complete"
 )
 
 // feature 是一个可以被关掉的接口。
 type feature struct {
 	switchName string
 	desc       string
+	// location 为 true 表示这个接口由 location 服务回答：没配 LOCATION_ADDR 时启动就把它关上（见 LocationSwitches）。
+	location bool
 }
 
 // features 是“operationId → 开关”的表。TestFeaturesMatchSpec 保证这里的 operationId 都在规范里。
 var features = map[string]feature{
-	"listMerchantOrders": {SwitchMerchantOrders, "merchant order list returns 503 FEATURE_DISABLED"},
-	"listOrders":         {SwitchUserOrders, "user order list returns 503 FEATURE_DISABLED"},
-	"getStock":           {SwitchStockQuery, "stock query returns 503 FEATURE_DISABLED"},
+	"listMerchantOrders":  {SwitchMerchantOrders, "merchant order list returns 503 FEATURE_DISABLED", false},
+	"listOrders":          {SwitchUserOrders, "user order list returns 503 FEATURE_DISABLED", false},
+	"getStock":            {SwitchStockQuery, "stock query returns 503 FEATURE_DISABLED", false},
+	"listNearbyStores":    {SwitchNearbyStores, "nearby store query returns 503 FEATURE_DISABLED", true},
+	"checkDelivery":       {SwitchDeliveryCheck, "delivery range check returns 503 FEATURE_DISABLED", true},
+	"getDelivery":         {SwitchDeliveryQuery, "order delivery progress returns 503 FEATURE_DISABLED", true},
+	"reportRiderLocation": {SwitchRiderLocationReport, "rider location report returns 503 FEATURE_DISABLED", true},
+	"setRiderOffline":     {SwitchRiderOffline, "rider going offline returns 503 FEATURE_DISABLED", true},
+	"getRiderDispatch":    {SwitchRiderDispatchQuery, "rider's current dispatch returns 503 FEATURE_DISABLED", true},
+	"acceptDispatch":      {SwitchDispatchAccept, "rider accepting a dispatch returns 503 FEATURE_DISABLED", true},
+	"rejectDispatch":      {SwitchDispatchReject, "rider rejecting a dispatch returns 503 FEATURE_DISABLED", true},
+	"completeDispatch":    {SwitchDispatchComplete, "rider completing a dispatch returns 503 FEATURE_DISABLED", true},
+}
+
+// LocationSwitches 返回由 location 回答的接口的开关名，按字母序。没配 LOCATION_ADDR 时 cmd/gateway 在启动时把它们关上。
+func LocationSwitches() []string {
+	var names []string
+	for _, f := range features {
+		if f.location {
+			names = append(names, f.switchName)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // registerFeatures 把 features 里的开关登记到 set 上，返回“路由 → 开关”的表，供 checkFeature 查。

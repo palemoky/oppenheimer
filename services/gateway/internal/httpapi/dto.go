@@ -12,6 +12,7 @@ import (
 
 	commonv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/common/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
@@ -74,6 +75,31 @@ func toStock(s *inventoryv1.GetStockResponse) oas.Stock {
 		Sold:      s.GetSold(),
 		UnitPrice: toMoney(s.GetUnitPrice()),
 		Stale:     staleFlag(s.GetStale()),
+	}
+}
+
+func toPoint(p *locationv1.Point) oas.Point {
+	return oas.Point{Lat: p.GetLat(), Lng: p.GetLng()}
+}
+
+func toNearbyStores(r *locationv1.NearbyStoresResponse) oas.NearbyStoreList {
+	out := oas.NearbyStoreList{Stores: make([]oas.NearbyStore, 0, len(r.GetStores()))}
+	for _, h := range r.GetStores() {
+		out.Stores = append(out.Stores, oas.NearbyStore{
+			StoreId:    oas.ID(h.GetStoreId()),
+			MerchantId: oas.ID(h.GetMerchantId()),
+			Position:   toPoint(h.GetPosition()),
+			DistanceM:  h.GetDistanceM(),
+		})
+	}
+	return out
+}
+
+func toDeliveryCheck(storeID int64, r *locationv1.CheckDeliveryResponse) oas.DeliveryCheck {
+	return oas.DeliveryCheck{
+		StoreId:     oas.ID(storeID),
+		Deliverable: r.GetDeliverable(),
+		ZoneVersion: r.GetZoneVersion(),
 	}
 }
 
