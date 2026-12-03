@@ -73,7 +73,16 @@ func toStock(s *inventoryv1.GetStockResponse) oas.Stock {
 		Reserved:  s.GetReserved(),
 		Sold:      s.GetSold(),
 		UnitPrice: toMoney(s.GetUnitPrice()),
+		Stale:     staleFlag(s.GetStale()),
 	}
+}
+
+// staleFlag 只在是旧数时带上这个字段（ADR-0059）；平时的响应和以前一样，没有它。
+func staleFlag(stale bool) *bool {
+	if !stale {
+		return nil
+	}
+	return &stale
 }
 
 // enumName 把 proto 枚举名转成对外的小写形式：ORDER_STATUS_PAID -> paid。

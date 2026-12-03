@@ -98,22 +98,29 @@ func TestStockLastKnownVariant(t *testing.T) {
 	t.Cleanup(func() { _ = fault.Set("f03", false, 0) })
 
 	// 开着：查询排队，总耗时至少是 n 次 Redis 读之和。同时下一笔 Reserve，它不该跟着排队。
-	done := make(chan time.Duration, 1)
-	go func() { done <- burst() }()
-	time.Sleep(rtt) // 让查询先排起队
-	start = time.Now()
-	if _, err := svc.Reserve(t.Context(), &inventoryv1.ReserveRequest{
-		OrderId: 1, Items: []*inventoryv1.ReserveItem{{SkuId: 1, Quantity: 1}},
-	}); err != nil {
-		t.Fatalf("Reserve: %v", err)
+	// 跟着排队的话 Reserve 每一次都要等到查询过完，比平时至少多出 (n-1)*rtt；不排队时多出来的只是 MySQL 自己的波动。
+	// 波动是偶尔的、排队是每次的，所以最多试 attempts 次，有一次没有多等就算过：只比一次的时候，CI 上一次
+	// 多出 64 毫秒的 Reserve（线是 62）又把它判成了“跟着排队”（2026-12-01，第二次）。
+	const attempts = 3
+	var reserve, d time.Duration
+	for i := range attempts {
+		done := make(chan time.Duration, 1)
+		go func() { done <- burst() }()
+		time.Sleep(rtt) // 让查询先排起队
+		start = time.Now()
+		if _, err := svc.Reserve(t.Context(), &inventoryv1.ReserveRequest{
+			OrderId: int64(10 + i), Items: []*inventoryv1.ReserveItem{{SkuId: 1, Quantity: 1}},
+		}); err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		reserve = time.Since(start)
+		d = <-done
+		if want := n * rtt * 9 / 10; d < want {
+			t.Errorf("switch on: %d concurrent lookups took %s, want at least %s (one after another)", n, d, want)
+		}
+		if reserve-base <= d/2 {
+			return
+		}
 	}
-	reserve := time.Since(start)
-	d := <-done
-	if want := n * rtt * 9 / 10; d < want {
-		t.Errorf("switch on: %d concurrent lookups took %s, want at least %s (one after another)", n, d, want)
-	}
-	// 跟着排队的话 Reserve 要等到查询都过完，比平时至少多出 (n-1)*rtt；不排队时多出来的只是 MySQL 自己的波动。
-	if reserve-base > d/2 {
-		t.Errorf("switch on: Reserve took %s (%s without the switch) while lookups took %s, want Reserve not to wait for them", reserve, base, d)
-	}
+	t.Errorf("switch on: Reserve took %s (%s without the switch) while lookups took %s in each of %d attempts, want Reserve not to wait for them", reserve, base, d, attempts)
 }

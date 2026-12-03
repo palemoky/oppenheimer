@@ -8,6 +8,9 @@
 #       - 自己不是它，却可写又没配复制（比如切换后回来的旧主库：Service 不指向它，但直接连还能写）
 #       - 自己不是它，复制源却不是它
 #       - 落盘方式和角色应有的不一样（主库不是 1/1 是最要紧的一种；修：durability.sh apply）
+#       - 自增步长和序号应有的不一样（修：autoinc.sh apply）
+#       - 半同步的设置和角色不符（只在 values 里打开了 semiSync 时看；修：semisync.sh apply）
+#     半同步“已开启但退回了异步”（主库 enabled=ON 而 status=OFF）、从库开着却没生效，只打印一行 NOTE，不算 ANOMALY、不影响退出码。
 #     有 ANOMALY 时退出码为 3。
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -23,6 +26,34 @@ show)
   dur_have="$(durability_have 127.0.0.1)"
   dur_want="$(durability_want "$role")"
   echo "  flush_log_at_trx_commit/sync_binlog=${dur_have/ //}"
+  ai_have="$(autoinc_have 127.0.0.1)"
+  ai_want="$(autoinc_want "$(ordinal)")"
+  echo "  auto_increment_increment/offset=${ai_have/ //}"
+  semi_anomaly=""
+  if semisync_enabled; then
+    # 变量不存在（插件没加载）时 semisync_have 失败，按和应有的值不一样处理。
+    semi_have="$(semisync_have 127.0.0.1 "$role" 2>/dev/null)" || semi_have="<plugins not loaded>"
+    semi_want="$(semisync_want "$role")"
+    if [ "$role" = primary ]; then
+      s_status="$(global_status 127.0.0.1 Rpl_semi_sync_source_status)"
+      s_clients="$(global_status 127.0.0.1 Rpl_semi_sync_source_clients)"
+      echo "  semisync: source_enabled/replica_enabled/timeout_ms/wait_point/wait_for_replica_count=${semi_have// //} Rpl_semi_sync_source_status=${s_status:-?} Rpl_semi_sync_source_clients=${s_clients:-?}"
+      # 开着却是 OFF：没有从库在确认，已经退回异步，提交不再等从库。可能是从库停了，也可能是超时之后还没回来。
+      # 算不算异常由人定，所以只提示。
+      if [ "${semi_have%% *}" = ON ] && [ "$s_status" = OFF ]; then
+        echo "  NOTE: semi-sync is enabled on this primary but Rpl_semi_sync_source_status is OFF (fell back to async; clients=${s_clients:-?})"
+      fi
+    elif [ "$role" = replica ]; then
+      s_status="$(global_status 127.0.0.1 Rpl_semi_sync_replica_status)"
+      echo "  semisync: source_enabled/replica_enabled=${semi_have// //} Rpl_semi_sync_replica_status=${s_status:-?}"
+      if [ "${semi_have#* }" = ON ] && [ "$s_status" = OFF ]; then
+        echo "  NOTE: semi-sync is enabled on this replica but Rpl_semi_sync_replica_status is OFF (receiver thread not restarted since the change, or not running; fix: /scripts/semisync.sh apply)"
+      fi
+    fi
+    if [ -n "$semi_want" ] && [ "$semi_have" != "$semi_want" ]; then
+      semi_anomaly="semi-sync settings are ${semi_have// /,}, a $role here should have ${semi_want// /,} (fix: /scripts/semisync.sh apply)"
+    fi
+  fi
   src=""
   if [ "$role" = replica ]; then
     src="$(replication_source 127.0.0.1)"
@@ -46,6 +77,10 @@ show)
   if [ -z "$anomaly" ] && [ "$dur_have" != "$dur_want" ]; then
     anomaly="durability is ${dur_have/ //}, a $role here should have ${dur_want/ //} (fix: /scripts/durability.sh apply)"
   fi
+  if [ -z "$anomaly" ] && [ "$ai_have" != "$ai_want" ]; then
+    anomaly="auto_increment_increment/offset is ${ai_have/ //}, instance $(ordinal) should have ${ai_want/ //} (fix: /scripts/autoinc.sh apply)"
+  fi
+  [ -n "$anomaly" ] || anomaly="$semi_anomaly"
   if [ -n "$anomaly" ]; then
     echo "  ANOMALY: $anomaly"
     exit 3

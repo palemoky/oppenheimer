@@ -132,7 +132,7 @@
   kinds: [adr]
   query: "检索为什么不用专门的向量数据库，比如 Milvus 或 Qdrant"
   relevant:
-    - source: docs/adr/0047-retrieval-on-postgres.md
+    - source: docs/adr/0063-retrieval-on-postgres.md
 - id: d-019
   type: design
   author: agent

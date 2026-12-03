@@ -1,4 +1,4 @@
-# 本机和 CI 用的 Postgres：官方镜像加 pgvector 和 PostGIS（设计文档 6b 检索的 5.1、ADR-0047）。
+# 本机和 CI 用的 Postgres：官方镜像加 pgvector 和 PostGIS（设计文档 6b 检索的 5.1、ADR-0063）。
 # 官方镜像不带这两个扩展；它里面已经配好了 PGDG 的 apt 源，直接装对应大版本的包。
 #
 # 版本写死，登记在 docs/infra/versions.md。PGDG 的源只留最新的包：上游出了新版本之后这里会

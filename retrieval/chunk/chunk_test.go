@@ -198,6 +198,18 @@ func TestParseRealRunbooks(t *testing.T) {
 		if e.Name() == "README.md" || filepath.Ext(e.Name()) != ".md" {
 			continue
 		}
+		// symptoms.md 是从现象反查的速查表，不是照模板写的 runbook：没有“覆盖的告警”一行，也没有固定的七节。
+		// 它能解析就行（照样入库，按它自己的小节分块）。
+		if e.Name() == "symptoms.md" {
+			md, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc, err := Parse(retrieval.KindRunbook, e.Name(), md, 0); err != nil || len(doc.Chunks) == 0 {
+				t.Errorf("%s: %d chunks, %v", e.Name(), len(doc.Chunks), err)
+			}
+			continue
+		}
 		md, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			t.Fatal(err)

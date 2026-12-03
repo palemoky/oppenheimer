@@ -2,11 +2,17 @@
 # 设计文档 2d（docs/design/2d-mesh.md），ADR-0029。由 scripts/cluster/mesh.sh up 使用。
 # 镜像的版本跟着 chart 走（docker.io/istio/pilot、proxyv2，tag 是 chart 的版本），这里不写。
 
-# 一个副本，不要它自带的 HPA：十几个边车的网格用不着，内存也放不下第二个。
-# 代价要知道：istiod 不在的时候，已经在跑的边车用最后一份配置继续工作，但端点的变化推不下去；
+# 两个副本，不要它自带的 HPA（十几个边车的网格用不着伸缩）。2026-12-01 从一个加到两个（主人定的）。
+# istiod 不在的时候，已经在跑的边车用最后一份配置继续工作，但端点的变化推不下去；
 # 注入的 webhook 的失败策略是 Fail，所以业务命名空间里建不出新 Pod（滚动发布、HPA 扩容、删掉重建都会卡住）。
+# 只有一个副本时，它所在的节点出事就是“业务 Pod 被删、istiod 也不在、业务 Pod 建不回来”：2026-12-01 的 K3 第二轮里
+# 五个服务各少一个副本，istiod 回来之后 ReplicaSet 还在退避，手工触发才恢复。
 autoscaleEnabled: false
-replicaCount: 1
+replicaCount: 2
+# 滚动时先停一个再起一个，不多起：两个副本必须在不同的节点上（下面的反亲和），而放得下它的节点现在只有两个，
+# 多起的那个没有地方去，滚动会卡住。
+rollingMaxSurge: 0
+rollingMaxUnavailable: 1
 
 # 默认是 500m、2 Gi，是给大网格的。这里的数是估的，装上之后按 kubectl top 改（设计文档第 6 节）。
 resources:
@@ -16,14 +22,17 @@ resources:
   limits:
     memory: 512Mi
 
-# 不上控制面节点，和业务服务同样的理由：它只有 6 GB，上面有 etcd（deploy/charts/service 的 avoidControlPlane）。
+# 两个副本不在同一个节点上（硬性的）：加第二个副本要的就是“一个节点没了它还在”。
+# 原来这里禁止它上控制面节点（k3s-server），现在去掉了：`k3s-agent-2` 的内存 requests 已经到 98%，放不下 256Mi，
+# 两个工作节点摆不开；k3s-server 的内存 requests 是六成，istiod 实际只用 5 毫核、150Mi 上下。
+# 所以现在的摆法是 k3s-agent-1 和 k3s-server 各一个。代价：控制面节点上多一个常驻的 Pod（和 etcd 抢内存的余量少 256Mi）；
+# k3s-server 没了的时候 apiserver 也没了，本来就建不了 Pod，那时 istiod 在不在没有区别。
 affinity:
-  nodeAffinity:
+  podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
-      nodeSelectorTerms:
-        - matchExpressions:
-            - key: node-role.kubernetes.io/control-plane
-              operator: DoesNotExist
+      - labelSelector:
+          matchLabels: {app: istiod}
+        topologyKey: kubernetes.io/hostname
 
 meshConfig:
   # 同步调用链上不重试（设计文档 1d 的 5.6）。Istio 的默认是重试 2 次，条件里有 gRPC 的 unavailable：

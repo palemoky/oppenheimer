@@ -66,14 +66,14 @@ Agent 的开发分散在三个阶段：
 
 ### 6b 检索（提前做，和 4b 并行）
 
-2026-11-30 从上面“接入 runbook 和历史复盘检索”里切出来（主人同意）：检索的公共层、本机的 Postgres、离线评测都不依赖阶段 4 的评测集，也不碰集群和现有的服务。规格在[设计 6b 检索](../design/6b-retrieval.md)，取舍在 [ADR-0047](../adr/0047-retrieval-on-postgres.md)。向量模型用本机 Ollama 的 `bge-m3`（主人定的用本机的开源模型）。
+2026-11-30 从上面“接入 runbook 和历史复盘检索”里切出来（主人同意）：检索的公共层、本机的 Postgres、离线评测都不依赖阶段 4 的评测集，也不碰集群和现有的服务。规格在[设计 6b 检索](../design/6b-retrieval.md)，取舍在 [ADR-0063](../adr/0063-retrieval-on-postgres.md)。向量模型用本机 Ollama 的 `bge-m3`（主人定的用本机的开源模型）。
 
-- [x] 设计文档和 ADR-0047 经主人确认（设计第 10 节的八件事；2026-11-30 都按建议）
+- [x] 设计文档和 ADR-0063 经主人确认（设计第 10 节的八件事；2026-11-30 都按建议）
 - [x] 本机的 Postgres：带 pgvector 和 PostGIS 的镜像、compose、`Makefile`，版本登记到 `versions.md`（2026-11-30：`make up-core` 起得来，两个扩展能加载；CI 上还没有跑过）
 - [x] `retrieval` 模块：接口、分块、分词、迁移、入库、关键词检索（Postgres 全文检索和进程内的 BM25）（2026-11-30）
 - [x] 向量：Ollama 的 `Embedder`、入库时生成、向量检索、倒数排名融合（2026-11-30；在线的 bge-m3 同日也写了、比了，效果和本机的一样，见评测记录）
 - [x] 查询集（告警名、现象描述、错误原文三类；主人不看 runbook 写约 15 条）、指标、`eval` 命令（2026-11-30：185 条加主人的 15 条；主人的里面 10 条进了评测，5 条现有的语料答不了）
-- [x] 跑评测，对比表和结论写进 `docs/notes/6b-retrieval.md`，补 ADR-0047 的“实测”（2026-11-30 第一轮：BM25 明显好于 Postgres 的全文检索，向量没有比 BM25 好，建议 Agent 先只用 BM25；主人的查询进来后要重跑）
+- [x] 跑评测，对比表和结论写进 `docs/notes/6b-retrieval.md`，补 ADR-0063 的“实测”（2026-11-30 第一轮：BM25 明显好于 Postgres 的全文检索，向量没有比 BM25 好，建议 Agent 先只用 BM25；主人的查询进来后要重跑）
 - [x] PostGIS 作为“附近的门店”的第五种对比实现，进现有的对拍和基准，数字补进 ADR-0046（2026-11-30；主实现不换；两轮基准的 p99 对不上，没有查清）
 
 留到 4b 做完之后的（设计第 9 节）：接进 Agent 的 `knowledge_search` 工具；查询时向量模型放在哪；Postgres 上集群；近似索引的对比（阶段 7）。
@@ -99,18 +99,18 @@ Agent 的开发分散在三个阶段：
 - 不改 `services/agent`、`services/` 下除 `location` 以外的服务、`pkg/`、`deploy/cluster/`、`chaos/`、`docs/PROGRESS.md`。和 4b 共用的文件只动 `go.work`、`deploy/compose/docker-compose.yml`（只加 `postgres`）、`Makefile`（`up-core` 和测试用的环境变量），而且要等主人同意设计第 10 节第 8 条。
 - **入库的目录是白名单**（`docs/runbooks`、`docs/postmortems`）。`chaos/scenarios/` 下的 `truth.md` 是 6a 的标准答案，不能进检索库。
 - 本机要开着 Ollama，里面有 `bge-m3`（`ollama list`）。CI 上没有它：单元测试用假的 `Embedder`，真模型只在 `eval` 命令里用。
-- ADR 的号取之前先 `git fetch`，看 `origin/phase-4b` 上用到了几号（2026-11-30 时它到 0045，0046 是 10a 的，0047 是这里的）。
+- ADR 的号取之前先 `git fetch`，看 `origin/phase-4b` 上用到了几号（2026-11-30 时它到 0045，0046 是 10a 的，0047 是这里的；合进 `main` 时 0047 已经被 inventory 的 ADR 用了，这里的改成了 0063）。
 
 **2026-11-30 约 05:20 UTC**
 
-- 做了：主人同意切出来先做；开了分支；写了设计文档、ADR-0047（状态“提议”）、ADR 索引的一行、本文件的这两节。**都没有提交，代码一行没写。**
+- 做了：主人同意切出来先做；开了分支；写了设计文档、ADR-0063（状态“提议”）、ADR 索引的一行、本文件的这两节。**都没有提交，代码一行没写。**
 - 查过、量过的（都写在设计里）：Postgres 19.0（2026-11-19 发布）、`postgres:19.0` 镜像的 apt 源里有 `postgresql-19-pgvector` 0.8.7 和 `postgresql-19-postgis-3` 3.7.0；pgx v5.13.0、pgvector-go v0.4.1（Go 模块代理）；还没有登记到 `versions.md`（引入时登记）。语料 48 份 runbook、341 节。Ollama 0.40.13 的 `bge-m3`：1024 维、输出已归一化、实际上下文 2048 个 token、超长默认悄悄截断（带 `truncate: false` 时返回 413）、最长的一节 1260 个 token。本机拉过 `postgres:19.0` 的镜像，没有起容器。
 - 主人同时说 10a 设计第 10 节看过了，没有疑问（已经记进 10a 的设计和断点）。
 - （这一段的“等主人的”“停在”被下面一段取代。）
 
 **2026-11-30 约 05:30 到 06:00 UTC**
 
-- 主人回：八件事都按建议。设计的状态、ADR-0047（已采纳）、ADR 索引都改了。
+- 主人回：八件事都按建议。设计的状态、ADR-0063（已采纳）、ADR 索引都改了。
 - 主人另说有硅基流动的 15 元代金券，可以调在线的 bge-m3。定的做法：开发和评测用本机的；在线的做成第二种 `Embedder`、在评测里多跑一行，留给“Agent 在集群里查询时怎么生成向量”那一步（设计第 9 节第 2 条）。**这个实现还没有写**，要主人先把密钥写进 `.env` 的 `SILICONFLOW_API_KEY`；接口、价格、长度上限接的时候查官方文档。
 - 本机的 Postgres 做了：`deploy/compose/postgres/Dockerfile`（`postgres:19.0` 加两个 apt 包，版本用通配写到小版本）、compose 的 `postgres` 服务（宿主机 5433，卷挂在 `/var/lib/postgresql`）、`Makefile`（`CORE_SERVICES` 加了它，`up-core` 多建 Postgres 的 `retrieval_db` 和 `location_db`，导出 `OPPENHEIMER_TEST_POSTGRES_DSN`，`test-unit` 里把它清空）、`versions.md` 三行。`make up-core` 跑了两遍都成功，`vector` 0.8.7、`postgis` 3.7.0 能 `CREATE EXTENSION`。
 - `retrieval/` 模块的骨架：`go.mod`、`retrieval.go`（类型和接口，主会话写的，是给子 Agent 的契约），`go.work` 加了一行。
@@ -123,7 +123,7 @@ Agent 的开发分散在三个阶段：
 - 两个子 Agent 都回来了，都验收了（读了实现、在仓库根重跑了 lint 和测试）。**全部改动仍然没有提交。**
 - **PostGIS**：`services/location/internal/storeindex/postgis.go` 和测试、基准。对拍三份数据全过（含极点）。主会话改了一处：默认的查法换成第一步只用最近邻（子 Agent 发现先圈范围的写法执行计划不稳定），原写法留作 `postgis_range`。数字和结论在 ADR-0046“第五种对比”：主实现不换。**两轮基准的 p99 对不上（0.4 对 1.1 到 1.9 毫秒），没有查清**，主会话那一轮跑的时候另一个子 Agent 也在用机器。
 - **`retrieval/`**：十个包都有了，命令 `go run ./retrieval/cmd/retrieval`（`ingest`、`search`、`eval`、`gen-alert-queries`）。主会话验收时改了两处（几乎是空的节不成块；按文档算指标之前先去重），和设计不一样的地方记在设计第 11 节，子 Agent 提的四个接口问题也在那里，**还没有处理**。
-- **评测第一轮**：结果和结论在 [notes/6b-retrieval.md](../notes/6b-retrieval.md)、ADR-0047“实测”。本机的 `retrieval_db` 里是最新的入库结果（347 块，带向量）；基线的 JSON 在 `retrieval/eval/runs/2026-11-30-baseline.json`（不入库）。
+- **评测第一轮**：结果和结论在 [notes/6b-retrieval.md](../notes/6b-retrieval.md)、ADR-0063“实测”。本机的 `retrieval_db` 里是最新的入库结果（347 块，带向量）；基线的 JSON 在 `retrieval/eval/runs/2026-11-30-baseline.json`（不入库）。
 - **知道的问题**：
   - 子 Agent 跑 `go work sync` 时，它把 `services/agent` 的 `go.yaml.in/yaml/v3` 从 3.0.5 升到 3.0.6、还动了 `services/gateway` 的间接依赖；子 Agent 把这四个文件还原了（不在它能改的范围）。workspace 里统一用 3.0.6，能构建；以后谁对 agent 跑 `go mod tidy`，它的 `go.mod` 会变，那是正常的。
   - CI 上还没有跑过：`make up-core` 要在 CI 里构建 Postgres 的镜像，`retrieval` 是新模块，会被 `detect` 找到。推送后看。

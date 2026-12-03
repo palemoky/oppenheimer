@@ -309,8 +309,12 @@ func TestNoFalsePositivesUnderConcurrentWrites(t *testing.T) {
 		}
 	})
 
+	// 至少跑 2 秒；写的一方太慢（CI 上带 -race、库的每次提交都刷盘，2 秒里只写得了十几笔）时接着跑到写够为止，
+	// 最多 30 秒：这条要的是“核对和足够多的写入交错过”，不是固定的时长。
+	const minWrites = 50
 	rounds := 0
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; rounds++ {
+	for start := time.Now(); ctx.Err() == nil &&
+		(time.Since(start) < 2*time.Second || (writes.Load() < minWrites && time.Since(start) < 30*time.Second)); rounds++ {
 		r, err := Collect(ctx, f.db, Options{Now: f.now, ReservedWindow: 2 * time.Hour, Full: true, StuckAfter: time.Hour})
 		if err != nil {
 			t.Fatal(err)
@@ -321,7 +325,7 @@ func TestNoFalsePositivesUnderConcurrentWrites(t *testing.T) {
 	}
 	cancel()
 	wg.Wait()
-	if rounds < 5 || writes.Load() < 50 {
+	if rounds < 5 || writes.Load() < minWrites {
 		t.Fatalf("too little happened to mean anything: %d rounds, %d writes", rounds, writes.Load())
 	}
 	t.Logf("%d checks against %d concurrent writes", rounds, writes.Load())

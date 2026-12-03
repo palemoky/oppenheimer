@@ -21,6 +21,7 @@ import (
 	"github.com/palemoky/oppenheimer/api/eventx"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
+	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/cache"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
@@ -50,10 +51,43 @@ const kafkaStartTimeout = 30 * time.Second
 // redisStartTimeout 是启动时连接 Redis 的时限。
 const redisStartTimeout = 5 * time.Second
 
-// closeDelayMaxAttempts 是延迟关单消息的最大处理次数。到期消息到达时订单按本机时钟还没过期
-// （与发送方的时钟有偏差）会返回错误重试；默认的 5 次退避合计不到 2 秒，容不下秒级的时钟偏差。
-// 10 次在 RetryMax 5 秒下合计约 20 秒，再长就交给 sweeper。
-const closeDelayMaxAttempts = 10
+// workerIDsPerDB 是每个订单库的租约表管多少个节点号：第 i 个库管 [16i, 16i+15]（ADR-0053）。
+// 段的大小是写死的，不随库的个数变：加库时已有的段不动，否则新旧版本对“哪个库管哪些号”的看法不一样，
+// 两个进程可能从两张表里租到同一个号。16 个号够一个库上同时有 16 个 order 进程（滚动发布时新旧并存也算），
+// 64 个号够 4 个库。
+const workerIDsPerDB = 16
+
+// openIDs 按配置得到订单号的发号器，以及要交给 app.Run 续租的租约（固定节点号时没有）。
+// 出错时也返回已经租到的那些，调用方负责让出。
+//
+//   - 设了 WORKER_ID：固定用它（本机、CI）。
+//   - 默认：从第一个订单库的 0 到 15 号里租一个，所有用户共用。
+//   - WORKER_LEASE_PER_DB=on：每个订单库各租一个，按用户所在的库选发号器。
+func openIDs(ctx context.Context, cfg config, dbs []*sql.DB, router *sharding.Router, logger *slog.Logger) (service.IDGenerator, []*idgen.Lease, error) {
+	if cfg.workerID != idgen.Leased {
+		g, err := idgen.New(cfg.workerID)
+		return g, nil, err
+	}
+	n := 1
+	if cfg.workerLeasePerDB {
+		n = len(dbs)
+	}
+	gens := make([]*idgen.Generator, 0, n)
+	leases := make([]*idgen.Lease, 0, n)
+	for i := range n {
+		lo := int64(i * workerIDsPerDB)
+		g, l, err := idgen.OpenRange(ctx, dbs[i], lo, lo+workerIDsPerDB-1, logger)
+		if err != nil {
+			return nil, leases, fmt.Errorf("lease a worker id from order db %d: %w", i, err)
+		}
+		gens, leases = append(gens, g), append(leases, l)
+	}
+	if n == 1 {
+		return gens[0], leases, nil
+	}
+	ids, err := idgen.NewByShard(gens, func(userID int64) int { return router.DB(router.ForUser(userID)) })
+	return ids, leases, err
+}
 
 // defaultCloseConcurrency 是 CLOSE_CONCURRENCY 的默认值：延迟关单的消费者在一个分区内同时处理的到期消息数。
 //
@@ -134,6 +168,17 @@ const (
 	reserveHopTimeout   = reserveHopBudget + grpcx.SidecarMargin
 )
 
+// paymentHopBudget 是 order 调 payment 这一跳的预算（deploy/envoy/order.yaml 的 to_payment、
+// deploy/cluster/mesh/payment.yaml 的 from-order 两条出站路由的 timeout），有测试核对。
+// 这一跳只有“超时关单前查支付单”（ADR-0049），在延迟关单的消费者和 sweeper 里，没有用户在等，
+// 和 Reserve 一样按“区分慢和坏”定，取 3 秒。下限：必须比 payment 访问自己的库的时限（2 秒，ADR-0047）长，
+// 库挂住时 payment 要来得及自己答出降级错误，否则被边车截断的请求算它的 5xx（payment 那边有测试核对每条路由）。
+// 上限：查这一次加上之后的订单库事务要在 service.DefaultEventTimeout 之内，有测试核对。
+const (
+	paymentHopBudget  = 3 * time.Second
+	paymentHopTimeout = paymentHopBudget + grpcx.SidecarMargin
+)
+
 // reserveMethod 是 Reserve 的完整方法名：进程里按它取时限，两份边车配置里按它（HTTP/2 的 :path）匹配路由。
 const reserveMethod = inventoryv1.InventoryService_Reserve_FullMethodName
 
@@ -208,7 +253,9 @@ type config struct {
 	// closeConcurrency 是延迟关单的消费者每个分区的并发度，见 defaultCloseConcurrency。
 	closeConcurrency   int
 	workerID           int64
+	workerLeasePerDB   bool
 	inventoryAddr      string
+	paymentAddr        string
 	paymentTimeout     time.Duration
 	idempotencyTTL     time.Duration
 	sweeper            service.SweeperConfig
@@ -245,6 +292,7 @@ func loadConfig() (config, error) {
 		httpAddr:      cmp.Or(os.Getenv("HTTP_ADDR"), ":8081"),
 		grpcAddr:      cmp.Or(os.Getenv("GRPC_ADDR"), ":9081"),
 		inventoryAddr: cmp.Or(os.Getenv("INVENTORY_ADDR"), "127.0.0.1:9082"),
+		paymentAddr:   cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083"),
 		kafkaPrefix:   os.Getenv("KAFKA_PREFIX"),
 		redisAddr:     cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
 		redisPrefix:   os.Getenv("REDIS_PREFIX"),
@@ -377,6 +425,22 @@ func loadConfig() (config, error) {
 	}
 	if cfg.workerID != idgen.Leased && (cfg.workerID < 0 || cfg.workerID > idgen.MaxWorkerID) {
 		return cfg, fmt.Errorf("WORKER_ID must be in [0, %d], or unset to lease one", idgen.MaxWorkerID)
+	}
+	// WORKER_LEASE_PER_DB=on：每个订单库各租一个节点号，给哪个库的用户发号就用那个库上的（ADR-0053）。
+	// 默认 off：只从第一个订单库租一个，所有用户共用。**打开之前所有副本必须已经是认得这个开关的版本**
+	// （那个版本只从第一个库的 0 到 15 号里租）：更早的版本会租 0 到 63 的任何一个，可能和别的库租出去的号相同。
+	switch v := os.Getenv("WORKER_LEASE_PER_DB"); v {
+	case "", "off":
+	case "on":
+		cfg.workerLeasePerDB = true
+	default:
+		return cfg, fmt.Errorf("WORKER_LEASE_PER_DB must be on or off, got %q", v)
+	}
+	if cfg.workerLeasePerDB && cfg.workerID != idgen.Leased {
+		return cfg, errors.New("WORKER_LEASE_PER_DB=on needs WORKER_ID unset: a fixed worker id cannot be per database")
+	}
+	if n := len(cfg.mysqlDSNs); n*workerIDsPerDB > idgen.MaxWorkerID+1 {
+		return cfg, fmt.Errorf("%d order databases need %d worker ids, have %d", n, n*workerIDsPerDB, idgen.MaxWorkerID+1)
 	}
 	if cfg.paymentTimeout, err = envDuration("PAYMENT_TIMEOUT", service.DefaultPaymentTimeout); err != nil {
 		return cfg, err
@@ -630,18 +694,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	logger.InfoContext(ctx, "order archive", "configured", cold != nil)
 
-	// 订单号的节点号。租约表放在第一个订单库（设计文档 2c 的 5.2）。
-	ids, idLease, err := idgen.Open(ctx, cfg.workerID, dbs[0], logger)
+	// 订单号的节点号（ADR-0028、ADR-0053）。
+	ids, idLeases, err := openIDs(ctx, cfg, dbs, router, logger)
+	// 正常退出时由 app.Run 停（让出节点号）；这里兜的是装配中途失败的情况（包括只租到一部分），
+	// 免得这些号白占一个租期。Stop 可以重复调用。
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		for _, l := range idLeases {
+			_ = l.Stop(sctx)
+		}
+	}()
 	if err != nil {
 		return fmt.Errorf("open id generator: %w", err)
-	}
-	if idLease != nil {
-		// 正常退出时由 app.Run 停（让出节点号）；这里兜的是装配中途失败的情况，免得这个号白占一个租期。Stop 可以重复调用。
-		defer func() {
-			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer cancel()
-			_ = idLease.Stop(sctx)
-		}()
 	}
 
 	conn, err := grpcx.Dial(cfg.inventoryAddr, grpcx.WithHopTimeouts(inventoryHopTimeout,
@@ -650,6 +715,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	defer conn.Close()
+	// 超时关单前查支付单（ADR-0049）。拨号是惰性的，payment 此刻不在也照样启动；它不在的时候关单会等它回来。
+	payConn, err := grpcx.Dial(cfg.paymentAddr, grpcx.WithHopTimeout(paymentHopTimeout))
+	if err != nil {
+		return err
+	}
+	defer payConn.Close()
 
 	rctx, rcancel := context.WithTimeout(ctx, redisStartTimeout)
 	defer rcancel()
@@ -767,6 +838,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Gate:       gate,
 		Sender:     producer,
 		Inventory:  inventoryv1.NewInventoryServiceClient(conn),
+		Payments:   paymentv1.NewPaymentServiceClient(payConn),
 		IDs:        ids,
 		Logger:     logger,
 		OrderCache: orderCache,
@@ -891,7 +963,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Topics:      []string{closeTopic},
 		Logger:      logger,
 		Concurrency: cfg.closeConcurrency,
-		MaxAttempts: closeDelayMaxAttempts,
+		// 和落库、支付结果的消费者一样不设重试上限（ADR-0021）：订单库连不上是普通错误，留在分区里等库回来，
+		// 死信只收标成 Permanent 的。原来这里是 10 次（为“到期提醒到了、按本机时钟还没过期”的时钟偏差留的，
+		// 约 20 秒，再长交给 sweeper）；2026-12-01 一个节点失联时订单库 0 不在了几分钟，13 条关单消息因此进了死信。
+		// 没有上限之后，时钟偏差那种情形是在分区里多等几轮（退避到 RetryMax），等本机时钟过了订单的到期时刻就关掉。
+		// 关单的消息按订单库分区（closePartition），一个库不在只挡住它自己的分区。
+		MaxAttempts: math.MaxInt,
 	}, svc.CloseDueHandler(service.DefaultEventTimeout))
 	if err != nil {
 		return err
@@ -951,8 +1028,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 汇总日志在 gRPC 停下之后才停（停止顺序与列表相反），停止时把最后一段的拒绝次数也记下来。
 	// 节点号的租约紧跟在健康检查之后：它比 gRPC 晚停，受理还在进行时一直能发号，gRPC 停了之后才让出。
 	components := []app.Component{httpServer}
-	if idLease != nil {
-		components = append(components, idLease)
+	for _, l := range idLeases {
+		components = append(components, l)
 	}
 	components = append(components, readLimitReporter)
 	for _, r := range relays {

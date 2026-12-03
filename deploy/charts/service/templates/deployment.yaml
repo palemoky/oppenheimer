@@ -63,6 +63,9 @@ spec:
       # 服务不调 Kubernetes API，不挂令牌。
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         # 镜像是 distroless nonroot，用户名 nonroot；runAsNonRoot 要数字的 uid 才能校验。

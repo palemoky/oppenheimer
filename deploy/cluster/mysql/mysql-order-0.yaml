@@ -7,6 +7,12 @@ priorityClassName: middleware
 # 每秒只能回放约 87 个事务，100 单/秒起就落后；从库和另一个分片的主库又在同一个节点上抢刷盘的额度。
 # 代价和从库所在节点掉电之后要做的事见 ADR-0032。
 replicaDurability: relaxed
+# 半同步复制（ADR-0048）：主库提交要等从库确认收到 binlog，等不到 1 秒就退回异步（不卡写入），从库回来后自己恢复。
+# 目的是把“主库宕机时丢掉还没复制出去的事务”的窗口缩到只剩退回异步的那一段。从库开着 replicaDurability: relaxed 时的相互作用也写在 ADR-0048。
+# mysql-main 是单实例，没有从库可等，不开。改动会让两个实例滚动重启（插件在 server.cnf 里）。
+semiSync:
+  enabled: true
+  timeoutMs: 1000
 serverIdBase: 11          # 和本机 compose 的 11、12 对应
 preferredNode: k3s-agent-1
 databases:
@@ -28,6 +34,9 @@ mysqld:
 # 同一天又从 2Gi 提到 2560Mi：灌完 1000 万单后匿名内存 1844 MB（缓冲池 1047、固定开销约 400、分配器留着的约 400），贴着 2Gi。
 resources:
   memory: 2560Mi
+  # 调度只按 2304Mi 算（ADR-0061）：每个节点三个实例一共让出 768Mi 的 requests。常驻内存现在是 0.8 到 1.75Gi；
+  # 2026-11-24 mysql-main 到过上限的 90%（正好是这个数），再往下调就会低于它到过的用量。
+  memoryRequest: 2304Mi
   # CPU requests 按实测定（2026-11-22，3b 的记录 round-8-cpu-requests.md 第 5 节；算法和为什么乘 0.9 见 deploy/cluster/services/gateway.yaml）：
   # 混合读写 1526 请求/秒时主库用 0.42 到 0.45 核，从库 0.15 到 0.19 核。主从是同一个 StatefulSet，只能给同一个数，按主库给。
   cpu: 400m

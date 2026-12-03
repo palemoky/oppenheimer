@@ -329,6 +329,9 @@ type Stock struct {
 	// Sold 已售出的数量
 	Sold int64 `json:"sold"`
 
+	// Stale 为 true 时这是上一次查到的数：库存的库这一刻不通，没有读到现在的。不出现或为 false 时是现在的数。
+	Stale *bool `json:"stale,omitempty"`
+
 	// UnitPrice 一笔金额。`amount` 的单位是该币种的最小货币单位（人民币为分）。
 	UnitPrice Money `json:"unit_price"`
 }

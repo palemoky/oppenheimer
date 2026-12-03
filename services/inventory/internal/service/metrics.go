@@ -14,6 +14,8 @@ import (
 var (
 	meter = otelx.Meter("github.com/palemoky/oppenheimer/services/inventory/internal/service")
 
+	staleStockServed = otelx.Counter(meter, "inventory.stock.stale_served",
+		"库不通时查库存答了上一次查到的数的次数（ADR-0059）。在涨说明库存的库对这个副本不通")
 	stockReserved = otelx.Counter(meter, "inventory.stock.reserved",
 		"预占生效的件数（新的预占；幂等重放不计）")
 	stockReleased = otelx.Counter(meter, "inventory.stock.released",

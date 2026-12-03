@@ -86,7 +86,7 @@ func runWatchTotals(ctx context.Context, logger *slog.Logger, args []string) err
 		if dsn == "" {
 			return nil, fmt.Errorf("%s has an empty DSN", name)
 		}
-		db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: dsn, MaxOpenConns: 2})
+		db, err := mysqlx.Open(connectCtx, mysqlx.Config{DSN: dsn, MaxOpenConns: 2, ReadTimeout: reconReadTimeout})
 		if err != nil {
 			return nil, fmt.Errorf("connect %s: %w", name, err)
 		}

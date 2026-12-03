@@ -5,7 +5,7 @@
 #   - 复制停了以后 Seconds_Behind_Source 是 NULL，延迟的序列会断掉，阈值规则发现不了。
 #     所以“主从延迟大”之外另写“该有延迟指标的从库没有了”：按清单（下面的两个从库）显式 absent，
 #     并且要 SQL 线程的状态也没有才响（线程状态在、值是 0 的情况由“复制停了”报，不重复）。
-#     清单是 2026-11-23 在 Prometheus 上查到的：mysql-order-0-1、mysql-order-1-1（mysql-main 没有从库）。加从库要同步改这里。
+#     清单是三组主从：mysql-order-0、mysql-order-1、mysql-main（2026-12-02 加了从库，ADR-0057）。加带从库的实例要同步改这里。
 #   - “有增长”类（Collector）写成 increase(x[w]) > 0 or (x > 0 unless x offset w)：计数器从不存在到第一次出现，increase() 是 0。
 #
 # 标签只放有限的枚举：cluster（mysql-order-0 之类）、instance（Pod 名，数量固定的有状态副本）、topic 不用。Pod IP 不进标签。
@@ -93,29 +93,80 @@ spec:
             description: "从库在追，但落后超过 30 秒。读从库的接口会读到旧数据（订单列表、对账）；落后继续拉大会变成数据风险。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
 
-        # 清单里的从库没有延迟的序列，SQL 线程的状态也没有：exporter 不报了，或者连不上、或者复制被拆掉了。
+        # 半同步复制开着（rpl_semi_sync_source_enabled = 1），但状态是关（rpl_semi_sync_source_status = 0）：已经退回异步，
+        # 主库提交不再等从库确认，这时主库出事，还没复制出去的事务会丢。ADR-0048。
+        # 退回异步是故意的取舍：从库停了或网络断了，主库等满 timeout（1 秒）之后不再等，写入不会卡死；所以这是 warning，不是 critical。
+        # 从库回来、重新连上之后状态自己回到开，告警随之恢复。持续 1 分钟才响，过滤掉短暂的抖动。
+        # 只有主库上 source_enabled 是 1（从库上是 0），所以只会报主库。三组主从都开着（mysql-main 是 2026-12-02 加从库时开的，ADR-0057）。
+        # 指标名按 mysqld_exporter 的惯例（mysql_global_variables_*、mysql_global_status_*，ON/OFF 转成 1/0）和上面
+        # mysql_global_variables_max_connections 的写法；没有在集群里的真实 exporter 上核对过名字，只有单元测试。
+        - alert: MySQLSemiSyncFellBack
+          expr: |
+            mysql_global_variables_rpl_semi_sync_source_enabled == 1
+            and on (cluster, instance)
+            mysql_global_status_rpl_semi_sync_source_status == 0
+          for: 1m
+          labels:
+            severity: warning
+            component: mysql
+          annotations:
+            summary: "MySQL 主库 {{ $labels.instance }} 的半同步已退回异步"
+            description: "半同步复制开着，但主库没有从库在确认：提交不再等从库，主库此时宕机会丢掉还没复制出去的事务。常见原因是从库停了、IO 线程断了或网络不通；从库恢复之后会自己回到半同步。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
+
+        # 同一组实例里有一个在写行、另一个 5 分钟一行都没写：复制卡住了，哪怕线程的状态还是 Running。
+        # 出处：阶段 4 的 T6（2026-11-30，限了盘的临时实例）：从库的盘满时 IO 线程等空间、回放线程卡在提交上，
+        # 两个线程的状态都是 ON、错误号 0，SHOW REPLICA STATUS 自己也挂住，上面三条都不一定响。
+        # 不看复制状态，只比两边 InnoDB 实际写的行数（主库执行、从库回放都算），所以不依赖 SHOW REPLICA STATUS，
+        # 也不写死谁是主库（切换之后照样成立）。
+        # 看不到的情形：卡住的实例连 SHOW GLOBAL STATUS 也答不了时这条序列断掉，min 里就没有它了，那时归 MySQLDown 管。
+        # 这条没有在真实的卡住上触发过（临时实例没有接 exporter），只有单元测试。
+        - alert: MySQLReplicaNotApplying
+          expr: |
+            max by (cluster) (sum by (cluster, instance) (rate(mysql_global_status_innodb_row_ops_total{operation=~"inserted|updated|deleted"}[5m]))) > 1
+            and on (cluster)
+            min by (cluster) (sum by (cluster, instance) (rate(mysql_global_status_innodb_row_ops_total{operation=~"inserted|updated|deleted"}[5m]))) == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: mysql
+          annotations:
+            summary: "MySQL {{ $labels.cluster }} 的主库在写（每秒 {{ $value | humanize }} 行），有一个实例 5 分钟一行都没有写"
+            description: "同一组主从里一个实例在写行，另一个没有：从库没有在回放。复制线程的状态可能仍然是 Running（盘满时就是这样）。从库上的数据在变旧，这时主库再出事就要丢数据。先看从库的盘和线程在等什么。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-disk-full.md
+
+        # 清单里的一组主从没有任何实例在报延迟，SQL 线程的状态也没有：exporter 不报了，或者连不上、或者复制被拆掉了。
         # 与“复制停了”互补：线程状态在（值是 0）归那两条管。for 5m 是设计规定的。出处：设计 1.3 第 3 条。
-        # absent() 的结果带着等式匹配器里的 instance 标签，所以告警能指出是哪个从库。
+        # 按组（cluster 标签）判断，不写死哪个 Pod 是从库：2026-12-01 以前写的是 instance="...-1"，主库切到序号 1 之后
+        # 那个实例成了主库、没有复制的指标，这条就误响（两次切换演练都响了），而真正的从库（序号 0）没了反倒不响。
+        # 代价是告警只指出哪一组，不指出哪个实例；一组只有一个从库，看 middleware.sh mysql 的输出就知道是谁。
+        # 清单是写死的三组，加带从库的实例要同步改这里。absent() 的结果带着等式匹配器里的 cluster 标签。
         - alert: MySQLReplicaMetricsMissing
           expr: |
             (
-              absent(mysql_slave_status_seconds_behind_source{instance="mysql-order-0-1"})
+              absent(mysql_slave_status_seconds_behind_source{cluster="mysql-order-0"})
               and
-              absent(mysql_slave_status_replica_sql_running{instance="mysql-order-0-1"})
+              absent(mysql_slave_status_replica_sql_running{cluster="mysql-order-0"})
             )
             or
             (
-              absent(mysql_slave_status_seconds_behind_source{instance="mysql-order-1-1"})
+              absent(mysql_slave_status_seconds_behind_source{cluster="mysql-order-1"})
               and
-              absent(mysql_slave_status_replica_sql_running{instance="mysql-order-1-1"})
+              absent(mysql_slave_status_replica_sql_running{cluster="mysql-order-1"})
+            )
+            or
+            (
+              absent(mysql_slave_status_seconds_behind_source{cluster="mysql-main"})
+              and
+              absent(mysql_slave_status_replica_sql_running{cluster="mysql-main"})
             )
           for: 5m
           labels:
             severity: warning
             component: mysql
           annotations:
-            summary: "MySQL 从库 {{ $labels.instance }} 的延迟和复制状态指标都没有了（absent = {{ $value }}）"
-            description: "该有主从延迟指标的从库 5 分钟没有延迟的序列，SQL 线程的状态也没有。可能是复制被拆了、从库没了，或者 exporter 读不到复制状态。“延迟大”的阈值规则在这种情况下不会响。出处：设计 1.3 第 3 条。"
+            summary: "MySQL {{ $labels.cluster }} 没有实例在报延迟和复制状态（absent = {{ $value }}）"
+            description: "这一组主从里 5 分钟没有任何实例报延迟的序列，SQL 线程的状态也没有。可能是复制被拆了、从库没了，或者 exporter 读不到复制状态。“延迟大”的阈值规则在这种情况下不会响。出处：设计 1.3 第 3 条。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/mysql-replication.md
 
         # 连接数超过 max_connections 的 80%。出处：round-6 4.3（没有撞上，但配置上没有东西保证不撞：order 的连接池按副本数乘上去

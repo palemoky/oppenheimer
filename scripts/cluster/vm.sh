@@ -4,6 +4,8 @@
 #   vm.sh create [名字...]    创建 cluster.env 里登记的虚拟机（不给名字就是全部）；已存在的跳过
 #   vm.sh list                列出虚拟机和它们的状态
 #   vm.sh resize <名字...>    把虚拟机的内存改成 cluster.env 里登记的值：正常关机、改配置、再开机。必须写明名字
+#   vm.sh poweroff <名字>     强制断电（等于拔电源），虚拟机和磁盘都留着。只给故障实验用，一次一台，必须写明名字
+#   vm.sh start <名字...>     把关着的虚拟机开机，等到 ssh 能连上
 #   vm.sh destroy <名字...>   关机并删除虚拟机和它的磁盘。不可恢复，必须写明名字
 #
 # 做法：每台虚拟机的系统盘由 Ubuntu 的 cloud image 复制而来并放大到指定大小；第一次开机时
@@ -230,6 +232,46 @@ resize)
   done
   virsh list --all
   ;;
+poweroff)
+  # 故障实验用的“节点突然没了”。virsh 里这个动作叫 destroy，但它只是断电，不删定义和磁盘；
+  # 和本脚本的 destroy 子命令（连盘一起删）不是一回事，所以这里另起名字。
+  # 断电不给系统落盘的机会：上面的 MySQL 从库可能要重建、Redis 的 AOF 尾部可能损坏（2026-11-17 发生过）。
+  if [[ $# -ne 1 ]]; then
+    echo "poweroff needs exactly one VM name" >&2
+    exit 2
+  fi
+  find_node "$1" || {
+    echo "unknown node $1 (not in cluster.env)" >&2
+    exit 2
+  }
+  if [[ "$(virsh domstate "$1")" != "running" ]]; then
+    echo "$1 is not running" >&2
+    exit 1
+  fi
+  virsh destroy "$1" >/dev/null
+  echo "==> $1 powered off at $(date -u +%FT%TZ)"
+  virsh list --all
+  ;;
+start)
+  if [[ $# -eq 0 ]]; then
+    echo "start needs explicit VM names" >&2
+    exit 2
+  fi
+  for n in "$@"; do
+    find_node "$n" || {
+      echo "unknown node $n (not in cluster.env)" >&2
+      exit 2
+    }
+    if [[ "$(virsh domstate "$n")" == "running" ]]; then
+      echo "==> $n already running, skipped"
+      continue
+    fi
+    virsh start "$n" >/dev/null
+    echo "==> $n started at $(date -u +%FT%TZ)"
+    wait_ssh
+  done
+  virsh list --all
+  ;;
 destroy)
   if [[ $# -eq 0 ]]; then
     echo "destroy needs explicit VM names" >&2
@@ -249,7 +291,7 @@ destroy)
   done
   ;;
 *)
-  echo "usage: $0 create [name...] | list | resize <name...> | destroy <name...>" >&2
+  echo "usage: $0 create [name...] | list | resize <name...> | poweroff <name> | start <name...> | destroy <name...>" >&2
   exit 2
   ;;
 esac

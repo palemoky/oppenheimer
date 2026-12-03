@@ -39,6 +39,10 @@ import (
 	"github.com/palemoky/oppenheimer/services/recon/internal/recon"
 )
 
+// reconReadTimeout 关掉连接池兜底的读超时（mysqlx.Config.ReadTimeout，默认 60 秒）：对账有合法的大查询
+// （全量时按范围算校验和），不能被当成“服务端不应答”。对端整个没了仍然由 keepalive 在十来秒内发现（ADR-0056）。
+const reconReadTimeout = -1
+
 const (
 	serviceName = "recon"
 	// connectTimeout 是连上全部库的时限。
@@ -363,7 +367,7 @@ func connect(ctx context.Context, o options) (recon.Topology, func(), error) {
 	// 每个库上同时最多 db-concurrency 条语句，再留两个给修复和复查之外的零星语句。
 	maxConns := o.dbConcurrency + 2
 	open := func(name, dsn string) (*recon.DB, error) {
-		conn, err := mysqlx.Open(ctx, mysqlx.Config{DSN: dsn, MaxOpenConns: maxConns})
+		conn, err := mysqlx.Open(ctx, mysqlx.Config{DSN: dsn, MaxOpenConns: maxConns, ReadTimeout: reconReadTimeout})
 		if err != nil {
 			return nil, fmt.Errorf("connect %s: %w", name, err)
 		}

@@ -121,6 +121,32 @@ func TestInventoryHopTimeoutMatchesEnvoy(t *testing.T) {
 	checkHopConstants(t)
 }
 
+// order 调 payment（超时关单前查支付单，ADR-0049）的按跳时限和 Envoy 上 to_payment 唯一的一条出站路由是同样的数。
+func TestPaymentHopTimeoutMatchesEnvoy(t *testing.T) {
+	t.Parallel()
+	routes := envoyRoutes(t, "order.yaml", "to_payment")
+	if len(routes) != 1 {
+		t.Fatalf("envoy to_payment has %d routes, want 1", len(routes))
+	}
+	if routes[0].Match.Prefix != "/" {
+		t.Errorf("envoy to_payment route matches %+v, want prefix \"/\"", routes[0].Match)
+	} else if got := routes[0].timeout(t); got != paymentHopBudget {
+		t.Errorf("envoy to_payment route timeout = %s, paymentHopBudget = %s; keep them equal", got, paymentHopBudget)
+	}
+	checkHopConstants(t)
+}
+
+// 集群上 payment 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 paymentHopBudget。
+func TestPaymentHopTimeoutMatchesMesh(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(repoRoot(t), "deploy", "cluster", "mesh", "payment.yaml")
+	routes := meshRoutes(t, path)
+	if i, ok := meshEdgeRoute(t, path, routes, "order", ""); ok {
+		checkMeshRoute(t, path, routes[i], paymentHopBudget)
+	}
+	checkHopConstants(t)
+}
+
 // checkHopConstants 核对进程里的几个数之间的关系。
 func checkHopConstants(t *testing.T) {
 	t.Helper()
@@ -135,6 +161,16 @@ func checkHopConstants(t *testing.T) {
 	if reserveHopTimeout != reserveHopBudget+grpcx.SidecarMargin {
 		t.Errorf("reserveHopTimeout = %s, want reserveHopBudget %s plus grpcx.SidecarMargin %s",
 			reserveHopTimeout, reserveHopBudget, grpcx.SidecarMargin)
+	}
+	if paymentHopTimeout != paymentHopBudget+grpcx.SidecarMargin {
+		t.Errorf("paymentHopTimeout = %s, want paymentHopBudget %s plus grpcx.SidecarMargin %s",
+			paymentHopTimeout, paymentHopBudget, grpcx.SidecarMargin)
+	}
+	// 延迟关单处理一条消息：查一次支付单，之后最多两次订单库事务（把查到的支付记上、关单的条件更新）。
+	// 查询等满之后至少还要剩同样长的时间，理由同下面的 Reserve。
+	if 2*paymentHopTimeout > service.DefaultEventTimeout {
+		t.Errorf("paymentHopTimeout = %s leaves less than itself within service.DefaultEventTimeout %s",
+			paymentHopTimeout, service.DefaultEventTimeout)
 	}
 	// 落库处理一条消息的时限里除了 Reserve 还有两次订单库事务：Reserve 等满之后至少还要剩同样长的时间，
 	// 否则一次慢的 Reserve 之后，本来能成功的 MarkReserved 会被消息的时限打断，白等一轮重试。

@@ -212,6 +212,7 @@ runs/<运行号>/            运行号：UTC 时间加 4 位随机，例 2026112
 - `agent.triggers.skipped`：按原因（`resolved`、`filtered`、`cooldown`、`queue_full`、`daily_budget`）
 - `agent.tool.calls`：按工具名和结果（`ok`、`error`、`timeout`）
 - `agent.tokens`：按种类（输入、输出、缓存写、缓存读）
+- 2026-11-30 起 `agent.runs`、`agent.tokens`、`agent.run.turns`、`agent.run.duration`、费用的指标都多一个 `model` 标签（最后一轮实际作答的模型，一轮都没答成时是配置里的那一个）：换后端之后新旧的花费要分得开。大盘 `deploy/cluster/monitoring/dashboards/agent.json`
 - `agent.cost.usd`、`agent.run.duration`、`agent.run.turns`
 
 告警名不进标签（放在日志和运行记录里）。这一版不给 Agent 自己配告警规则，阶段 4 用起来之后再看要哪几条。

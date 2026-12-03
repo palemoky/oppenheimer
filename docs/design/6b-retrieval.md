@@ -2,7 +2,7 @@
 
 状态：**主人 2026-11-30 确认，第 10 节的八件事都按建议定了。** 同一天主人同意把这一块从 6b 里切出来先做，并定了向量模型用本机的开源模型。
 
-本文是 6b 里“接入 runbook 和历史复盘检索”这一项的实现规格。它不依赖阶段 4 的评测集，所以和 4b 并行做；6b 的其余几项（补工具、提示词迭代、模型分层、多 Agent）仍然等 6a。数据库和几种检索做法的取舍见 [ADR-0047](../adr/0047-retrieval-on-postgres.md)。
+本文是 6b 里“接入 runbook 和历史复盘检索”这一项的实现规格。它不依赖阶段 4 的评测集，所以和 4b 并行做；6b 的其余几项（补工具、提示词迭代、模型分层、多 Agent）仍然等 6a。数据库和几种检索做法的取舍见 [ADR-0063](../adr/0063-retrieval-on-postgres.md)。
 
 ## 1. 范围
 
@@ -256,12 +256,12 @@ CREATE INDEX chunks_tokens_gin ON chunks USING gin (tokens);
 
 和计划文件里的 checkbox 一一对应。
 
-1. 本文和 ADR-0047 经主人确认。
+1. 本文和 ADR-0063 经主人确认。
 2. Postgres 的镜像、compose、`Makefile`；`versions.md` 登记。
 3. `retrieval` 模块：接口、分块、分词、迁移、入库（先不带向量）、关键词检索、BM25。
 4. 向量：Ollama 的 `Embedder`、入库时生成、向量检索、融合。
 5. 查询集（A 类自动生成；B、C 类主会话写，主人补 15 条）、指标、`eval` 命令。
-6. 跑评测，结果和结论写进 `docs/notes/6b-retrieval.md`，回头改 ADR-0047 的“实测”。
+6. 跑评测，结果和结论写进 `docs/notes/6b-retrieval.md`，回头改 ADR-0063 的“实测”。
 7. PostGIS 的对比实现、对拍、基准，数字补进 ADR-0046。
 
 模型分工：第 2、5 步的脚手架和 YAML 给 Sonnet；第 3、4 步是常规实现，给 Opus，主会话读 diff；第 7 步给 Opus（10a 的另外三种对比实现就是这样做的）。查询集里 B、C 类由主会话写。这里没有涉及资金、库存、订单状态的代码。

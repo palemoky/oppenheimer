@@ -30,6 +30,8 @@ var degradedReasons = []string{
 	errx.ReasonOrderQueueUnavailable,
 	errx.ReasonOrderUnavailable,
 	errx.ReasonArchiveUnavailable,
+	errx.ReasonPaymentUnavailable,
+	errx.ReasonOrderIndexUnavailable,
 	errx.ReasonFeatureDisabled,
 }
 

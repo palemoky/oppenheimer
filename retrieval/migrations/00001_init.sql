@@ -1,6 +1,6 @@
 -- +goose Up
 
--- 检索的库（设计文档 6b 检索 5.2 节，ADR-0047）。一行文档是“某一类（kind）内容的一篇”，一行分块是它的一节。
+-- 检索的库（设计文档 6b 检索 5.2 节，ADR-0063）。一行文档是“某一类（kind）内容的一篇”，一行分块是它的一节。
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE documents (

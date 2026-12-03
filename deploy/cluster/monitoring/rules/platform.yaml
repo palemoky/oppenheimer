@@ -100,6 +100,81 @@ spec:
             description: "agent 的数据盘剩余低于 30 GiB。MySQL、Kafka 的数据（local-path 卷）都在这块盘上，写满了会让数据库或 broker 起不来。出处：3a 第 3 步、round-9 第 3 节。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/node-disk.md
 
+        # 节点可用内存低，两档。看 node_memory_MemAvailable_bytes（内核估的“不换出就能腾出来的内存”），不看 MemFree：
+        # 页缓存是可以回收的，MemFree 低是正常的。
+        # 数的来由（2026-12-01 的故障实验）：一个节点在 MemAvailable 降到约 1.0 GB 时突然卡死，没有 swap，
+        # 剩下的几乎全是正在用的文件页（回收不掉，又要反复重读，系统在抖动里停住），之前没有任何告警。
+        # 所以 critical 定在 1.5 GiB（离卡死点还有约 0.5 GB 的余量），warning 定在 2.5 GiB。
+        # kubelet 的软驱逐线是 memory.available 低于 2500Mi 持续 30 秒（ADR-0051），但它自己算的“可用内存”（总量减工作集）
+        # 比 MemAvailable 高约 0.4 GB，所以 kubelet 开始计时的时候 MemAvailable 大约在 2.1 GiB：2.5 GiB 的 warning 在它之前响，
+        # 1.5 GiB 的 critical 在驱逐线之后（驱逐没起作用、或涨得比驱逐快时才会走到这里）。
+        # 每台节点 14 GiB、没有 swap，这两条不分 server 和 agent。
+        - alert: NodeMemoryAvailableLow
+          expr: node_memory_MemAvailable_bytes{job="node-exporter"} < 2.5 * 1024^3
+          for: 2m
+          labels:
+            severity: warning
+            component: node
+          annotations:
+            summary: "节点 {{ $labels.instance }} 的可用内存只剩 {{ $value | humanize1024 }}B"
+            description: "节点的 MemAvailable 低于 2.5 GiB。没有 swap，实验里降到约 1.0 GB 时节点卡死。先找是哪个 Pod 在涨，在 critical 之前止血。出处：2026-12-01 的节点内存实验。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/node-memory.md
+
+        # 30 秒：从 1.5 GiB 到卡死点只有约 0.5 GB，内存涨得快的时候留给人的时间不多，for 不能长。
+        # 代价是尖峰可能误报一次；MemAvailable 是内核估的值，不是一秒一抖的量。
+        - alert: NodeMemoryAvailableCritical
+          expr: node_memory_MemAvailable_bytes{job="node-exporter"} < 1.5 * 1024^3
+          for: 30s
+          labels:
+            severity: critical
+            component: node
+          annotations:
+            summary: "节点 {{ $labels.instance }} 的可用内存只剩 {{ $value | humanize1024 }}B，快卡死了"
+            description: "节点的 MemAvailable 低于 1.5 GiB，离实验里量到的卡死点（约 1.0 GB）只有约 0.5 GB。卡死之后节点不应答，监控也看不到它了。现在就要删掉或重启占内存的 Pod。出处：2026-12-01 的节点内存实验。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/node-memory.md
+
+        # 节点之间的网络不通，用复制链路推断（集群里没有节点互相探测的组件，这次不加）。
+        # 三类信号都是跨节点的复制链路，各自在一个节点上、对端在另一个节点上：MySQL 从库的 IO 线程停了、
+        # Redis 从库和主库的链路断了、MySQL 半同步退回了异步。任何一类单独出现都有很多别的原因
+        # （一个 Pod 挂了、盘满了、一次主从切换），已经有各自的告警。同时有两类以上断着、而且三个节点都是 Ready，
+        # 多半是节点之间的网络（实验里两个工作节点之间的包全丢 5 分钟就是这个样子，响了十来条告警没有一条指向它）。
+        # 这是推断，不是测出来的：不能排除两边恰好各有原因。
+        # 表达式的写法：MySQL 一侧（从库的 IO 线程停了，或者半同步退回了异步）和 Redis 一侧（从库的链路断了）**同时**有问题，
+        # 并且 Ready 的节点数等于所有节点数（有节点 NotReady 时是节点宕机，有别的告警，这条不响）。
+        # 为什么不是“三类里任意两类”：从库的 IO 线程一停，主库的半同步就跟着退回异步，这两类是同一个原因，
+        # 一个从库自己出事（盘满、被重启）就会凑成两类。MySQL 和 Redis 是两套互不相干的东西，它们的跨节点链路同时断，
+        # 共同的原因才多半是网络。半同步那一类的条件和 MySQLSemiSyncFellBack 一样，抄自 middleware.yaml。
+        # 各类用的是原始指标，没有各自的 for：Redis 主从切换时几十秒的链路抖动碰上一个 MySQL 的问题也会凑成，靠整条的 1 分钟挡。
+        - alert: CrossNodeLinksDown
+          expr: |
+            (
+                (
+                  count(mysql_slave_status_replica_io_running == 0)
+                  or
+                  count(
+                    mysql_global_variables_rpl_semi_sync_source_enabled == 1
+                    and on (cluster, instance)
+                    mysql_global_status_rpl_semi_sync_source_status == 0
+                  )
+                )
+              and on ()
+                count(redis_master_link_up == 0)
+            )
+            and on ()
+            (
+              count(kube_node_status_condition{condition="Ready",status="true"} == 1)
+              ==
+              count(kube_node_info)
+            )
+          for: 1m
+          labels:
+            severity: critical
+            component: node
+          annotations:
+            summary: "MySQL 和 Redis 的跨节点复制链路同时断着，而所有节点都是 Ready：多半是节点之间的网络不通"
+            description: "MySQL 一侧（从库的 IO 线程停了或者半同步退回了异步）和 Redis 一侧（从库的链路断了）同时成立，节点都是 Ready。这是推断，不是探测的结果。验证：从一个节点 ping 另一个节点，看 flannel 的 VXLAN（flannel.1 接口、UDP 8472）。出处：2026-12-01 的节点间断网实验。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/cross-node-links.md
+
     - name: platform.kubernetes
       interval: 30s
       rules:
@@ -157,6 +232,46 @@ spec:
             summary: "入口 Envoy {{ $labels.pod }} 跑在 k3s-server 上（kube_pod_info = {{ $value }}）"
             description: "入口的 Envoy 应该在工作节点上。跑在 server 上会和 etcd、控制面抢资源，压测时入口一满整个集群的控制面跟着慢。出处：round-8。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/ingress-placement.md
+
+        # 自带的 KubeAPIDown（absent(up{job="apiserver"})，for 15m）在 values 里关掉了，这里重写，for 缩短成 3 分钟。
+        # 原因：2026-12-01 的实验里控制面停了 10 分钟，自带的那条只到 pending，响的是 etcdInsufficientMembers。
+        # 3 分钟和自带的 etcdInsufficientMembers（for: 3m）对齐，两条几乎同时响。
+        # 这套集群只有一个控制面节点，apiserver 不在就是整个控制面不在，没有“还有别的副本”可等，15 分钟没有必要。
+        # 表达式比自带的多了 == 1：apiserver 不在时 Prometheus 刷新不了服务发现，目标多半还留着、只是抓不到（up 是 0，不是没有），
+        # 光用 absent(up) 要等序列真的消失；写成“没有一个 up 为 1 的”两种情形都算。
+        # 代价：k3s 重启（升级、手工重启）超过 3 分钟会响一次；2026-12-01 量到的是 start 之后 20 秒内节点 Ready。
+        - alert: KubeAPIDown
+          expr: absent(up{job="apiserver"} == 1)
+          for: 3m
+          labels:
+            severity: critical
+            component: kubernetes
+          annotations:
+            summary: "apiserver 已经 3 分钟抓不到，单控制面意味着整个控制面不在"
+            description: "没有一个 up{job=\"apiserver\"} 为 1 的目标（抓不到，或者序列消失了）。只有一个控制面节点，apiserver 不在时 kubectl 用不了、不调度、CronJob 不触发、各个控制器（envoy-gateway、KEDA、Strimzi）连不上自己退出；已经在跑的数据面不受影响。出处：2026-12-01 的控制面停机实验（K1）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/kube-api-down.md
+
+        # 自带的 KubeNodeNotReady（for 15m）在 values 里关掉了，这里重写，for 缩短成 2 分钟。
+        # 原因：2026-12-02 的实验（K5）把工作节点 k3s-agent-1 强制断电 15 分钟，没有一条告警直接说“一个节点没了”：
+        # 自带的这条 for 是 15 分钟，刚好没够着；最早响的是 MeshEndpointEjected（断电后 1 分 18 秒）、
+        # MySQLSemiSyncFellBack（1 分 26 秒）、MySQLDown（2 分 25 秒），TargetDown 要 10 分 53 秒。
+        # 节点是断电后约 53 秒变成 NotReady 的。
+        # 为什么是 2 分钟：节点失联约 50 秒后才 NotReady，再加 2 分钟约 3 分钟通知，和 KubeAPIDown 的 3 分钟同一个量级。
+        # k3s 重启时节点 20 秒内回到 Ready，够不着这条。
+        # 表达式：节点断电后 Ready 条件是 Unknown，status="true" 的那条序列是 0，所以这个写法同时覆盖 False 和 Unknown。
+        # 和自带的比，去掉了“and kube_node_spec_unschedulable == 0”：手册里的处理办法是先 cordon 再切换，
+        # 带着这个条件，cordon 一下告警就结束了，而节点还没回来。
+        # 代价：节点重启（手工重启虚拟机、升级内核）超过 2 分钟会响一次。
+        - alert: KubeNodeNotReady
+          expr: kube_node_status_condition{job="kube-state-metrics",condition="Ready",status="true"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            component: node
+          annotations:
+            summary: "节点 {{ $labels.node }} 已经 2 分钟不是 Ready"
+            description: "节点的 Ready 条件不是 true（False，或者失联后的 Unknown）。这个节点上的本地盘有状态 Pod（MySQL、Redis、Kafka）换不了节点，只能等它回来或者切到另一个节点上的副本；300 秒后其余 Pod 被驱逐，另一个工作节点的内存 requests 已经接近满，多半装不下，会一直 Pending。出处：2026-12-02 的工作节点断电实验（K5）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/node-down.md
 
     - name: platform.monitoring
       interval: 30s

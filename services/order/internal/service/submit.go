@@ -74,6 +74,13 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 		s.logger.WarnContext(ctx, "order id lease expired, rejecting admission", "user_id", userID)
 		return nil, admissionFailed(ctx, errLandingUnavailable)
 	}
+	if errors.Is(err, idgen.ErrClockMovedBackwards) {
+		// 本机时钟被往回拨了（NTP 校时、虚拟机暂停恢复）：发号器在时钟走回上一次发号的毫秒之前不发号。
+		// 和租约过期一样，什么都还没发生、这个副本自己会好，按“落不了库”降级，让客户端带同一个幂等键重试
+		// （多半落到另一个副本）。答内部错误的话是 500，还算成本服务的故障。2026-12-01 时钟偏移的实验（K2）后改的。
+		s.logger.WarnContext(ctx, "clock moved backwards, rejecting admission", "user_id", userID, "error", err)
+		return nil, admissionFailed(ctx, errLandingUnavailable)
+	}
 	if err != nil {
 		return nil, admissionFailed(ctx, s.internal(ctx, "generate order id", err, "user_id", userID))
 	}
@@ -277,8 +284,8 @@ func (s *Service) submitPartition(orderID int64) (partition int32, ok bool) {
 // closePartition 返回这张订单的延迟关单消息发到哪个分区，和 submitPartition 同一个算法，分区数是 order.close.delay 的。
 // 没有配置分区数时 ok 为 false。
 //
-// 为什么关单的消息也要跟着库走：一个库不可用时它的关单消息每条要重试到上限（closeDelayMaxAttempts）才进死信，
-// 这段时间占着它所在的 lane；按 key 的哈希分区时两个库的消息排在同一条 lane 里，好库的订单到了支付时限关不掉，
+// 为什么关单的消息也要跟着库走：一个库不可用时它的关单消息留在原地重试、不进死信（ADR-0021，没有重试上限），
+// 一直占着它所在的 lane；按 key 的哈希分区时两个库的消息排在同一条 lane 里，好库的订单到了支付时限关不掉，
 // 只能等 sweeper。按库分区之后被占住的只是坏库自己的分区。
 // 延迟消费者要求“分区内的到期时间随位点递增”，这里不受影响：所有消息的延迟相同，只是换了分到哪个分区的规则。
 func (s *Service) closePartition(orderID int64) (partition int32, ok bool) {

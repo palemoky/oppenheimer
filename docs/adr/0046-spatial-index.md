@@ -124,7 +124,7 @@
 
 ### 第五种对比：PostGIS（2026-11-30 补）
 
-Postgres 因为检索提前引入了（[ADR-0047](0047-retrieval-on-postgres.md)），所以把上面留着的这一条做了。Postgres 19.0、PostGIS 3.7.0，在本机的 OrbStack 容器里；门店另存一份，`geography(Point, 4326)` 一列加 GiST 索引。实现和测试是 Opus 子 Agent 写的（`postgis.go`），主会话读了实现、重跑了对拍和基准。对拍三份数据都过，**极点那一份也过**（geography 的 GiST 用地心三维坐标的外接框，没有经纬度的接缝）。
+Postgres 因为检索提前引入了（[ADR-0063](0063-retrieval-on-postgres.md)），所以把上面留着的这一条做了。Postgres 19.0、PostGIS 3.7.0，在本机的 OrbStack 容器里；门店另存一份，`geography(Point, 4326)` 一列加 GiST 索引。实现和测试是 Opus 子 Agent 写的（`postgis.go`），主会话读了实现、重跑了对拍和基准。对拍三份数据都过，**极点那一份也过**（geography 的 GiST 用地心三维坐标的外接框，没有经纬度的接缝）。
 
 p50 / p99（毫秒），同一次运行里重量了 GeoHash 和 MySQL 空间索引作参照。这一轮是主会话跑的，当时另一个子 Agent 也在用这台机器：
 

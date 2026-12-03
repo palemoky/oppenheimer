@@ -1,9 +1,11 @@
 package kafkax_test
 
 import (
+	"context"
 	"crypto/rand"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 
@@ -32,7 +34,16 @@ func TestEnsureTopicsVisibleImmediately(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = kadm.NewClient(creator).DeleteTopics(t.Context(), name, name+".dlq")
+			// t.Context() 在 Cleanup 运行前已经取消，用它删除会直接失败，topic 就留在 broker 上；清理用独立的 ctx。
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			resp, err := kadm.NewClient(creator).DeleteTopics(ctx, name, name+".dlq")
+			if err == nil {
+				err = resp.Error()
+			}
+			if err != nil {
+				t.Errorf("delete topics %s: %v", name, err)
+			}
 		})
 
 		other, err := kafkax.NewClient(ctx, cfg)

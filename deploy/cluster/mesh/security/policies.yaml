@@ -59,7 +59,7 @@ spec:
   rules:
     - from:
         - source:
-            principals: [cluster.local/ns/__NS__/sa/gateway]
+            principals: [cluster.local/ns/__NS__/sa/gateway, cluster.local/ns/__NS__/sa/order]
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy

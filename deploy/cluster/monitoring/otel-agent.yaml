@@ -13,7 +13,9 @@ image:
   repository: otel/opentelemetry-collector-contrib # tag 由 monitoring.sh 用 --set 传入（cluster.env 的 OTELCOL_VERSION）
 
 resources:
-  requests: {cpu: 50m, memory: 128Mi}
+  # 内存 requests 和 limits 写成一样（2026-12-01，B6 的 K3 第三轮）：原来 requests 128Mi，实际用 90 到 240Mi，
+  # 节点内存紧张时它是“超出 requests”的那一组，被驱逐了 5 次（原地重建又被驱逐），这个节点的日志断断续续。
+  requests: {cpu: 50m, memory: 256Mi}
   limits: {memory: 256Mi}
 
 presets:

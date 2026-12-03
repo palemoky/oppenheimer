@@ -97,6 +97,9 @@ message GetStockResponse {
   int64 reserved = 3;
   int64 sold = 4;
   oppenheimer.common.v1.Money unit_price = 5;
+  // stale 为 true 表示这是上一次查到的数：库存的库这一刻不通，没有读到现在的（ADR-0059）。
+  // 只可能出现在展示用的查询上；下单、对账不读这个接口的数。
+  bool stale = 6;
 }
 
 message WarmUpRequest {
