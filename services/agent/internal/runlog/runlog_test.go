@@ -73,6 +73,32 @@ func TestRunRoundTrip(t *testing.T) {
 	}
 }
 
+// 评测给运行指定目录名（变体加第几遍）：已经存在的目录不能再建一次，否则事件会追加进上一次的记录。
+func TestCreateNamedRunOnce(t *testing.T) {
+	s, dir := open(t)
+	run, err := s.Create(Meta{ID: "A-1", Eval: &EvalMeta{Variant: "A", Repeat: 1, VariantsSHA256: "abc"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Finish(Summary{ID: "A-1"})
+	b, err := os.ReadFile(filepath.Join(dir, "A-1", metaFile))
+	if err != nil || !strings.Contains(string(b), `"variant": "A"`) {
+		t.Errorf("meta = %s, err = %v", b, err)
+	}
+	if _, err := s.Create(Meta{ID: "A-1"}); err == nil {
+		t.Error("creating an existing run directory succeeded")
+	}
+	// serve 的运行没有 eval 这一项。
+	run, err = s.Create(Meta{ID: NewID(time.Now())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Finish(Summary{ID: run.ID()})
+	if b, _ := s.ReadFile(run.ID(), metaFile); strings.Contains(string(b), `"eval"`) {
+		t.Errorf("serve meta has an eval member: %s", b)
+	}
+}
+
 func TestEventsDropsTornLastLine(t *testing.T) {
 	s, dir := open(t)
 	run, err := s.Create(Meta{ID: "20261124T000000Z-aaaa"})

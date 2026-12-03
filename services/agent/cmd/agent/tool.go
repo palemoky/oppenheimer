@@ -84,6 +84,8 @@ func toolFlags(fs *flag.FlagSet, cfg *serveConfig) {
 	fs.StringVar(&cfg.lokiURL, "loki-url", os.Getenv("LOKI_URL"), "Loki base URL (default $LOKI_URL); empty disables the loki_* tools")
 	fs.StringVar(&cfg.kubeconfig, "kubeconfig", "", "kubeconfig path for the kube_* and pprof_capture tools (local use)")
 	fs.BoolVar(&cfg.inCluster, "in-cluster", false, "use the pod's ServiceAccount for the kube_* and pprof_capture tools")
+	fs.StringVar(&cfg.impersonate, "impersonate", "",
+		"impersonate this user for the kube_* and pprof_capture tools, e.g. system:serviceaccount:monitoring:agent (the kubeconfig identity needs impersonate rights)")
 	fs.StringVar(&cfg.pprofNamespace, "pprof-namespace", pprof.DefaultNamespace, "the only namespace pprof_capture may port-forward into")
 	fs.StringVar(&cfg.hiddenNamespaces, "hidden-namespaces", tool.DefaultHiddenNamespaces,
 		"comma-separated namespaces every tool treats as nonexistent (the fault injection tooling); empty hides none")

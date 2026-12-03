@@ -1,0 +1,4 @@
+{"variants":[
+  {"name":"A","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"","repeats":2},
+  {"name":"C","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":40,"system_file":"","question_suffix":"","repeats":1}
+]}

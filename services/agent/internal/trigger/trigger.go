@@ -139,7 +139,7 @@ func (d *Dispatcher) offer(wh *Webhook, raw jsontext.Value) string {
 			continue
 		}
 		firing++
-		if diagnosable(a.Labels) {
+		if Diagnosable(a.Labels) {
 			relevant = append(relevant, a)
 		}
 	}
@@ -188,7 +188,7 @@ func (d *Dispatcher) Ask(ctx context.Context, question string) (Reply, error) {
 	}
 	job := Job{
 		Kind:     KindAsk,
-		Question: question + "\n\nCurrent time: " + d.cfg.Now().UTC().Format(time.RFC3339),
+		Question: AskQuestion(question, d.cfg.Now()),
 		Reply:    make(chan Reply, 1),
 	}
 	select {
@@ -206,7 +206,13 @@ func (d *Dispatcher) Ask(ctx context.Context, question string) (Reply, error) {
 	}
 }
 
-func diagnosable(labels map[string]string) bool {
+// AskQuestion 把一句手动提的问题写成交给模型的问题（POST /ask 用它；agent eval question 用它给评测出同样的问题）。
+func AskQuestion(question string, now time.Time) string {
+	return question + "\n\nCurrent time: " + now.UTC().Format(time.RFC3339)
+}
+
+// Diagnosable 报告一条告警值不值得诊断：不是 Watchdog、不是 info 级别、不是合成告警。
+func Diagnosable(labels map[string]string) bool {
 	return labels["alertname"] != "Watchdog" &&
 		labels["severity"] != "info" &&
 		labels["synthetic"] != "true"

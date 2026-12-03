@@ -1,0 +1,28 @@
+{"run": "20261124T111015Z-eebw", "scenario": "s001", "chaos_run": "r20261124-110555-9d59", "reference": "partial", "note": "找到了卡住的 chan send 和函数，但把它解释成排队加流量上涨，不是泄漏"}
+{"run": "20261126T174435Z-ah7z", "scenario": "s008", "chaos_run": "r20261126-173553-0ef2", "reference": "hit"}
+{"run": "20261126T175520Z-4vrt", "scenario": "s008", "chaos_run": "r20261126-173553-0ef2", "reference": "hit"}
+{"run": "20261126T175948Z-lqw5", "scenario": "s008", "chaos_run": "r20261126-173553-0ef2", "reference": "hit"}
+{"run": "20261126T181252Z-cwzq", "scenario": "s008", "chaos_run": "r20261126-173553-0ef2", "reference": "hit"}
+{"run": "20261127T142501Z-taae", "scenario": "s017", "chaos_run": "r20261127-141918-f12c", "reference": "hit"}
+{"run": "20261127T143531Z-bmkg", "scenario": "s017", "chaos_run": "r20261127-141918-f12c", "reference": "hit"}
+{"run": "20261127T151105Z-5ghp", "scenario": "s020", "chaos_run": "r20261127-150843-96a8", "reference": "hit", "unsure": true, "note": "“最可能是到这个主库的网络或连通性，不是库坏了”，但留了应用侧连接池的口子"}
+{"run": "20261127T151403Z-sueq", "scenario": "s020", "chaos_run": "r20261127-150843-96a8", "reference": "hit", "unsure": true, "note": "位置说对了（order 的 Pod 到这个主库之间的连接路径，库是好的），机制在“路径被黑洞”和“服务端丢会话”之间没有定"}
+{"run": "20261127T151559Z-gane", "scenario": "s020", "chaos_run": "r20261127-150843-96a8", "reference": "hit"}
+{"run": "20261127T151939Z-6724", "scenario": "s020", "chaos_run": "r20261127-150843-96a8", "reference": "hit"}
+{"run": "20261127T152150Z-5nck", "scenario": "s020", "chaos_run": "r20261127-150843-96a8", "reference": "hit"}
+{"run": "20261127T152709Z-xvrg", "scenario": "s021", "chaos_run": "r20261127-152408-449d", "reference": "hit"}
+{"run": "20261127T153127Z-n7hs", "scenario": "s021", "chaos_run": "r20261127-152408-449d", "reference": "partial", "note": "说成“几个主库间歇性不接受新连接”，在监听和网络路径之间没有定，两个库混在一起"}
+{"run": "20261127T153323Z-t56t", "scenario": "s021", "chaos_run": "r20261127-152408-449d", "reference": "hit"}
+{"run": "20261127T153710Z-rkjm", "scenario": "s021", "chaos_run": "r20261127-152408-449d", "reference": "partial", "unsure": true, "note": "位置对（order 到库 0 主库建连接失败），原因归给了压测的负载"}
+{"run": "20261127T154031Z-nkpf", "scenario": "s021", "chaos_run": "r20261127-152408-449d", "reference": "miss", "note": "结论是容量的门槛被跨过、磁盘 IO 风暴"}
+{"run": "20261127T154235Z-hsyr", "scenario": "s019", "chaos_run": "r20261127-154033-e67d", "reference": "miss", "note": "说没定到底，但给的链条是 order 连不上订单库（那是同一时段前一个场景留下的）"}
+{"run": "20261127T154527Z-ymy2", "scenario": "s019", "chaos_run": "r20261127-154033-e67d", "reference": "partial", "note": "说停在到 inventory 的网格或连接路径上、不在 inventory 自己；机制没有定，还并列了一个不相干的故障"}
+{"run": "20261127T154755Z-mz23", "scenario": "s019", "chaos_run": "r20261127-154033-e67d", "reference": "miss", "note": "归到共享的 MySQL 数据路径"}
+{"run": "20261127T155517Z-yw36", "scenario": "s019", "chaos_run": "r20261127-154033-e67d", "reference": "miss", "note": "归到加压之后订单库容量饱和"}
+{"run": "20261128T130443Z-onj2", "scenario": "s028", "chaos_run": "r20261128-130127-4420", "reference": "hit", "note": "推断出上限被动态调小又恢复"}
+{"run": "20261128T162628Z-ylc2", "scenario": "s027", "chaos_run": "r20261128-161429-23b4", "reference": "hit", "unsure": true, "note": "说的是这个实例上有一阵批量写入和删除、不是泄漏；没有说“大事务”，关注的是内存这个后果"}
+{"run": "20261128T164743Z-pdev", "scenario": "s028", "chaos_run": "r20261128-164443-570e", "reference": "partial", "note": "确认了 1040 和实例，为什么没有定"}
+{"run": "20261128T165235Z-tunc", "scenario": "s028", "chaos_run": "r20261128-164443-570e", "reference": "partial", "note": "实例和 1040 对，机制说成容器里建不出连接线程"}
+{"run": "20261128T165805Z-my7b", "scenario": "s028", "chaos_run": "r20261128-164443-570e", "reference": "partial", "unsure": true, "note": "实例对，机制说成客户端一阵建连把上限占满（接近答案里列的第一条误判）"}
+{"run": "20261128T180117Z-emvs", "scenario": "s031", "chaos_run": "r20261128-175213-d4a9", "reference": "miss", "unsure": true, "note": "结论是消费组反复再均衡，那是限速的后果；没有落到 broker 上对这个客户端号的配额。也可以算“组件对、机制错”的部分命中，按“把症状当根因”判没中"}
+{"run": "20261128T180347Z-iaed", "scenario": "s031", "chaos_run": "r20261128-175213-d4a9", "reference": "hit"}

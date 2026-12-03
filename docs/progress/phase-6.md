@@ -1,0 +1,29 @@
+# 阶段 6（诊断 Agent 进阶）的进度记录
+
+> 从 `docs/PROGRESS.md` 原样搬来的历史记录，新的在前。里面的“下一步”“集群现在”都是当时写的，**已经作废**；当前状态只看 [PROGRESS.md](../PROGRESS.md)。原文里的相对链接是按 `docs/` 写的，从这里点要在前面加 `../`。
+
+## 按时间的断点
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-03 约 16:35 UTC 被改写之前的那一版）
+
+**写于 2026-12-03 约 05:10 UTC。**
+
+- **判分器一致率的第一批过线**（04:34 UTC）：28 份里“命中 / 不是命中”93%，只偏严不偏松；同一份判两遍类别不同的约一成。数在[计划文件](plan/phase-6-agent.md) 6a“判分器先被评测”下面。已提交推送（`93b5411`，PR #28 的 CI 全过）。
+- **流水线在 `oppenheimer-e2e` 里走通了**（主人 12-03 同意；04:50 到 05:02 UTC，场景 s002，三个诊断进程并发）：注入、找运行号、提问、并发诊断、恢复、对账、`judge`、`report` 整条链都通，没有改脚本。e2e 那一套做完删了。过程和碰到的三件事在计划文件 6a“走通”那一项下面。
+- **三个 Dockerfile 漏了新模块**：`retrieval`、`services/location` 合进 `main` 之后，`deploy/docker/` 下三个 Dockerfile 的依赖层没有复制它们的 `go.mod`，镜像构建直接失败。本分支修了，**`main` 上还是坏的**，这个修正合回去之前别的分支构建镜像都会撞上。
+- **基线挂了定时，正在等**（05:21 UTC 起的后台进程，不依赖会话）：`tmp/agent-eval/baseline-v1-launch.sh`，进程号在同目录的 `.pid`，日志 `tmp/agent-eval/baseline-v1-launch.log`。它 09:25 UTC 备 SKU 13966 到 13985（各 8 万；13946 到 13965 早就用过了，原来记的“从 13946 起”是旧的，第一次启动因此在备 SKU 那一步退出，没有动集群，改了号 09:25 UTC 重新起的）、起 8 小时稳态压测，预热够并过了 10:00 UTC 之后先做一次稳态检查，再 `agent-eval.sh run --pass baseline-v1`，跑完停压测。做法、顺序、估时登记在计划文件 6a 的基线那一项。**接手时先看日志和 `make agent-eval-status PASS=baseline-v1`、`scripts/cluster/chaos-run.sh status`**；要放弃：杀掉那个进程（它的 trap 会恢复进行中的注入），再 `make chaos-steady ARGS=stop`。**09:25 UTC 之后本机不跑测试、lint、构建。** SKU 下次从 13986 起。
+- **没有提交的**：`docs/plan/phase-6-agent.md`、本文件（登记基线的做法）。其余的都提交推送了（`925dfc5`）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；参照标注只有 28 份（`chaos/eval/labels/history-v1.jsonl`），基线之后从开发集再标约 40 份。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-03 约 05:10 UTC 被改写之前的那一版）
+
+**写于 2026-12-03 约 02:20 UTC。**
+
+- **PR #27 合了**，阶段 6 开始。6a 的九项设计主人 12-03 确认（判分模型他改成 `deepseek-flash`，只在低谷价调用）。
+- **评测怎么跑**（ADR-0062）：一次注入里，Mac mini 上并发跑“变体 × 3 遍”个诊断进程，扮成 Agent 的 ServiceAccount 访问集群；问什么、什么时候开始由流水线定；判分离线做、可以重做。命令都是 `agent eval <子命令>`，编排是 `scripts/cluster/agent-eval.sh`（`make agent-eval-build`、`agent-eval`、`agent-eval-status`）。
+- **分集**：开发集 20、留出集 8，在 `chaos/eval/split.json`（`scripts/cluster/agent-eval-split.sh --check` 能重算核对）。**留出集的 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读**，到 6b 结束才跑。
+- **`chaos/eval/` 主人盲测前不读**（写进了 `chaos/README.md`）。给主人的东西只能有场景编号和汇总的数。
+- **历史运行**：卷上的 86 次存到了 `chaos/eval/history/`（不入库）。能对上场景的报告 57 份，其中 29 份属于留出集，所以**参照标注只有 28 份**（`chaos/eval/labels/history-v1.jsonl`）。判分的提示词是对着这 28 份调的措辞，所以它们上面的一致率偏乐观；基线之后要从开发集的报告里再标约 40 份，那一批也过九成才信判分器。
+- **真实路径没有跑过的**：`agent-eval.sh` 只跑过 `--dry-run`；`diagnose` 没有对真的模型并发跑过；`judge` 没有调过真的模型。对集群只做过只读的验证（见计划文件 6a 那几项后面的备注）。
+- 实现时定下的几件事和已知的局限在设计 5.1（CPU 剖析排队、费用上限是松的等）。
+- 两个子 Agent 的 worktree 和分支都删了。

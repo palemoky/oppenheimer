@@ -1,0 +1,5 @@
+{"variants":[
+  {"name":"A","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"","repeats":3},
+  {"name":"B","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"Background: the system carries a steady baseline of synthetic traffic at all times; that traffic by itself is normal.","repeats":3},
+  {"name":"C","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":40,"system_file":"","question_suffix":"","repeats":3}
+]}

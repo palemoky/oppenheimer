@@ -5,6 +5,7 @@
 //	agent ask      向常驻的 agent 提一个问题，打印报告
 //	agent replay   按原样回放一次运行的记录（不调 API，不碰集群）
 //	agent tool     手工调一次工具，打印模型会看到的结果（不调 API）
+//	agent eval     评测：在本机并发跑多个配置不同的诊断（参赛者），见 internal/eval
 package main
 
 import (
@@ -20,6 +21,7 @@ commands:
   ask      ask a running agent a question and print its report
   replay   print a recorded run step by step
   tool     call one tool by hand and print what the model would see
+  eval     run evaluation contestants locally (agent eval help)
 `
 
 func main() {
@@ -40,6 +42,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return replayCmd(args[1:], stdout, stderr)
 	case "tool":
 		return toolCmd(args[1:], stdout, stderr)
+	case "eval":
+		return evalCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0

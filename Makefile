@@ -425,6 +425,18 @@ chaos-reveal: ## 复盘时打开答案：核对 sealed.json 的摘要（SHA=<记
 chaos-status: ## 当前有没有进行中的实验，和逐行对账还在后台跑、或者不通过又没确认的运行（只打印运行号和状态）
 	@scripts/cluster/chaos-run.sh status
 
+.PHONY: agent-eval-build
+agent-eval-build: ## 构建评测用的 agent 二进制到 tmp/agent-eval/agent；压测开始之前做，压测跑着的时候不能编译（agent-eval 找不到二进制就报错，不自己构建）
+	@scripts/cluster/agent-eval.sh build
+
+.PHONY: agent-eval
+agent-eval: ## 一轮诊断评测：make agent-eval PASS=<名字> VARIANTS=<变体清单.json> SCENARIOS="s001 s002"；对每个场景依次注入、等、让各变体并发诊断、恢复（输出在 chaos/eval/runs/<名字>/）；高峰价时段（UTC 工作日 01-04、06-10）拒绝，FORCE_PEAK=1 放行；SKIP_WARMUP=1 透传；REDO=1 重做已完成的场景；DRY_RUN=1 不连集群，只做静态检查并打印将要做什么
+	@scripts/cluster/agent-eval.sh run --pass "$(PASS)" --variants "$(VARIANTS)" $(if $(SKIP_WARMUP),--skip-warmup) $(if $(FORCE_PEAK),--force-peak) $(if $(REDO),--redo) $(if $(DRY_RUN),--dry-run) $(SCENARIOS)
+
+.PHONY: agent-eval-status
+agent-eval-status: ## 一轮评测里每个场景做到哪一步：make agent-eval-status PASS=<名字>（只打印编号和状态）
+	@scripts/cluster/agent-eval.sh status --pass "$(PASS)"
+
 .PHONY: chaos-recon-ack
 chaos-recon-ack: ## 确认看过一个运行的对账结果：make chaos-recon-ack RUN=<运行号>；不确认的话下一次注入被拒绝；逐行对账还在跑时不能确认
 	@scripts/cluster/chaos-run.sh recon-ack --run "$(RUN)"

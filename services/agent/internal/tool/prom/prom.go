@@ -38,6 +38,16 @@ type Config struct {
 
 // New 返回四个工具：prom_query、prom_query_range、prom_alerts、prom_rule。
 func New(cfg Config) []tool.Tool {
+	c := newClient(cfg)
+	return []tool.Tool{
+		&queryTool{c: c},
+		&rangeTool{c: c},
+		&alertsTool{c: c},
+		&ruleTool{c: c},
+	}
+}
+
+func newClient(cfg Config) *client {
 	c := &client{base: strings.TrimRight(cfg.BaseURL, "/"), http: cfg.HTTP, now: cfg.Now, hidden: cfg.Hidden}
 	if c.http == nil {
 		c.http = http.DefaultClient
@@ -45,12 +55,7 @@ func New(cfg Config) []tool.Tool {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	return []tool.Tool{
-		&queryTool{c: c},
-		&rangeTool{c: c},
-		&alertsTool{c: c},
-		&ruleTool{c: c},
-	}
+	return c
 }
 
 // client 建好之后只读，所以工具可以并发调用。

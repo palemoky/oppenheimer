@@ -1,0 +1,206 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/palemoky/oppenheimer/pkg/logx"
+	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
+)
+
+// evalCommand 是 agent eval 的一个子命令。加一个子命令就是在 evalCommands 里加一项。
+type evalCommand struct {
+	name    string
+	summary string
+	run     func(args []string, stdout, stderr io.Writer) int
+}
+
+var evalCommands = []evalCommand{
+	{"question", "decide the question for one fault experiment and write trigger.json", evalQuestionCmd},
+	{"diagnose", "run every variant's contestants concurrently on that question", evalDiagnoseCmd},
+	{"judge", "grade the reports of one evaluation pass against the scenarios' truth", evalJudgeCmd},
+	{"agree", "check the judge against reference labels", evalAgreeCmd},
+	{"report", "summarize one judged evaluation pass (aggregates only, no scenario content)", evalReportCmd},
+}
+
+func evalUsage() string {
+	var b strings.Builder
+	b.WriteString("usage: agent eval <command> [flags]\n\ncommands:\n")
+	for _, c := range evalCommands {
+		fmt.Fprintf(&b, "  %-9s %s\n", c.name, c.summary)
+	}
+	return b.String()
+}
+
+// evalCmd 分发 agent eval 的子命令。评测在本机跑，不调 otelx.Setup：评测的次数不进线上 Agent 的指标。
+func evalCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, evalUsage())
+		return 2
+	}
+	for _, c := range evalCommands {
+		if c.name == args[0] {
+			return c.run(args[1:], stdout, stderr)
+		}
+	}
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(stdout, evalUsage())
+		return 0
+	}
+	fmt.Fprintf(stderr, "unknown eval command %q\n\n%s", args[0], evalUsage())
+	return 2
+}
+
+func evalQuestionCmd(args []string, stdout, stderr io.Writer) int {
+	var (
+		promURL, since, report, out, hidden string
+		wait, poll                          time.Duration
+	)
+	fs := flag.NewFlagSet("eval question", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&promURL, "prometheus-url", os.Getenv("PROMETHEUS_URL"), "Prometheus base URL (default $PROMETHEUS_URL)")
+	fs.StringVar(&since, "since", "", "when the fault was injected (RFC3339); alerts active before it are ignored")
+	fs.DurationVar(&wait, "wait", 4*time.Minute, "how long to wait for an alert before falling back to -report or the routine check")
+	fs.DurationVar(&poll, "poll", 15*time.Second, "how often to read the Prometheus alerts")
+	fs.StringVar(&report, "report", "", "one-sentence report to ask about when no alert fires (empty: the routine check question)")
+	fs.StringVar(&out, "out", "trigger.json", "where to write trigger.json")
+	fs.StringVar(&hidden, "hidden-namespaces", tool.DefaultHiddenNamespaces,
+		"comma-separated namespaces whose alerts are ignored (the fault injection tooling); empty hides none")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	sinceAt, err := time.Parse(time.RFC3339, since)
+	if err != nil || promURL == "" {
+		fmt.Fprintln(stderr, "eval question: -prometheus-url and -since (RFC3339) are required")
+		return 2
+	}
+	logger := logx.New(serviceName, stderr, logx.ParseLevel(os.Getenv(logx.LevelEnv)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	promCfg := prom.Config{BaseURL: promURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(hidden, "")}
+	tr, err := eval.DecideQuestion(ctx, eval.QuestionConfig{
+		Since: sinceAt, Wait: wait, Poll: poll, Report: report, Logger: logger,
+		Alerts: func(ctx context.Context) ([]prom.Alert, error) { return prom.Alerts(ctx, promCfg) },
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "eval question:", err)
+		return 1
+	}
+	if err := eval.WriteTrigger(out, tr); err != nil {
+		fmt.Fprintln(stderr, "eval question:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "source: %s (%d alerts), written to %s\n\n%s\n", tr.Source, len(tr.Alerts), out, tr.Question)
+	return 0
+}
+
+func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
+	var (
+		cfg                                      serveConfig
+		variantsPath, questionPath, out, faultAt string
+		concurrency                              int
+		maxTotal                                 float64
+		force                                    bool
+	)
+	fs := flag.NewFlagSet("eval diagnose", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&variantsPath, "variants", "", "variants manifest (JSON)")
+	fs.StringVar(&questionPath, "question-file", "", "trigger.json written by agent eval question")
+	fs.StringVar(&out, "out", "", "output directory: one run directory per contestant plus diagnose.json")
+	fs.IntVar(&concurrency, "concurrency", 9, "how many runs may be in flight at once")
+	fs.Float64Var(&maxTotal, "max-total-cost", 10, "USD: stop starting runs once the finished ones cost this much in total")
+	fs.StringVar(&faultAt, "fault-ends-at", "", "when the fault ends (RFC3339); records per run whether it ended before that")
+	fs.BoolVar(&force, "force", false, "run even during a model's peak pricing hours")
+	toolFlags(fs, &cfg)
+	fs.DurationVar(&cfg.pprofCPUWait, "pprof-cpu-wait", 2*time.Minute,
+		"how long a contestant's CPU profile waits for another contestant's CPU profile of the same pod to finish")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if variantsPath == "" || questionPath == "" || out == "" {
+		fmt.Fprintln(stderr, "eval diagnose: -variants, -question-file and -out are required")
+		return 2
+	}
+	var faultEnds time.Time
+	if faultAt != "" {
+		t, err := time.Parse(time.RFC3339, faultAt)
+		if err != nil {
+			fmt.Fprintln(stderr, "eval diagnose: -fault-ends-at:", err)
+			return 2
+		}
+		faultEnds = t
+	}
+	logger := logx.New(serviceName, stderr, logx.ParseLevel(os.Getenv(logx.LevelEnv)))
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "eval diagnose:", err)
+		return 1
+	}
+
+	manifest, err := os.ReadFile(variantsPath)
+	if err != nil {
+		return fail(err)
+	}
+	m, err := eval.ParseManifest(manifest)
+	if err != nil {
+		return fail(err)
+	}
+	tr, err := eval.ReadTrigger(questionPath)
+	if err != nil {
+		return fail(err)
+	}
+	// 客户端各建一份、所有参赛者共用：注册表建好之后只读，每次运行的状态在 loop 给的 tool.Scope 里。
+	tools, err := buildTools(cfg, logger)
+	if err != nil {
+		return fail(fmt.Errorf("tools: %w", err))
+	}
+	contestants, err := eval.Prepare(m, eval.PrepareConfig{
+		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	sha := sha256.Sum256(manifest)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sum, err := eval.Diagnose(ctx, eval.DiagnoseConfig{
+		Out: out, Question: tr.Question, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
+		Concurrency: concurrency, MaxTotalCost: maxTotal, FaultEndsAt: faultEnds, Force: force,
+		Version: version(), Logger: logger,
+	})
+	if sum == nil {
+		return fail(err)
+	}
+	if werr := eval.WriteTable(stdout, sum); werr != nil {
+		logger.Warn("print table failed", "error", werr)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if !sum.Reported() {
+		fmt.Fprintln(stderr, "eval diagnose: no run submitted a report")
+		return 1
+	}
+	return 0
+}

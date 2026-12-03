@@ -2,7 +2,7 @@
 
 设计：[docs/design/4a-chaos-prep.md](../docs/design/4a-chaos-prep.md) 的 3.5、3.6。注入脚本是 `scripts/cluster/chaos-run.sh`，稳态的压测和检查是 `scripts/cluster/chaos-steady.sh`。
 
-**盲测时主人不读 `chaos/scenarios/` 和 `chaos/runs/`，不 `kubectl get` 任何 `*.chaos-mesh.org` 的资源（见最后一节）。** 这份 README 本身可以读：里面没有任何一个场景的内容。
+**盲测时主人不读 `chaos/scenarios/`、`chaos/runs/` 和 `chaos/eval/`（阶段 6 的评测明细：参照标注、每次诊断的记录和判分），不 `kubectl get` 任何 `*.chaos-mesh.org` 的资源（见最后一节）。** 这份 README 本身可以读：里面没有任何一个场景的内容。
 
 ## 目录
 

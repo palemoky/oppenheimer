@@ -131,6 +131,18 @@ type Result struct {
 	Err error
 }
 
+// CallCounts 按工具名合计调用次数（不分结果），并返回总数。
+func (r *Result) CallCounts() (byTool map[string]int, total int) {
+	byTool = make(map[string]int, len(r.Calls))
+	for name, byResult := range r.Calls {
+		for _, n := range byResult {
+			byTool[name] += n
+			total += n
+		}
+	}
+	return byTool, total
+}
+
 // 写进运行记录的事件。
 type (
 	evModelRequest struct {

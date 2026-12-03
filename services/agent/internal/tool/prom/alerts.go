@@ -300,3 +300,38 @@ func seconds(f float64) time.Duration {
 func indent(s string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "\n", "\n    ")
 }
+
+// ---- 给模型以外的调用方 ----
+
+// Alert 是 /api/v1/alerts 里的一条告警，给模型以外的调用方用（agent eval question）。
+type Alert struct {
+	Labels      map[string]string
+	Annotations map[string]string
+	State       string
+	// ActiveAt 在 Prometheus 没有给、或者给的值解析不了时是零值。
+	ActiveAt time.Time
+}
+
+// Alerts 读 Prometheus 当前的告警（firing 和 pending），去掉标签指向隐藏命名空间的（cfg.Hidden）。
+// 和 prom_alerts 读的是同一个接口、做的是同一种隐藏。时限由 ctx 给。
+func Alerts(ctx context.Context, cfg Config) ([]Alert, error) {
+	c := newClient(cfg)
+	resp, err := c.get(ctx, "/api/v1/alerts", nil)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Alerts []alert `json:"alerts"`
+	}
+	if err := json.Unmarshal(resp.data, &data); err != nil {
+		return nil, fmt.Errorf("cannot parse the Prometheus alerts: %w", err)
+	}
+	out := make([]Alert, 0, len(data.Alerts))
+	for _, al := range data.Alerts {
+		if c.hidden.Labels(al.Labels) {
+			continue
+		}
+		out = append(out, Alert{Labels: al.Labels, Annotations: al.Annotations, State: al.State, ActiveAt: al.activeAt()})
+	}
+	return out, nil
+}
