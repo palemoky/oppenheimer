@@ -28,8 +28,9 @@ type Source interface {
 }
 
 type entry struct {
-	polygon *Polygon
-	version int64
+	polygon  *Polygon
+	version  int64
+	merchant int64
 }
 
 // Cache 把全部配送范围放在内存里。Check 不做 I/O；Refresh 按变更序号增量地跟上数据库。
@@ -64,14 +65,30 @@ func NewCache(src Source, logger *slog.Logger) *Cache {
 // Check 判断 p 在不在门店的配送范围里。found 为 false 表示这家门店没有配送范围。
 // version 是作出判断时用的那一版范围的变更序号。
 func (c *Cache) Check(storeID int64, p geo.Point) (deliverable bool, version int64, found bool) {
+	r, found := c.CheckStore(storeID, p)
+	return r.Deliverable, r.Version, found
+}
+
+// Result 是一次配送范围判断的结果。
+type Result struct {
+	Deliverable bool
+	// Version 是作出判断时用的那一版范围的变更序号。
+	Version int64
+	// MerchantID 是这家门店所属的商家；门店表里没有这家门店（只有范围）时是 0。
+	// 它跟着范围一起装进来，范围不变它就不刷新：门店的商家写入后不改。
+	MerchantID int64
+}
+
+// CheckStore 和 Check 一样，另外带上门店所属的商家。found 为 false 表示这家门店没有配送范围。
+func (c *Cache) CheckStore(storeID int64, p geo.Point) (r Result, found bool) {
 	c.mu.RLock()
 	e, ok := c.zones[storeID]
 	c.mu.RUnlock()
 	if !ok {
-		return false, 0, false
+		return Result{}, false
 	}
 	// 多边形创建后不再改变，出了锁再算。
-	return e.polygon.Contains(p), e.version, true
+	return Result{Deliverable: e.polygon.Contains(p), Version: e.version, MerchantID: e.merchant}, true
 }
 
 // Refresh 把数据库里比水位新的配送范围全部装进来。启动时水位是 0，装的就是全量。
@@ -107,7 +124,7 @@ func (c *Cache) Refresh(ctx context.Context) error {
 					"store_id", row.StoreID, "version", row.Version, "error", err)
 				continue
 			}
-			entries[i] = entry{polygon: polygon, version: row.Version}
+			entries[i] = entry{polygon: polygon, version: row.Version, merchant: row.MerchantID}
 		}
 
 		c.mu.Lock()

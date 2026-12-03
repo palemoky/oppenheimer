@@ -166,6 +166,10 @@ func TestCheckDelivery(t *testing.T) {
 			if res.GetDeliverable() != tt.want || res.GetZoneVersion() != tt.version {
 				t.Errorf("deliverable=%v version=%d, want %v and %d", res.GetDeliverable(), res.GetZoneVersion(), tt.want, tt.version)
 			}
+			// 门店所属的商家跟着答复回去（门店 1 属于商家 11，门店 2 属于 22），在不在范围里都带。
+			if want := tt.storeID * 11; res.GetMerchantId() != want {
+				t.Errorf("merchant_id = %d, want %d", res.GetMerchantId(), want)
+			}
 		})
 	}
 }
@@ -179,8 +183,8 @@ func TestCheckDeliveryErrors(t *testing.T) {
 		reason string
 	}{
 		// 门店存在但没有配送范围，和门店不存在是同一个答案：这个接口只认配送范围。
-		{"store without a zone", &locationv1.CheckDeliveryRequest{StoreId: 3, Destination: pb(center)}, codes.NotFound, service.ReasonStoreNotFound},
-		{"unknown store", &locationv1.CheckDeliveryRequest{StoreId: 999, Destination: pb(center)}, codes.NotFound, service.ReasonStoreNotFound},
+		{"store without a zone", &locationv1.CheckDeliveryRequest{StoreId: 3, Destination: pb(center)}, codes.NotFound, errx.ReasonStoreNotFound},
+		{"unknown store", &locationv1.CheckDeliveryRequest{StoreId: 999, Destination: pb(center)}, codes.NotFound, errx.ReasonStoreNotFound},
 		{"zero store id", &locationv1.CheckDeliveryRequest{Destination: pb(center)}, codes.InvalidArgument, errx.ReasonInvalidArgument},
 		{"negative store id", &locationv1.CheckDeliveryRequest{StoreId: -1, Destination: pb(center)}, codes.InvalidArgument, errx.ReasonInvalidArgument},
 		{"no destination", &locationv1.CheckDeliveryRequest{StoreId: 1}, codes.InvalidArgument, errx.ReasonInvalidArgument},

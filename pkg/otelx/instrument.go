@@ -116,6 +116,28 @@ func SetOrder(ctx context.Context, orderID, userID int64) {
 	}
 }
 
+// SetStore 把门店号记在 ctx 当前的 span 上。storeID 为 0 时不记。
+func SetStore(ctx context.Context, storeID int64) {
+	if span := trace.SpanFromContext(ctx); span.IsRecording() && storeID != 0 {
+		span.SetAttributes(attribute.Int64("app.store_id", storeID))
+	}
+}
+
+// SetRider 把骑手号和他所在的城市记在 ctx 当前的 span 上，为 0 的那一个不记。
+// 只知道城市的地方（查附近的骑手）riderID 传 0。
+func SetRider(ctx context.Context, riderID int64, cityID int32) {
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	if riderID != 0 {
+		span.SetAttributes(attribute.Int64("app.rider_id", riderID))
+	}
+	if cityID != 0 {
+		span.SetAttributes(attribute.Int64("app.city_id", int64(cityID)))
+	}
+}
+
 // SetReason 把业务上的拒绝原因记在当前的 span 上（库存不足、限流、降级的原因码）。
 // 这些是正常结果，不把 span 标成 Error：否则“错误率”会被业务拒绝淹没。
 func SetReason(ctx context.Context, reason string) {

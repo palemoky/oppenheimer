@@ -247,6 +247,8 @@ type ZoneRow struct {
 	StoreID  int64
 	Version  int64
 	Vertices []geo.Point
+	// MerchantID 是这家门店所属的商家（stores.merchant_id，写入后不改）。门店表里没有这家门店时是 0。
+	MerchantID int64
 }
 
 // ZonesAfter 返回变更序号大于 after 的配送范围，按序号升序，最多 limit 行。
@@ -255,7 +257,9 @@ type ZoneRow struct {
 // 所有小于 n 的变更都已经提交、都在这次或者之前的结果里，所以调用方可以放心地把水位推到 n。
 func (d *DB) ZonesAfter(ctx context.Context, after int64, limit int) ([]ZoneRow, error) {
 	rows, err := d.db.QueryContext(ctx,
-		"SELECT store_id, version, vertices FROM delivery_zones WHERE version > ? ORDER BY version LIMIT ?", after, limit)
+		`SELECT z.store_id, z.version, z.vertices, IFNULL(s.merchant_id, 0)
+		   FROM delivery_zones z LEFT JOIN stores s ON s.id = z.store_id
+		  WHERE z.version > ? ORDER BY z.version LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query zones after version %d: %w", after, err)
 	}
@@ -264,7 +268,7 @@ func (d *DB) ZonesAfter(ctx context.Context, after int64, limit int) ([]ZoneRow,
 	for rows.Next() {
 		var z ZoneRow
 		var raw []byte
-		if err := rows.Scan(&z.StoreID, &z.Version, &raw); err != nil {
+		if err := rows.Scan(&z.StoreID, &z.Version, &raw, &z.MerchantID); err != nil {
 			return nil, fmt.Errorf("scan zone: %w", err)
 		}
 		if z.Vertices, err = DecodeVertices(raw); err != nil {

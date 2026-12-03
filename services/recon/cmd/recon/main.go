@@ -8,6 +8,7 @@
 //	MERCHANT_INDEX_DSNS  index 必填，商家索引库，逗号分隔，与 orderindex 相同
 //	PAYMENT_DSN          payment 必填
 //	INVENTORY_DSN        stock 必填
+//	LOCATION_DSN         dispatch 必填（location 的库；这一对不在默认的几对里，要带 -since 或 -from 跑，见 recon.PairDispatch）
 //
 // 另有三种常驻的用法，结果报成指标：recon watch-totals 按笔数和金额核对支付和订单两边（见 watch.go）；
 // recon watch-stock 核对库存的计数对不对得上流水（见 watch_stock.go）；
@@ -117,7 +118,7 @@ func parseFlags(args []string) (options, error) {
 		mode  string
 	)
 	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
-	fs.StringVar(&pairs, "pairs", "replica,index,payment,stock", "comma separated pairs to compare: "+strings.Join(recon.PairNames, ", ")+" (archive must be given explicitly)")
+	fs.StringVar(&pairs, "pairs", "replica,index,payment,stock", "comma separated pairs to compare: "+strings.Join(recon.PairNames, ", ")+" (archive and dispatch must be given explicitly)")
 	fs.DurationVar(&o.settle, "settle", 30*time.Minute, "compare only orders created before now minus this; 0 means no upper bound")
 	fs.DurationVar(&o.since, "since", 0, "incremental run: compare only orders created within this long before now, e.g. 26h; 0 means no lower bound (full run). Not for the archive pair")
 	var from, to string
@@ -418,6 +419,11 @@ func connect(ctx context.Context, o options) (recon.Topology, func(), error) {
 	}
 	if dsn := strings.TrimSpace(os.Getenv("INVENTORY_DSN")); dsn != "" && uses(recon.PairStock) {
 		if topo.Inventory, err = open("inventory", dsn); err != nil {
+			return topo, closeAll, err
+		}
+	}
+	if dsn := strings.TrimSpace(os.Getenv("LOCATION_DSN")); dsn != "" && uses(recon.PairDispatch) {
+		if topo.Location, err = open("location", dsn); err != nil {
 			return topo, closeAll, err
 		}
 	}

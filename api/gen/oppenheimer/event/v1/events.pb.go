@@ -233,8 +233,10 @@ func (*OrderEvent_PaymentResultHandled) isOrderEvent_Body() {}
 
 // OrderPaid：订单已支付。库存服务据此把预占转为已售（Confirm）。
 type OrderPaid struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PaymentId     int64                  `protobuf:"varint,1,opt,name=payment_id,json=paymentId,proto3" json:"payment_id,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	PaymentId int64                  `protobuf:"varint,1,opt,name=payment_id,json=paymentId,proto3" json:"payment_id,omitempty"`
+	// 只有带配送信息的订单才有（设计文档 10b）。location 里的派单据此建一条派单；别的消费者不看它。
+	Delivery      *PaidDelivery `protobuf:"bytes,2,opt,name=delivery,proto3" json:"delivery,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -276,6 +278,76 @@ func (x *OrderPaid) GetPaymentId() int64 {
 	return 0
 }
 
+func (x *OrderPaid) GetDelivery() *PaidDelivery {
+	if x != nil {
+		return x.Delivery
+	}
+	return nil
+}
+
+// PaidDelivery 是已支付的配送订单带给派单的信息：从哪家门店取、送到哪里。
+// 收货坐标是用户的住址：只在消息体里，不进日志、链路和指标。
+type PaidDelivery struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	StoreId int64                  `protobuf:"varint,1,opt,name=store_id,json=storeId,proto3" json:"store_id,omitempty"`
+	// 收货地址，WGS84 的度。
+	Lat           float64 `protobuf:"fixed64,2,opt,name=lat,proto3" json:"lat,omitempty"`
+	Lng           float64 `protobuf:"fixed64,3,opt,name=lng,proto3" json:"lng,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PaidDelivery) Reset() {
+	*x = PaidDelivery{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PaidDelivery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PaidDelivery) ProtoMessage() {}
+
+func (x *PaidDelivery) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PaidDelivery.ProtoReflect.Descriptor instead.
+func (*PaidDelivery) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *PaidDelivery) GetStoreId() int64 {
+	if x != nil {
+		return x.StoreId
+	}
+	return 0
+}
+
+func (x *PaidDelivery) GetLat() float64 {
+	if x != nil {
+		return x.Lat
+	}
+	return 0
+}
+
+func (x *PaidDelivery) GetLng() float64 {
+	if x != nil {
+		return x.Lng
+	}
+	return 0
+}
+
 // OrderCancelled：用户取消了待支付的订单。库存服务据此释放预占（Release）。
 type OrderCancelled struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -285,7 +357,7 @@ type OrderCancelled struct {
 
 func (x *OrderCancelled) Reset() {
 	*x = OrderCancelled{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[2]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -297,7 +369,7 @@ func (x *OrderCancelled) String() string {
 func (*OrderCancelled) ProtoMessage() {}
 
 func (x *OrderCancelled) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[2]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -310,7 +382,7 @@ func (x *OrderCancelled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderCancelled.ProtoReflect.Descriptor instead.
 func (*OrderCancelled) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{2}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{3}
 }
 
 // OrderClosed：订单超时未支付被关闭。库存服务据此释放预占。
@@ -322,7 +394,7 @@ type OrderClosed struct {
 
 func (x *OrderClosed) Reset() {
 	*x = OrderClosed{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[3]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -334,7 +406,7 @@ func (x *OrderClosed) String() string {
 func (*OrderClosed) ProtoMessage() {}
 
 func (x *OrderClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[3]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -347,7 +419,7 @@ func (x *OrderClosed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderClosed.ProtoReflect.Descriptor instead.
 func (*OrderClosed) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{3}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{4}
 }
 
 // OrderFailed：订单创建失败。库存服务据此释放预占；
@@ -362,7 +434,7 @@ type OrderFailed struct {
 
 func (x *OrderFailed) Reset() {
 	*x = OrderFailed{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[4]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -374,7 +446,7 @@ func (x *OrderFailed) String() string {
 func (*OrderFailed) ProtoMessage() {}
 
 func (x *OrderFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[4]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -387,7 +459,7 @@ func (x *OrderFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderFailed.ProtoReflect.Descriptor instead.
 func (*OrderFailed) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{4}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *OrderFailed) GetReason() string {
@@ -411,7 +483,7 @@ type PaymentResultHandled struct {
 
 func (x *PaymentResultHandled) Reset() {
 	*x = PaymentResultHandled{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[5]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -423,7 +495,7 @@ func (x *PaymentResultHandled) String() string {
 func (*PaymentResultHandled) ProtoMessage() {}
 
 func (x *PaymentResultHandled) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[5]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -436,7 +508,7 @@ func (x *PaymentResultHandled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentResultHandled.ProtoReflect.Descriptor instead.
 func (*PaymentResultHandled) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{5}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *PaymentResultHandled) GetPaymentId() int64 {
@@ -477,7 +549,7 @@ type PaymentEvent struct {
 
 func (x *PaymentEvent) Reset() {
 	*x = PaymentEvent{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[6]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -489,7 +561,7 @@ func (x *PaymentEvent) String() string {
 func (*PaymentEvent) ProtoMessage() {}
 
 func (x *PaymentEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[6]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -502,7 +574,7 @@ func (x *PaymentEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentEvent.ProtoReflect.Descriptor instead.
 func (*PaymentEvent) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{6}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PaymentEvent) GetPaymentId() int64 {
@@ -571,7 +643,7 @@ type PaymentCompleted struct {
 
 func (x *PaymentCompleted) Reset() {
 	*x = PaymentCompleted{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[7]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -583,7 +655,7 @@ func (x *PaymentCompleted) String() string {
 func (*PaymentCompleted) ProtoMessage() {}
 
 func (x *PaymentCompleted) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[7]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -596,7 +668,7 @@ func (x *PaymentCompleted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PaymentCompleted.ProtoReflect.Descriptor instead.
 func (*PaymentCompleted) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{7}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PaymentCompleted) GetSucceeded() bool {
@@ -626,14 +698,16 @@ type OrderSubmitted struct {
 	// 受理时间，作为订单的创建时间。
 	AcceptTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=accept_time,json=acceptTime,proto3" json:"accept_time,omitempty"`
 	// 支付截止时间 = 受理时间 + 支付时限。
-	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	// 只有带配送信息的订单才有（设计文档 10b 第 4 节）。
+	Delivery      *SubmittedDelivery `protobuf:"bytes,8,opt,name=delivery,proto3" json:"delivery,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OrderSubmitted) Reset() {
 	*x = OrderSubmitted{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[8]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -645,7 +719,7 @@ func (x *OrderSubmitted) String() string {
 func (*OrderSubmitted) ProtoMessage() {}
 
 func (x *OrderSubmitted) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[8]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -658,7 +732,7 @@ func (x *OrderSubmitted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderSubmitted.ProtoReflect.Descriptor instead.
 func (*OrderSubmitted) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{8}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *OrderSubmitted) GetOrderId() int64 {
@@ -710,6 +784,102 @@ func (x *OrderSubmitted) GetExpireTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *OrderSubmitted) GetDelivery() *SubmittedDelivery {
+	if x != nil {
+		return x.Delivery
+	}
+	return nil
+}
+
+// SubmittedDelivery 是受理时定下的配送信息，随订单落库。
+type SubmittedDelivery struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	StoreId int64                  `protobuf:"varint,1,opt,name=store_id,json=storeId,proto3" json:"store_id,omitempty"`
+	// 收货地址，WGS84 的度。用户的住址：不进日志、链路和指标。
+	Lat float64 `protobuf:"fixed64,2,opt,name=lat,proto3" json:"lat,omitempty"`
+	Lng float64 `protobuf:"fixed64,3,opt,name=lng,proto3" json:"lng,omitempty"`
+	// 受理时有没有问到 location。false：location 不可用或者校验被关掉，这一单是放行的，下面两个字段是 0。
+	Checked bool `protobuf:"varint,4,opt,name=checked,proto3" json:"checked,omitempty"`
+	// 判断“在范围内”时用的配送范围的版本。
+	ZoneVersion int64 `protobuf:"varint,5,opt,name=zone_version,json=zoneVersion,proto3" json:"zone_version,omitempty"`
+	// location 说的这家门店所属的商家。预占成功、知道了订单的商家之后和它比，不一致的订单置为失败。
+	StoreMerchantId int64 `protobuf:"varint,6,opt,name=store_merchant_id,json=storeMerchantId,proto3" json:"store_merchant_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SubmittedDelivery) Reset() {
+	*x = SubmittedDelivery{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubmittedDelivery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubmittedDelivery) ProtoMessage() {}
+
+func (x *SubmittedDelivery) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubmittedDelivery.ProtoReflect.Descriptor instead.
+func (*SubmittedDelivery) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *SubmittedDelivery) GetStoreId() int64 {
+	if x != nil {
+		return x.StoreId
+	}
+	return 0
+}
+
+func (x *SubmittedDelivery) GetLat() float64 {
+	if x != nil {
+		return x.Lat
+	}
+	return 0
+}
+
+func (x *SubmittedDelivery) GetLng() float64 {
+	if x != nil {
+		return x.Lng
+	}
+	return 0
+}
+
+func (x *SubmittedDelivery) GetChecked() bool {
+	if x != nil {
+		return x.Checked
+	}
+	return false
+}
+
+func (x *SubmittedDelivery) GetZoneVersion() int64 {
+	if x != nil {
+		return x.ZoneVersion
+	}
+	return 0
+}
+
+func (x *SubmittedDelivery) GetStoreMerchantId() int64 {
+	if x != nil {
+		return x.StoreMerchantId
+	}
+	return 0
+}
+
 type SubmittedItem struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SkuId         int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
@@ -720,7 +890,7 @@ type SubmittedItem struct {
 
 func (x *SubmittedItem) Reset() {
 	*x = SubmittedItem{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[9]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -732,7 +902,7 @@ func (x *SubmittedItem) String() string {
 func (*SubmittedItem) ProtoMessage() {}
 
 func (x *SubmittedItem) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[9]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -745,7 +915,7 @@ func (x *SubmittedItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmittedItem.ProtoReflect.Descriptor instead.
 func (*SubmittedItem) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{9}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SubmittedItem) GetSkuId() int64 {
@@ -775,7 +945,7 @@ type OrderCloseDue struct {
 
 func (x *OrderCloseDue) Reset() {
 	*x = OrderCloseDue{}
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[10]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -787,7 +957,7 @@ func (x *OrderCloseDue) String() string {
 func (*OrderCloseDue) ProtoMessage() {}
 
 func (x *OrderCloseDue) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[10]
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -800,7 +970,7 @@ func (x *OrderCloseDue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderCloseDue.ProtoReflect.Descriptor instead.
 func (*OrderCloseDue) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{10}
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *OrderCloseDue) GetOrderId() int64 {
@@ -824,6 +994,276 @@ func (x *OrderCloseDue) GetExpireTime() *timestamppb.Timestamp {
 	return nil
 }
 
+// DispatchEvent 是 topic dispatch.events 的信封，由 location 里的派单经 outbox 发出，key 是订单号
+// （设计文档 10b 的 5.7、ADR-0064）。10b 里还没有消费者：发它是为了让“派单失败”有地方可接（以后的退款、通知）。
+// 按至少一次投递：同一个事件可能重复，消费者按 (order_id, attempt, 事件的种类) 去重。
+type DispatchEvent struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	OrderId   int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId    int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	OccurTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	// 事件发生时派单的轮次。
+	Attempt int32 `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*DispatchEvent_Accepted
+	//	*DispatchEvent_Delivered
+	//	*DispatchEvent_Failed
+	Body          isDispatchEvent_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DispatchEvent) Reset() {
+	*x = DispatchEvent{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchEvent) ProtoMessage() {}
+
+func (x *DispatchEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchEvent.ProtoReflect.Descriptor instead.
+func (*DispatchEvent) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *DispatchEvent) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *DispatchEvent) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *DispatchEvent) GetOccurTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.OccurTime
+	}
+	return nil
+}
+
+func (x *DispatchEvent) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *DispatchEvent) GetBody() isDispatchEvent_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *DispatchEvent) GetAccepted() *DispatchAccepted {
+	if x != nil {
+		if x, ok := x.Body.(*DispatchEvent_Accepted); ok {
+			return x.Accepted
+		}
+	}
+	return nil
+}
+
+func (x *DispatchEvent) GetDelivered() *DispatchDelivered {
+	if x != nil {
+		if x, ok := x.Body.(*DispatchEvent_Delivered); ok {
+			return x.Delivered
+		}
+	}
+	return nil
+}
+
+func (x *DispatchEvent) GetFailed() *DispatchFailed {
+	if x != nil {
+		if x, ok := x.Body.(*DispatchEvent_Failed); ok {
+			return x.Failed
+		}
+	}
+	return nil
+}
+
+type isDispatchEvent_Body interface {
+	isDispatchEvent_Body()
+}
+
+type DispatchEvent_Accepted struct {
+	Accepted *DispatchAccepted `protobuf:"bytes,10,opt,name=accepted,proto3,oneof"`
+}
+
+type DispatchEvent_Delivered struct {
+	Delivered *DispatchDelivered `protobuf:"bytes,11,opt,name=delivered,proto3,oneof"`
+}
+
+type DispatchEvent_Failed struct {
+	Failed *DispatchFailed `protobuf:"bytes,12,opt,name=failed,proto3,oneof"`
+}
+
+func (*DispatchEvent_Accepted) isDispatchEvent_Body() {}
+
+func (*DispatchEvent_Delivered) isDispatchEvent_Body() {}
+
+func (*DispatchEvent_Failed) isDispatchEvent_Body() {}
+
+// DispatchAccepted：骑手接了这一单。
+type DispatchAccepted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RiderId       int64                  `protobuf:"varint,1,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DispatchAccepted) Reset() {
+	*x = DispatchAccepted{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchAccepted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchAccepted) ProtoMessage() {}
+
+func (x *DispatchAccepted) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchAccepted.ProtoReflect.Descriptor instead.
+func (*DispatchAccepted) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *DispatchAccepted) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+// DispatchDelivered：骑手送达。派单的终态。
+type DispatchDelivered struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RiderId       int64                  `protobuf:"varint,1,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DispatchDelivered) Reset() {
+	*x = DispatchDelivered{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchDelivered) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchDelivered) ProtoMessage() {}
+
+func (x *DispatchDelivered) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchDelivered.ProtoReflect.Descriptor instead.
+func (*DispatchDelivered) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *DispatchDelivered) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+// DispatchFailed：到了总时限仍然没有骑手接。派单的终态；订单仍然是已支付，钱怎么办不在这个事件的范围里。
+type DispatchFailed struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 原因码，例如 NO_RIDER。
+	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DispatchFailed) Reset() {
+	*x = DispatchFailed{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchFailed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchFailed) ProtoMessage() {}
+
+func (x *DispatchFailed) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchFailed.ProtoReflect.Descriptor instead.
+func (*DispatchFailed) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DispatchFailed) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 var File_oppenheimer_event_v1_events_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
@@ -841,10 +1281,15 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\x06closed\x18\f \x01(\v2!.oppenheimer.event.v1.OrderClosedH\x00R\x06closed\x12;\n" +
 	"\x06failed\x18\r \x01(\v2!.oppenheimer.event.v1.OrderFailedH\x00R\x06failed\x12b\n" +
 	"\x16payment_result_handled\x18\x0e \x01(\v2*.oppenheimer.event.v1.PaymentResultHandledH\x00R\x14paymentResultHandledB\x06\n" +
-	"\x04body\"*\n" +
+	"\x04body\"j\n" +
 	"\tOrderPaid\x12\x1d\n" +
 	"\n" +
-	"payment_id\x18\x01 \x01(\x03R\tpaymentId\"\x10\n" +
+	"payment_id\x18\x01 \x01(\x03R\tpaymentId\x12>\n" +
+	"\bdelivery\x18\x02 \x01(\v2\".oppenheimer.event.v1.PaidDeliveryR\bdelivery\"M\n" +
+	"\fPaidDelivery\x12\x19\n" +
+	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12\x10\n" +
+	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +
+	"\x03lng\x18\x03 \x01(\x01R\x03lng\"\x10\n" +
 	"\x0eOrderCancelled\"\r\n" +
 	"\vOrderClosed\"%\n" +
 	"\vOrderFailed\x12\x16\n" +
@@ -866,7 +1311,7 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\x04body\"f\n" +
 	"\x10PaymentCompleted\x12\x1c\n" +
 	"\tsucceeded\x18\x01 \x01(\bR\tsucceeded\x124\n" +
-	"\x06amount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\"\xc5\x02\n" +
+	"\x06amount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\"\x8a\x03\n" +
 	"\x0eOrderSubmitted\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12'\n" +
@@ -876,7 +1321,15 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\vaccept_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"acceptTime\x12;\n" +
 	"\vexpire_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"expireTime\"B\n" +
+	"expireTime\x12C\n" +
+	"\bdelivery\x18\b \x01(\v2'.oppenheimer.event.v1.SubmittedDeliveryR\bdelivery\"\xbb\x01\n" +
+	"\x11SubmittedDelivery\x12\x19\n" +
+	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12\x10\n" +
+	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +
+	"\x03lng\x18\x03 \x01(\x01R\x03lng\x12\x18\n" +
+	"\achecked\x18\x04 \x01(\bR\achecked\x12!\n" +
+	"\fzone_version\x18\x05 \x01(\x03R\vzoneVersion\x12*\n" +
+	"\x11store_merchant_id\x18\x06 \x01(\x03R\x0fstoreMerchantId\"B\n" +
 	"\rSubmittedItem\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\x80\x01\n" +
@@ -884,7 +1337,24 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12;\n" +
 	"\vexpire_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"expireTime*\x84\x01\n" +
+	"expireTime\"\xef\x02\n" +
+	"\rDispatchEvent\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\x129\n" +
+	"\n" +
+	"occur_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x05R\aattempt\x12D\n" +
+	"\baccepted\x18\n" +
+	" \x01(\v2&.oppenheimer.event.v1.DispatchAcceptedH\x00R\baccepted\x12G\n" +
+	"\tdelivered\x18\v \x01(\v2'.oppenheimer.event.v1.DispatchDeliveredH\x00R\tdelivered\x12>\n" +
+	"\x06failed\x18\f \x01(\v2$.oppenheimer.event.v1.DispatchFailedH\x00R\x06failedB\x06\n" +
+	"\x04body\"-\n" +
+	"\x10DispatchAccepted\x12\x19\n" +
+	"\brider_id\x18\x01 \x01(\x03R\ariderId\".\n" +
+	"\x11DispatchDelivered\x12\x19\n" +
+	"\brider_id\x18\x01 \x01(\x03R\ariderId\"(\n" +
+	"\x0eDispatchFailed\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason*\x84\x01\n" +
 	"\x12PaymentDisposition\x12#\n" +
 	"\x1fPAYMENT_DISPOSITION_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cPAYMENT_DISPOSITION_ACCEPTED\x10\x01\x12'\n" +
@@ -904,43 +1374,55 @@ func file_oppenheimer_event_v1_events_proto_rawDescGZIP() []byte {
 }
 
 var file_oppenheimer_event_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_oppenheimer_event_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_oppenheimer_event_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_oppenheimer_event_v1_events_proto_goTypes = []any{
 	(PaymentDisposition)(0),       // 0: oppenheimer.event.v1.PaymentDisposition
 	(*OrderEvent)(nil),            // 1: oppenheimer.event.v1.OrderEvent
 	(*OrderPaid)(nil),             // 2: oppenheimer.event.v1.OrderPaid
-	(*OrderCancelled)(nil),        // 3: oppenheimer.event.v1.OrderCancelled
-	(*OrderClosed)(nil),           // 4: oppenheimer.event.v1.OrderClosed
-	(*OrderFailed)(nil),           // 5: oppenheimer.event.v1.OrderFailed
-	(*PaymentResultHandled)(nil),  // 6: oppenheimer.event.v1.PaymentResultHandled
-	(*PaymentEvent)(nil),          // 7: oppenheimer.event.v1.PaymentEvent
-	(*PaymentCompleted)(nil),      // 8: oppenheimer.event.v1.PaymentCompleted
-	(*OrderSubmitted)(nil),        // 9: oppenheimer.event.v1.OrderSubmitted
-	(*SubmittedItem)(nil),         // 10: oppenheimer.event.v1.SubmittedItem
-	(*OrderCloseDue)(nil),         // 11: oppenheimer.event.v1.OrderCloseDue
-	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
-	(*v1.Money)(nil),              // 13: oppenheimer.common.v1.Money
+	(*PaidDelivery)(nil),          // 3: oppenheimer.event.v1.PaidDelivery
+	(*OrderCancelled)(nil),        // 4: oppenheimer.event.v1.OrderCancelled
+	(*OrderClosed)(nil),           // 5: oppenheimer.event.v1.OrderClosed
+	(*OrderFailed)(nil),           // 6: oppenheimer.event.v1.OrderFailed
+	(*PaymentResultHandled)(nil),  // 7: oppenheimer.event.v1.PaymentResultHandled
+	(*PaymentEvent)(nil),          // 8: oppenheimer.event.v1.PaymentEvent
+	(*PaymentCompleted)(nil),      // 9: oppenheimer.event.v1.PaymentCompleted
+	(*OrderSubmitted)(nil),        // 10: oppenheimer.event.v1.OrderSubmitted
+	(*SubmittedDelivery)(nil),     // 11: oppenheimer.event.v1.SubmittedDelivery
+	(*SubmittedItem)(nil),         // 12: oppenheimer.event.v1.SubmittedItem
+	(*OrderCloseDue)(nil),         // 13: oppenheimer.event.v1.OrderCloseDue
+	(*DispatchEvent)(nil),         // 14: oppenheimer.event.v1.DispatchEvent
+	(*DispatchAccepted)(nil),      // 15: oppenheimer.event.v1.DispatchAccepted
+	(*DispatchDelivered)(nil),     // 16: oppenheimer.event.v1.DispatchDelivered
+	(*DispatchFailed)(nil),        // 17: oppenheimer.event.v1.DispatchFailed
+	(*timestamppb.Timestamp)(nil), // 18: google.protobuf.Timestamp
+	(*v1.Money)(nil),              // 19: oppenheimer.common.v1.Money
 }
 var file_oppenheimer_event_v1_events_proto_depIdxs = []int32{
-	12, // 0: oppenheimer.event.v1.OrderEvent.occur_time:type_name -> google.protobuf.Timestamp
+	18, // 0: oppenheimer.event.v1.OrderEvent.occur_time:type_name -> google.protobuf.Timestamp
 	2,  // 1: oppenheimer.event.v1.OrderEvent.paid:type_name -> oppenheimer.event.v1.OrderPaid
-	3,  // 2: oppenheimer.event.v1.OrderEvent.cancelled:type_name -> oppenheimer.event.v1.OrderCancelled
-	4,  // 3: oppenheimer.event.v1.OrderEvent.closed:type_name -> oppenheimer.event.v1.OrderClosed
-	5,  // 4: oppenheimer.event.v1.OrderEvent.failed:type_name -> oppenheimer.event.v1.OrderFailed
-	6,  // 5: oppenheimer.event.v1.OrderEvent.payment_result_handled:type_name -> oppenheimer.event.v1.PaymentResultHandled
-	0,  // 6: oppenheimer.event.v1.PaymentResultHandled.disposition:type_name -> oppenheimer.event.v1.PaymentDisposition
-	12, // 7: oppenheimer.event.v1.PaymentEvent.occur_time:type_name -> google.protobuf.Timestamp
-	8,  // 8: oppenheimer.event.v1.PaymentEvent.completed:type_name -> oppenheimer.event.v1.PaymentCompleted
-	13, // 9: oppenheimer.event.v1.PaymentCompleted.amount:type_name -> oppenheimer.common.v1.Money
-	10, // 10: oppenheimer.event.v1.OrderSubmitted.items:type_name -> oppenheimer.event.v1.SubmittedItem
-	12, // 11: oppenheimer.event.v1.OrderSubmitted.accept_time:type_name -> google.protobuf.Timestamp
-	12, // 12: oppenheimer.event.v1.OrderSubmitted.expire_time:type_name -> google.protobuf.Timestamp
-	12, // 13: oppenheimer.event.v1.OrderCloseDue.expire_time:type_name -> google.protobuf.Timestamp
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	4,  // 2: oppenheimer.event.v1.OrderEvent.cancelled:type_name -> oppenheimer.event.v1.OrderCancelled
+	5,  // 3: oppenheimer.event.v1.OrderEvent.closed:type_name -> oppenheimer.event.v1.OrderClosed
+	6,  // 4: oppenheimer.event.v1.OrderEvent.failed:type_name -> oppenheimer.event.v1.OrderFailed
+	7,  // 5: oppenheimer.event.v1.OrderEvent.payment_result_handled:type_name -> oppenheimer.event.v1.PaymentResultHandled
+	3,  // 6: oppenheimer.event.v1.OrderPaid.delivery:type_name -> oppenheimer.event.v1.PaidDelivery
+	0,  // 7: oppenheimer.event.v1.PaymentResultHandled.disposition:type_name -> oppenheimer.event.v1.PaymentDisposition
+	18, // 8: oppenheimer.event.v1.PaymentEvent.occur_time:type_name -> google.protobuf.Timestamp
+	9,  // 9: oppenheimer.event.v1.PaymentEvent.completed:type_name -> oppenheimer.event.v1.PaymentCompleted
+	19, // 10: oppenheimer.event.v1.PaymentCompleted.amount:type_name -> oppenheimer.common.v1.Money
+	12, // 11: oppenheimer.event.v1.OrderSubmitted.items:type_name -> oppenheimer.event.v1.SubmittedItem
+	18, // 12: oppenheimer.event.v1.OrderSubmitted.accept_time:type_name -> google.protobuf.Timestamp
+	18, // 13: oppenheimer.event.v1.OrderSubmitted.expire_time:type_name -> google.protobuf.Timestamp
+	11, // 14: oppenheimer.event.v1.OrderSubmitted.delivery:type_name -> oppenheimer.event.v1.SubmittedDelivery
+	18, // 15: oppenheimer.event.v1.OrderCloseDue.expire_time:type_name -> google.protobuf.Timestamp
+	18, // 16: oppenheimer.event.v1.DispatchEvent.occur_time:type_name -> google.protobuf.Timestamp
+	15, // 17: oppenheimer.event.v1.DispatchEvent.accepted:type_name -> oppenheimer.event.v1.DispatchAccepted
+	16, // 18: oppenheimer.event.v1.DispatchEvent.delivered:type_name -> oppenheimer.event.v1.DispatchDelivered
+	17, // 19: oppenheimer.event.v1.DispatchEvent.failed:type_name -> oppenheimer.event.v1.DispatchFailed
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_event_v1_events_proto_init() }
@@ -955,8 +1437,13 @@ func file_oppenheimer_event_v1_events_proto_init() {
 		(*OrderEvent_Failed)(nil),
 		(*OrderEvent_PaymentResultHandled)(nil),
 	}
-	file_oppenheimer_event_v1_events_proto_msgTypes[6].OneofWrappers = []any{
+	file_oppenheimer_event_v1_events_proto_msgTypes[7].OneofWrappers = []any{
 		(*PaymentEvent_Completed)(nil),
+	}
+	file_oppenheimer_event_v1_events_proto_msgTypes[13].OneofWrappers = []any{
+		(*DispatchEvent_Accepted)(nil),
+		(*DispatchEvent_Delivered)(nil),
+		(*DispatchEvent_Failed)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -964,7 +1451,7 @@ func file_oppenheimer_event_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_event_v1_events_proto_rawDesc), len(file_oppenheimer_event_v1_events_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   11,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

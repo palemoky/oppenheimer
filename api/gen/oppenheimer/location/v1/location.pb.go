@@ -21,6 +21,64 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DispatchStatus int32
+
+const (
+	DispatchStatus_DISPATCH_STATUS_UNSPECIFIED DispatchStatus = 0
+	DispatchStatus_DISPATCH_STATUS_PENDING     DispatchStatus = 1
+	DispatchStatus_DISPATCH_STATUS_OFFERED     DispatchStatus = 2
+	DispatchStatus_DISPATCH_STATUS_ACCEPTED    DispatchStatus = 3
+	DispatchStatus_DISPATCH_STATUS_DELIVERED   DispatchStatus = 4
+	DispatchStatus_DISPATCH_STATUS_FAILED      DispatchStatus = 5
+)
+
+// Enum value maps for DispatchStatus.
+var (
+	DispatchStatus_name = map[int32]string{
+		0: "DISPATCH_STATUS_UNSPECIFIED",
+		1: "DISPATCH_STATUS_PENDING",
+		2: "DISPATCH_STATUS_OFFERED",
+		3: "DISPATCH_STATUS_ACCEPTED",
+		4: "DISPATCH_STATUS_DELIVERED",
+		5: "DISPATCH_STATUS_FAILED",
+	}
+	DispatchStatus_value = map[string]int32{
+		"DISPATCH_STATUS_UNSPECIFIED": 0,
+		"DISPATCH_STATUS_PENDING":     1,
+		"DISPATCH_STATUS_OFFERED":     2,
+		"DISPATCH_STATUS_ACCEPTED":    3,
+		"DISPATCH_STATUS_DELIVERED":   4,
+		"DISPATCH_STATUS_FAILED":      5,
+	}
+)
+
+func (x DispatchStatus) Enum() *DispatchStatus {
+	p := new(DispatchStatus)
+	*p = x
+	return p
+}
+
+func (x DispatchStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DispatchStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_oppenheimer_location_v1_location_proto_enumTypes[0].Descriptor()
+}
+
+func (DispatchStatus) Type() protoreflect.EnumType {
+	return &file_oppenheimer_location_v1_location_proto_enumTypes[0]
+}
+
+func (x DispatchStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DispatchStatus.Descriptor instead.
+func (DispatchStatus) EnumDescriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{0}
+}
+
 // Point 是 WGS84 坐标，单位度。
 type Point struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -306,7 +364,9 @@ type CheckDeliveryResponse struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	Deliverable bool                   `protobuf:"varint,1,opt,name=deliverable,proto3" json:"deliverable,omitempty"`
 	// 作出判断时用的配送范围的版本。排查“为什么这一单被接了”时对得上是哪一版范围。
-	ZoneVersion   int64 `protobuf:"varint,2,opt,name=zone_version,json=zoneVersion,proto3" json:"zone_version,omitempty"`
+	ZoneVersion int64 `protobuf:"varint,2,opt,name=zone_version,json=zoneVersion,proto3" json:"zone_version,omitempty"`
+	// 这家门店所属的商家。下单时 order 拿它和商品所在的商家比（设计文档 10b 的 4.3）。
+	MerchantId    int64 `protobuf:"varint,3,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -351,6 +411,13 @@ func (x *CheckDeliveryResponse) GetDeliverable() bool {
 func (x *CheckDeliveryResponse) GetZoneVersion() int64 {
 	if x != nil {
 		return x.ZoneVersion
+	}
+	return 0
+}
+
+func (x *CheckDeliveryResponse) GetMerchantId() int64 {
+	if x != nil {
+		return x.MerchantId
 	}
 	return 0
 }
@@ -429,7 +496,11 @@ func (x *ReportRiderLocationRequest) GetReportedAtMs() int64 {
 type ReportRiderLocationResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// false：已有一个时间戳不比这次旧的位置，这次上报被丢掉了。
-	Accepted      bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Accepted bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	// true：有一单派给了这名骑手（等他接，或者他正在送）。骑手端看到它就调 DispatchService.GetRiderDispatch 取详情。
+	// 它是从位置索引里顺手读出来的提示，和 accepted 无关，可能比实际情况晚或者早几秒：
+	// 以 GetRiderDispatch 的答复为准（设计文档 10b 的 5.6）。
+	HasDispatch   bool `protobuf:"varint,2,opt,name=has_dispatch,json=hasDispatch,proto3" json:"has_dispatch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -467,6 +538,13 @@ func (*ReportRiderLocationResponse) Descriptor() ([]byte, []int) {
 func (x *ReportRiderLocationResponse) GetAccepted() bool {
 	if x != nil {
 		return x.Accepted
+	}
+	return false
+}
+
+func (x *ReportRiderLocationResponse) GetHasDispatch() bool {
+	if x != nil {
+		return x.HasDispatch
 	}
 	return false
 }
@@ -743,6 +821,602 @@ func (x *NearbyRidersResponse) GetRiders() []*RiderHit {
 	return nil
 }
 
+// Dispatch 是一条派单。
+type Dispatch struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	OrderId int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	StoreId int64                  `protobuf:"varint,2,opt,name=store_id,json=storeId,proto3" json:"store_id,omitempty"`
+	Status  DispatchStatus         `protobuf:"varint,3,opt,name=status,proto3,enum=oppenheimer.location.v1.DispatchStatus" json:"status,omitempty"`
+	// 第几轮派单，从 1 开始。骑手的三个动作都要带上它读到的这个数。
+	Attempt int32 `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// OFFERED、ACCEPTED、DELIVERED 时是骑手号，其余为 0。
+	RiderId int64 `protobuf:"varint,5,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	// OFFERED 时骑手接单的截止时间（毫秒时间戳），其余为 0。
+	OfferExpireAtMs int64 `protobuf:"varint,6,opt,name=offer_expire_at_ms,json=offerExpireAtMs,proto3" json:"offer_expire_at_ms,omitempty"`
+	// FAILED 时的原因码，例如 NO_RIDER。
+	FailReason  string `protobuf:"bytes,7,opt,name=fail_reason,json=failReason,proto3" json:"fail_reason,omitempty"`
+	CreatedAtMs int64  `protobuf:"varint,8,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
+	UpdatedAtMs int64  `protobuf:"varint,9,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
+	// 门店和收货地址的位置。只在 GetRiderDispatch 的答复里有（骑手要知道去哪取、送到哪）；
+	// GetDispatch 不带：收货地址是用户自己的，没必要再发回去，少一处出现就少一处泄露。
+	StorePosition *Point `protobuf:"bytes,10,opt,name=store_position,json=storePosition,proto3" json:"store_position,omitempty"`
+	Destination   *Point `protobuf:"bytes,11,opt,name=destination,proto3" json:"destination,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Dispatch) Reset() {
+	*x = Dispatch{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Dispatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Dispatch) ProtoMessage() {}
+
+func (x *Dispatch) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Dispatch.ProtoReflect.Descriptor instead.
+func (*Dispatch) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *Dispatch) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *Dispatch) GetStoreId() int64 {
+	if x != nil {
+		return x.StoreId
+	}
+	return 0
+}
+
+func (x *Dispatch) GetStatus() DispatchStatus {
+	if x != nil {
+		return x.Status
+	}
+	return DispatchStatus_DISPATCH_STATUS_UNSPECIFIED
+}
+
+func (x *Dispatch) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *Dispatch) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+func (x *Dispatch) GetOfferExpireAtMs() int64 {
+	if x != nil {
+		return x.OfferExpireAtMs
+	}
+	return 0
+}
+
+func (x *Dispatch) GetFailReason() string {
+	if x != nil {
+		return x.FailReason
+	}
+	return ""
+}
+
+func (x *Dispatch) GetCreatedAtMs() int64 {
+	if x != nil {
+		return x.CreatedAtMs
+	}
+	return 0
+}
+
+func (x *Dispatch) GetUpdatedAtMs() int64 {
+	if x != nil {
+		return x.UpdatedAtMs
+	}
+	return 0
+}
+
+func (x *Dispatch) GetStorePosition() *Point {
+	if x != nil {
+		return x.StorePosition
+	}
+	return nil
+}
+
+func (x *Dispatch) GetDestination() *Point {
+	if x != nil {
+		return x.Destination
+	}
+	return nil
+}
+
+type GetDispatchRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId        int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDispatchRequest) Reset() {
+	*x = GetDispatchRequest{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDispatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDispatchRequest) ProtoMessage() {}
+
+func (x *GetDispatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDispatchRequest.ProtoReflect.Descriptor instead.
+func (*GetDispatchRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *GetDispatchRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *GetDispatchRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+type GetDispatchResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Dispatch      *Dispatch              `protobuf:"bytes,1,opt,name=dispatch,proto3" json:"dispatch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDispatchResponse) Reset() {
+	*x = GetDispatchResponse{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDispatchResponse) ProtoMessage() {}
+
+func (x *GetDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDispatchResponse.ProtoReflect.Descriptor instead.
+func (*GetDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetDispatchResponse) GetDispatch() *Dispatch {
+	if x != nil {
+		return x.Dispatch
+	}
+	return nil
+}
+
+type GetRiderDispatchRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RiderId       int64                  `protobuf:"varint,1,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRiderDispatchRequest) Reset() {
+	*x = GetRiderDispatchRequest{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRiderDispatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRiderDispatchRequest) ProtoMessage() {}
+
+func (x *GetRiderDispatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRiderDispatchRequest.ProtoReflect.Descriptor instead.
+func (*GetRiderDispatchRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetRiderDispatchRequest) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+type GetRiderDispatchResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 骑手空闲时为空。
+	Dispatch      *Dispatch `protobuf:"bytes,1,opt,name=dispatch,proto3" json:"dispatch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRiderDispatchResponse) Reset() {
+	*x = GetRiderDispatchResponse{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRiderDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRiderDispatchResponse) ProtoMessage() {}
+
+func (x *GetRiderDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRiderDispatchResponse.ProtoReflect.Descriptor instead.
+func (*GetRiderDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *GetRiderDispatchResponse) GetDispatch() *Dispatch {
+	if x != nil {
+		return x.Dispatch
+	}
+	return nil
+}
+
+type AcceptDispatchRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	RiderId       int64                  `protobuf:"varint,2,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	Attempt       int32                  `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcceptDispatchRequest) Reset() {
+	*x = AcceptDispatchRequest{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcceptDispatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcceptDispatchRequest) ProtoMessage() {}
+
+func (x *AcceptDispatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcceptDispatchRequest.ProtoReflect.Descriptor instead.
+func (*AcceptDispatchRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *AcceptDispatchRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *AcceptDispatchRequest) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+func (x *AcceptDispatchRequest) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+type AcceptDispatchResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcceptDispatchResponse) Reset() {
+	*x = AcceptDispatchResponse{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcceptDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcceptDispatchResponse) ProtoMessage() {}
+
+func (x *AcceptDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcceptDispatchResponse.ProtoReflect.Descriptor instead.
+func (*AcceptDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{19}
+}
+
+type RejectDispatchRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	RiderId       int64                  `protobuf:"varint,2,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	Attempt       int32                  `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RejectDispatchRequest) Reset() {
+	*x = RejectDispatchRequest{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RejectDispatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RejectDispatchRequest) ProtoMessage() {}
+
+func (x *RejectDispatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RejectDispatchRequest.ProtoReflect.Descriptor instead.
+func (*RejectDispatchRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *RejectDispatchRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *RejectDispatchRequest) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+func (x *RejectDispatchRequest) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+type RejectDispatchResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RejectDispatchResponse) Reset() {
+	*x = RejectDispatchResponse{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RejectDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RejectDispatchResponse) ProtoMessage() {}
+
+func (x *RejectDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RejectDispatchResponse.ProtoReflect.Descriptor instead.
+func (*RejectDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{21}
+}
+
+type CompleteDispatchRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	RiderId       int64                  `protobuf:"varint,2,opt,name=rider_id,json=riderId,proto3" json:"rider_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteDispatchRequest) Reset() {
+	*x = CompleteDispatchRequest{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDispatchRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDispatchRequest) ProtoMessage() {}
+
+func (x *CompleteDispatchRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDispatchRequest.ProtoReflect.Descriptor instead.
+func (*CompleteDispatchRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *CompleteDispatchRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *CompleteDispatchRequest) GetRiderId() int64 {
+	if x != nil {
+		return x.RiderId
+	}
+	return 0
+}
+
+type CompleteDispatchResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteDispatchResponse) Reset() {
+	*x = CompleteDispatchResponse{}
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDispatchResponse) ProtoMessage() {}
+
+func (x *CompleteDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_location_v1_location_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDispatchResponse.ProtoReflect.Descriptor instead.
+func (*CompleteDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_location_v1_location_proto_rawDescGZIP(), []int{23}
+}
+
 var File_oppenheimer_location_v1_location_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_location_v1_location_proto_rawDesc = "" +
@@ -766,17 +1440,20 @@ const file_oppenheimer_location_v1_location_proto_rawDesc = "" +
 	"\x06stores\x18\x01 \x03(\v2!.oppenheimer.location.v1.StoreHitR\x06stores\"s\n" +
 	"\x14CheckDeliveryRequest\x12\x19\n" +
 	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12@\n" +
-	"\vdestination\x18\x02 \x01(\v2\x1e.oppenheimer.location.v1.PointR\vdestination\"\\\n" +
+	"\vdestination\x18\x02 \x01(\v2\x1e.oppenheimer.location.v1.PointR\vdestination\"}\n" +
 	"\x15CheckDeliveryResponse\x12 \n" +
 	"\vdeliverable\x18\x01 \x01(\bR\vdeliverable\x12!\n" +
-	"\fzone_version\x18\x02 \x01(\x03R\vzoneVersion\"\xb2\x01\n" +
+	"\fzone_version\x18\x02 \x01(\x03R\vzoneVersion\x12\x1f\n" +
+	"\vmerchant_id\x18\x03 \x01(\x03R\n" +
+	"merchantId\"\xb2\x01\n" +
 	"\x1aReportRiderLocationRequest\x12\x19\n" +
 	"\brider_id\x18\x01 \x01(\x03R\ariderId\x12\x17\n" +
 	"\acity_id\x18\x02 \x01(\x05R\x06cityId\x12:\n" +
 	"\bposition\x18\x03 \x01(\v2\x1e.oppenheimer.location.v1.PointR\bposition\x12$\n" +
-	"\x0ereported_at_ms\x18\x04 \x01(\x03R\freportedAtMs\"9\n" +
+	"\x0ereported_at_ms\x18\x04 \x01(\x03R\freportedAtMs\"\\\n" +
 	"\x1bReportRiderLocationResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\bR\baccepted\"L\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12!\n" +
+	"\fhas_dispatch\x18\x02 \x01(\bR\vhasDispatch\"L\n" +
 	"\x16SetRiderOfflineRequest\x12\x19\n" +
 	"\brider_id\x18\x01 \x01(\x03R\ariderId\x12\x17\n" +
 	"\acity_id\x18\x02 \x01(\x05R\x06cityId\"\x19\n" +
@@ -793,13 +1470,63 @@ const file_oppenheimer_location_v1_location_proto_rawDesc = "" +
 	"distance_m\x18\x03 \x01(\x01R\tdistanceM\x12$\n" +
 	"\x0ereported_at_ms\x18\x04 \x01(\x03R\freportedAtMs\"Q\n" +
 	"\x14NearbyRidersResponse\x129\n" +
-	"\x06riders\x18\x01 \x03(\v2!.oppenheimer.location.v1.RiderHitR\x06riders2\xd4\x04\n" +
+	"\x06riders\x18\x01 \x03(\v2!.oppenheimer.location.v1.RiderHitR\x06riders\"\xd5\x03\n" +
+	"\bDispatch\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x19\n" +
+	"\bstore_id\x18\x02 \x01(\x03R\astoreId\x12?\n" +
+	"\x06status\x18\x03 \x01(\x0e2'.oppenheimer.location.v1.DispatchStatusR\x06status\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x05R\aattempt\x12\x19\n" +
+	"\brider_id\x18\x05 \x01(\x03R\ariderId\x12+\n" +
+	"\x12offer_expire_at_ms\x18\x06 \x01(\x03R\x0fofferExpireAtMs\x12\x1f\n" +
+	"\vfail_reason\x18\a \x01(\tR\n" +
+	"failReason\x12\"\n" +
+	"\rcreated_at_ms\x18\b \x01(\x03R\vcreatedAtMs\x12\"\n" +
+	"\rupdated_at_ms\x18\t \x01(\x03R\vupdatedAtMs\x12E\n" +
+	"\x0estore_position\x18\n" +
+	" \x01(\v2\x1e.oppenheimer.location.v1.PointR\rstorePosition\x12@\n" +
+	"\vdestination\x18\v \x01(\v2\x1e.oppenheimer.location.v1.PointR\vdestination\"H\n" +
+	"\x12GetDispatchRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\"T\n" +
+	"\x13GetDispatchResponse\x12=\n" +
+	"\bdispatch\x18\x01 \x01(\v2!.oppenheimer.location.v1.DispatchR\bdispatch\"4\n" +
+	"\x17GetRiderDispatchRequest\x12\x19\n" +
+	"\brider_id\x18\x01 \x01(\x03R\ariderId\"Y\n" +
+	"\x18GetRiderDispatchResponse\x12=\n" +
+	"\bdispatch\x18\x01 \x01(\v2!.oppenheimer.location.v1.DispatchR\bdispatch\"g\n" +
+	"\x15AcceptDispatchRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x19\n" +
+	"\brider_id\x18\x02 \x01(\x03R\ariderId\x12\x18\n" +
+	"\aattempt\x18\x03 \x01(\x05R\aattempt\"\x18\n" +
+	"\x16AcceptDispatchResponse\"g\n" +
+	"\x15RejectDispatchRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x19\n" +
+	"\brider_id\x18\x02 \x01(\x03R\ariderId\x12\x18\n" +
+	"\aattempt\x18\x03 \x01(\x05R\aattempt\"\x18\n" +
+	"\x16RejectDispatchResponse\"O\n" +
+	"\x17CompleteDispatchRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x19\n" +
+	"\brider_id\x18\x02 \x01(\x03R\ariderId\"\x1a\n" +
+	"\x18CompleteDispatchResponse*\xc4\x01\n" +
+	"\x0eDispatchStatus\x12\x1f\n" +
+	"\x1bDISPATCH_STATUS_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17DISPATCH_STATUS_PENDING\x10\x01\x12\x1b\n" +
+	"\x17DISPATCH_STATUS_OFFERED\x10\x02\x12\x1c\n" +
+	"\x18DISPATCH_STATUS_ACCEPTED\x10\x03\x12\x1d\n" +
+	"\x19DISPATCH_STATUS_DELIVERED\x10\x04\x12\x1a\n" +
+	"\x16DISPATCH_STATUS_FAILED\x10\x052\xd4\x04\n" +
 	"\x0fLocationService\x12k\n" +
 	"\fNearbyStores\x12,.oppenheimer.location.v1.NearbyStoresRequest\x1a-.oppenheimer.location.v1.NearbyStoresResponse\x12n\n" +
 	"\rCheckDelivery\x12-.oppenheimer.location.v1.CheckDeliveryRequest\x1a..oppenheimer.location.v1.CheckDeliveryResponse\x12\x80\x01\n" +
 	"\x13ReportRiderLocation\x123.oppenheimer.location.v1.ReportRiderLocationRequest\x1a4.oppenheimer.location.v1.ReportRiderLocationResponse\x12t\n" +
 	"\x0fSetRiderOffline\x12/.oppenheimer.location.v1.SetRiderOfflineRequest\x1a0.oppenheimer.location.v1.SetRiderOfflineResponse\x12k\n" +
-	"\fNearbyRiders\x12,.oppenheimer.location.v1.NearbyRidersRequest\x1a-.oppenheimer.location.v1.NearbyRidersResponseB\xf6\x01\n" +
+	"\fNearbyRiders\x12,.oppenheimer.location.v1.NearbyRidersRequest\x1a-.oppenheimer.location.v1.NearbyRidersResponse2\xd3\x04\n" +
+	"\x0fDispatchService\x12h\n" +
+	"\vGetDispatch\x12+.oppenheimer.location.v1.GetDispatchRequest\x1a,.oppenheimer.location.v1.GetDispatchResponse\x12w\n" +
+	"\x10GetRiderDispatch\x120.oppenheimer.location.v1.GetRiderDispatchRequest\x1a1.oppenheimer.location.v1.GetRiderDispatchResponse\x12q\n" +
+	"\x0eAcceptDispatch\x12..oppenheimer.location.v1.AcceptDispatchRequest\x1a/.oppenheimer.location.v1.AcceptDispatchResponse\x12q\n" +
+	"\x0eRejectDispatch\x12..oppenheimer.location.v1.RejectDispatchRequest\x1a/.oppenheimer.location.v1.RejectDispatchResponse\x12w\n" +
+	"\x10CompleteDispatch\x120.oppenheimer.location.v1.CompleteDispatchRequest\x1a1.oppenheimer.location.v1.CompleteDispatchResponseB\xf6\x01\n" +
 	"\x1bcom.oppenheimer.location.v1B\rLocationProtoP\x01ZJgithub.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1;locationv1\xa2\x02\x03OLX\xaa\x02\x17Oppenheimer.Location.V1\xca\x02\x17Oppenheimer\\Location\\V1\xe2\x02#Oppenheimer\\Location\\V1\\GPBMetadata\xea\x02\x19Oppenheimer::Location::V1b\x06proto3"
 
 var (
@@ -814,46 +1541,74 @@ func file_oppenheimer_location_v1_location_proto_rawDescGZIP() []byte {
 	return file_oppenheimer_location_v1_location_proto_rawDescData
 }
 
-var file_oppenheimer_location_v1_location_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_oppenheimer_location_v1_location_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_oppenheimer_location_v1_location_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_oppenheimer_location_v1_location_proto_goTypes = []any{
-	(*Point)(nil),                       // 0: oppenheimer.location.v1.Point
-	(*NearbyStoresRequest)(nil),         // 1: oppenheimer.location.v1.NearbyStoresRequest
-	(*StoreHit)(nil),                    // 2: oppenheimer.location.v1.StoreHit
-	(*NearbyStoresResponse)(nil),        // 3: oppenheimer.location.v1.NearbyStoresResponse
-	(*CheckDeliveryRequest)(nil),        // 4: oppenheimer.location.v1.CheckDeliveryRequest
-	(*CheckDeliveryResponse)(nil),       // 5: oppenheimer.location.v1.CheckDeliveryResponse
-	(*ReportRiderLocationRequest)(nil),  // 6: oppenheimer.location.v1.ReportRiderLocationRequest
-	(*ReportRiderLocationResponse)(nil), // 7: oppenheimer.location.v1.ReportRiderLocationResponse
-	(*SetRiderOfflineRequest)(nil),      // 8: oppenheimer.location.v1.SetRiderOfflineRequest
-	(*SetRiderOfflineResponse)(nil),     // 9: oppenheimer.location.v1.SetRiderOfflineResponse
-	(*NearbyRidersRequest)(nil),         // 10: oppenheimer.location.v1.NearbyRidersRequest
-	(*RiderHit)(nil),                    // 11: oppenheimer.location.v1.RiderHit
-	(*NearbyRidersResponse)(nil),        // 12: oppenheimer.location.v1.NearbyRidersResponse
+	(DispatchStatus)(0),                 // 0: oppenheimer.location.v1.DispatchStatus
+	(*Point)(nil),                       // 1: oppenheimer.location.v1.Point
+	(*NearbyStoresRequest)(nil),         // 2: oppenheimer.location.v1.NearbyStoresRequest
+	(*StoreHit)(nil),                    // 3: oppenheimer.location.v1.StoreHit
+	(*NearbyStoresResponse)(nil),        // 4: oppenheimer.location.v1.NearbyStoresResponse
+	(*CheckDeliveryRequest)(nil),        // 5: oppenheimer.location.v1.CheckDeliveryRequest
+	(*CheckDeliveryResponse)(nil),       // 6: oppenheimer.location.v1.CheckDeliveryResponse
+	(*ReportRiderLocationRequest)(nil),  // 7: oppenheimer.location.v1.ReportRiderLocationRequest
+	(*ReportRiderLocationResponse)(nil), // 8: oppenheimer.location.v1.ReportRiderLocationResponse
+	(*SetRiderOfflineRequest)(nil),      // 9: oppenheimer.location.v1.SetRiderOfflineRequest
+	(*SetRiderOfflineResponse)(nil),     // 10: oppenheimer.location.v1.SetRiderOfflineResponse
+	(*NearbyRidersRequest)(nil),         // 11: oppenheimer.location.v1.NearbyRidersRequest
+	(*RiderHit)(nil),                    // 12: oppenheimer.location.v1.RiderHit
+	(*NearbyRidersResponse)(nil),        // 13: oppenheimer.location.v1.NearbyRidersResponse
+	(*Dispatch)(nil),                    // 14: oppenheimer.location.v1.Dispatch
+	(*GetDispatchRequest)(nil),          // 15: oppenheimer.location.v1.GetDispatchRequest
+	(*GetDispatchResponse)(nil),         // 16: oppenheimer.location.v1.GetDispatchResponse
+	(*GetRiderDispatchRequest)(nil),     // 17: oppenheimer.location.v1.GetRiderDispatchRequest
+	(*GetRiderDispatchResponse)(nil),    // 18: oppenheimer.location.v1.GetRiderDispatchResponse
+	(*AcceptDispatchRequest)(nil),       // 19: oppenheimer.location.v1.AcceptDispatchRequest
+	(*AcceptDispatchResponse)(nil),      // 20: oppenheimer.location.v1.AcceptDispatchResponse
+	(*RejectDispatchRequest)(nil),       // 21: oppenheimer.location.v1.RejectDispatchRequest
+	(*RejectDispatchResponse)(nil),      // 22: oppenheimer.location.v1.RejectDispatchResponse
+	(*CompleteDispatchRequest)(nil),     // 23: oppenheimer.location.v1.CompleteDispatchRequest
+	(*CompleteDispatchResponse)(nil),    // 24: oppenheimer.location.v1.CompleteDispatchResponse
 }
 var file_oppenheimer_location_v1_location_proto_depIdxs = []int32{
-	0,  // 0: oppenheimer.location.v1.NearbyStoresRequest.center:type_name -> oppenheimer.location.v1.Point
-	0,  // 1: oppenheimer.location.v1.StoreHit.position:type_name -> oppenheimer.location.v1.Point
-	2,  // 2: oppenheimer.location.v1.NearbyStoresResponse.stores:type_name -> oppenheimer.location.v1.StoreHit
-	0,  // 3: oppenheimer.location.v1.CheckDeliveryRequest.destination:type_name -> oppenheimer.location.v1.Point
-	0,  // 4: oppenheimer.location.v1.ReportRiderLocationRequest.position:type_name -> oppenheimer.location.v1.Point
-	0,  // 5: oppenheimer.location.v1.NearbyRidersRequest.center:type_name -> oppenheimer.location.v1.Point
-	0,  // 6: oppenheimer.location.v1.RiderHit.position:type_name -> oppenheimer.location.v1.Point
-	11, // 7: oppenheimer.location.v1.NearbyRidersResponse.riders:type_name -> oppenheimer.location.v1.RiderHit
-	1,  // 8: oppenheimer.location.v1.LocationService.NearbyStores:input_type -> oppenheimer.location.v1.NearbyStoresRequest
-	4,  // 9: oppenheimer.location.v1.LocationService.CheckDelivery:input_type -> oppenheimer.location.v1.CheckDeliveryRequest
-	6,  // 10: oppenheimer.location.v1.LocationService.ReportRiderLocation:input_type -> oppenheimer.location.v1.ReportRiderLocationRequest
-	8,  // 11: oppenheimer.location.v1.LocationService.SetRiderOffline:input_type -> oppenheimer.location.v1.SetRiderOfflineRequest
-	10, // 12: oppenheimer.location.v1.LocationService.NearbyRiders:input_type -> oppenheimer.location.v1.NearbyRidersRequest
-	3,  // 13: oppenheimer.location.v1.LocationService.NearbyStores:output_type -> oppenheimer.location.v1.NearbyStoresResponse
-	5,  // 14: oppenheimer.location.v1.LocationService.CheckDelivery:output_type -> oppenheimer.location.v1.CheckDeliveryResponse
-	7,  // 15: oppenheimer.location.v1.LocationService.ReportRiderLocation:output_type -> oppenheimer.location.v1.ReportRiderLocationResponse
-	9,  // 16: oppenheimer.location.v1.LocationService.SetRiderOffline:output_type -> oppenheimer.location.v1.SetRiderOfflineResponse
-	12, // 17: oppenheimer.location.v1.LocationService.NearbyRiders:output_type -> oppenheimer.location.v1.NearbyRidersResponse
-	13, // [13:18] is the sub-list for method output_type
-	8,  // [8:13] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	1,  // 0: oppenheimer.location.v1.NearbyStoresRequest.center:type_name -> oppenheimer.location.v1.Point
+	1,  // 1: oppenheimer.location.v1.StoreHit.position:type_name -> oppenheimer.location.v1.Point
+	3,  // 2: oppenheimer.location.v1.NearbyStoresResponse.stores:type_name -> oppenheimer.location.v1.StoreHit
+	1,  // 3: oppenheimer.location.v1.CheckDeliveryRequest.destination:type_name -> oppenheimer.location.v1.Point
+	1,  // 4: oppenheimer.location.v1.ReportRiderLocationRequest.position:type_name -> oppenheimer.location.v1.Point
+	1,  // 5: oppenheimer.location.v1.NearbyRidersRequest.center:type_name -> oppenheimer.location.v1.Point
+	1,  // 6: oppenheimer.location.v1.RiderHit.position:type_name -> oppenheimer.location.v1.Point
+	12, // 7: oppenheimer.location.v1.NearbyRidersResponse.riders:type_name -> oppenheimer.location.v1.RiderHit
+	0,  // 8: oppenheimer.location.v1.Dispatch.status:type_name -> oppenheimer.location.v1.DispatchStatus
+	1,  // 9: oppenheimer.location.v1.Dispatch.store_position:type_name -> oppenheimer.location.v1.Point
+	1,  // 10: oppenheimer.location.v1.Dispatch.destination:type_name -> oppenheimer.location.v1.Point
+	14, // 11: oppenheimer.location.v1.GetDispatchResponse.dispatch:type_name -> oppenheimer.location.v1.Dispatch
+	14, // 12: oppenheimer.location.v1.GetRiderDispatchResponse.dispatch:type_name -> oppenheimer.location.v1.Dispatch
+	2,  // 13: oppenheimer.location.v1.LocationService.NearbyStores:input_type -> oppenheimer.location.v1.NearbyStoresRequest
+	5,  // 14: oppenheimer.location.v1.LocationService.CheckDelivery:input_type -> oppenheimer.location.v1.CheckDeliveryRequest
+	7,  // 15: oppenheimer.location.v1.LocationService.ReportRiderLocation:input_type -> oppenheimer.location.v1.ReportRiderLocationRequest
+	9,  // 16: oppenheimer.location.v1.LocationService.SetRiderOffline:input_type -> oppenheimer.location.v1.SetRiderOfflineRequest
+	11, // 17: oppenheimer.location.v1.LocationService.NearbyRiders:input_type -> oppenheimer.location.v1.NearbyRidersRequest
+	15, // 18: oppenheimer.location.v1.DispatchService.GetDispatch:input_type -> oppenheimer.location.v1.GetDispatchRequest
+	17, // 19: oppenheimer.location.v1.DispatchService.GetRiderDispatch:input_type -> oppenheimer.location.v1.GetRiderDispatchRequest
+	19, // 20: oppenheimer.location.v1.DispatchService.AcceptDispatch:input_type -> oppenheimer.location.v1.AcceptDispatchRequest
+	21, // 21: oppenheimer.location.v1.DispatchService.RejectDispatch:input_type -> oppenheimer.location.v1.RejectDispatchRequest
+	23, // 22: oppenheimer.location.v1.DispatchService.CompleteDispatch:input_type -> oppenheimer.location.v1.CompleteDispatchRequest
+	4,  // 23: oppenheimer.location.v1.LocationService.NearbyStores:output_type -> oppenheimer.location.v1.NearbyStoresResponse
+	6,  // 24: oppenheimer.location.v1.LocationService.CheckDelivery:output_type -> oppenheimer.location.v1.CheckDeliveryResponse
+	8,  // 25: oppenheimer.location.v1.LocationService.ReportRiderLocation:output_type -> oppenheimer.location.v1.ReportRiderLocationResponse
+	10, // 26: oppenheimer.location.v1.LocationService.SetRiderOffline:output_type -> oppenheimer.location.v1.SetRiderOfflineResponse
+	13, // 27: oppenheimer.location.v1.LocationService.NearbyRiders:output_type -> oppenheimer.location.v1.NearbyRidersResponse
+	16, // 28: oppenheimer.location.v1.DispatchService.GetDispatch:output_type -> oppenheimer.location.v1.GetDispatchResponse
+	18, // 29: oppenheimer.location.v1.DispatchService.GetRiderDispatch:output_type -> oppenheimer.location.v1.GetRiderDispatchResponse
+	20, // 30: oppenheimer.location.v1.DispatchService.AcceptDispatch:output_type -> oppenheimer.location.v1.AcceptDispatchResponse
+	22, // 31: oppenheimer.location.v1.DispatchService.RejectDispatch:output_type -> oppenheimer.location.v1.RejectDispatchResponse
+	24, // 32: oppenheimer.location.v1.DispatchService.CompleteDispatch:output_type -> oppenheimer.location.v1.CompleteDispatchResponse
+	23, // [23:33] is the sub-list for method output_type
+	13, // [13:23] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_location_v1_location_proto_init() }
@@ -866,13 +1621,14 @@ func file_oppenheimer_location_v1_location_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_location_v1_location_proto_rawDesc), len(file_oppenheimer_location_v1_location_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   13,
+			NumEnums:      1,
+			NumMessages:   24,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_oppenheimer_location_v1_location_proto_goTypes,
 		DependencyIndexes: file_oppenheimer_location_v1_location_proto_depIdxs,
+		EnumInfos:         file_oppenheimer_location_v1_location_proto_enumTypes,
 		MessageInfos:      file_oppenheimer_location_v1_location_proto_msgTypes,
 	}.Build()
 	File_oppenheimer_location_v1_location_proto = out.File

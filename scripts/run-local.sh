@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在本机启动六个服务。依赖用 make up 启动。
+# 在本机启动七个服务。依赖用 make up 启动。
 #
 # 用法：
 #   scripts/run-local.sh            前台运行，Ctrl-C 停止全部
@@ -132,13 +132,15 @@ case "$ORDER_DBS" in
   exit 2
   ;;
 esac
-start order     8081 MYSQL_DSNS="$order_dsns" MYSQL_REPLICA_DSNS="$order_replica_dsns" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$order_to_inventory" PAYMENT_ADDR="$order_to_payment"
+start order     8081 MYSQL_DSNS="$order_dsns" MYSQL_REPLICA_DSNS="$order_replica_dsns" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$order_to_inventory" PAYMENT_ADDR="$order_to_payment" LOCATION_ADDR="$SC_ORDER_LOCATION"
 start payment   8083 MYSQL_DSN="$(dsn payment_db)"   WORKER_ID=3 ORDER_ADDR="$payment_to_order"
 # 商家维度的订单索引（ADR-0014）。两个索引库在单实例 mysql 上。
 start orderindex 8084 MYSQL_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_index_db_1)"
 # CDC 从 order 的两个从库读 binlog。排在 order 之后启动只是为了第一次全量时表已经建好；
 # 表在它启动之后才建也没关系，建表之后的写入都在 binlog 里。server-id 登记在 docs/infra/versions.md。
 start cdc 8085 CDC_SOURCE_NAMES="$cdc_names" CDC_SERVER_IDS="$cdc_ids" CDC_SOURCE_DSNS="$cdc_dsns"
+# 门店、配送范围和骑手位置（设计文档 10a）。门店在单实例 mysql 的 location_db 里；骑手位置在单独的 redis-geo 实例上。
+start location 8087 MYSQL_DSN="$(dsn location_db)" GEO_REDIS_ADDR="127.0.0.1:${GEO_REDIS_PORT:-6381}"
 # shellcheck disable=SC2086 # 有意按空格拆成几个 KEY=VALUE
 start gateway   8080 $gateway_addrs
 

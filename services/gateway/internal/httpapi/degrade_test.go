@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
@@ -128,7 +129,7 @@ type switchEnv struct {
 func newSwitchEnv(t *testing.T) *switchEnv {
 	t.Helper()
 	e := &switchEnv{env: newEnv(t), set: degrade.New("gateway", slog.New(slog.DiscardHandler))}
-	e.h = httpapi.New(httpapi.Deps{Order: e.order, Payment: e.payment, Inventory: e.inventory, OrderIndex: e.orderIndex}, httpapi.Config{
+	e.h = httpapi.New(httpapi.Deps{Order: e.order, Payment: e.payment, Inventory: e.inventory, OrderIndex: e.orderIndex, Location: e.location, Dispatch: e.dispatch}, httpapi.Config{
 		Logger:      slog.New(slog.NewJSONHandler(e.logs, nil)),
 		CallTimeout: time.Second,
 		Degrade:     e.set,
@@ -144,6 +145,12 @@ func newSwitchEnv(t *testing.T) *switchEnv {
 	e.order.list = func(*orderv1.ListUserOrdersRequest) (*orderv1.ListUserOrdersResponse, error) {
 		e.userCalls++
 		return &orderv1.ListUserOrdersResponse{}, nil
+	}
+	e.location.nearby = func(*locationv1.NearbyStoresRequest) (*locationv1.NearbyStoresResponse, error) {
+		return &locationv1.NearbyStoresResponse{}, nil
+	}
+	e.location.check = func(*locationv1.CheckDeliveryRequest) (*locationv1.CheckDeliveryResponse, error) {
+		return &locationv1.CheckDeliveryResponse{Deliverable: true}, nil
 	}
 	return e
 }
@@ -164,6 +171,8 @@ func TestFeatureSwitches(t *testing.T) {
 		{httpapi.SwitchMerchantOrders, "/api/v1/merchants/3/orders", func(e *switchEnv) int { return e.merchantCalls }},
 		{httpapi.SwitchUserOrders, "/api/v1/orders", func(e *switchEnv) int { return e.userCalls }},
 		{httpapi.SwitchStockQuery, "/api/v1/skus/1/stock", func(e *switchEnv) int { return e.stockCalls }},
+		{httpapi.SwitchNearbyStores, "/api/v1/stores/nearby?lat=31.23&lng=121.47&radius_m=1000", func(e *switchEnv) int { return e.location.nearbyCalls }},
+		{httpapi.SwitchDeliveryCheck, "/api/v1/stores/5/deliverable?lat=31.23&lng=121.47", func(e *switchEnv) int { return e.location.checkCalls }},
 	} {
 		t.Run(tt.switchName, func(t *testing.T) {
 			e := newSwitchEnv(t)
@@ -198,7 +207,7 @@ func TestFeatureSwitches(t *testing.T) {
 // 三个开关全关时，核心接口（下单、查单个订单、取消、支付、查支付）照常，别的开关管的接口也只受自己的开关影响。
 func TestFeatureSwitchesSpareCoreRoutes(t *testing.T) {
 	e := newSwitchEnv(t)
-	for _, name := range []string{httpapi.SwitchMerchantOrders, httpapi.SwitchUserOrders, httpapi.SwitchStockQuery} {
+	for _, name := range append([]string{httpapi.SwitchMerchantOrders, httpapi.SwitchUserOrders, httpapi.SwitchStockQuery}, httpapi.LocationSwitches()...) {
 		e.setMode(t, name, degrade.ModeOff)
 	}
 	e.order.create = func(*orderv1.SubmitOrderRequest) (*orderv1.SubmitOrderResponse, error) {

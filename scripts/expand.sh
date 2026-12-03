@@ -209,7 +209,7 @@ slots_csv() { # <d> <n>
 moved_tables() {
   local s t out=""
   for s in $(moved_slots "$1"); do
-    for t in orders order_items payment_results; do out="$out ${t}_$s"; done
+    for t in orders order_items payment_results order_delivery; do out="$out ${t}_$s"; done
   done
   echo "${out# }"
 }
@@ -753,8 +753,8 @@ compare_table() { # <j> <表名>
   fence="$(state_get "FENCE_UTC_$j")"
   [ -n "$fence" ] || die "状态文件里没有 FENCE_UTC_$j"
   case "$t" in
-  orders_* | order_items_*)
-    # 明细跟着订单走：用同一个 slot 的订单表算排除名单。
+  orders_* | order_items_* | order_delivery_*)
+    # 明细和配送信息跟着订单走（和订单行在同一个事务里写入）：用同一个 slot 的订单表算排除名单。
     ids="$(rd "$nsvc" "SET SESSION group_concat_max_len = 64000000;
       SELECT IFNULL(GROUP_CONCAT(order_id), '') FROM $ndb.orders_${t##*_} WHERE updated_at >= '$fence' - INTERVAL 5 SECOND")"
     where="1 = 1"

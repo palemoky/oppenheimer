@@ -112,6 +112,10 @@ func (f *fixture) addOrder(t *testing.T, userID int64, at time.Time, status orde
 		Currency: "CNY", IdempotencyKey: fmt.Sprintf("key-%d", id), RequestHash: hash,
 		ExpireAt: at.Add(15 * time.Minute), CreatedAt: at, UpdatedAt: at, Items: items,
 	}
+	if variant%3 == 0 {
+		// 三分之一的订单带配送信息（设计文档 10b）：归档时这一行跟着订单删掉，不进冷库。
+		o.Delivery = &store.Delivery{StoreID: int64(variant + 1), Lat: 31.2, Lng: 121.4, Checked: variant%2 == 0, ZoneVersion: 3}
+	}
 	if err := f.st.InsertOrder(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +158,23 @@ func (f *fixture) addOrder(t *testing.T, userID int64, at time.Time, status orde
 		insertPay(f.payment.Add(1), false, eventv1.PaymentDisposition_PAYMENT_DISPOSITION_ACCEPTED)
 	}
 	return id
+}
+
+// deliveryRows 数热库里所有 slot 的 order_delivery 行，以及其中订单行已经不在了的。
+func (f *fixture) deliveryRows(t *testing.T) (total, orphans int) {
+	t.Helper()
+	for slot := range f.router.Slots() {
+		db := f.hot[f.router.DB(slot)]
+		var n, o int
+		err := db.QueryRowContext(t.Context(), "SELECT COUNT(*), COUNT(*) - COUNT(o.order_id) FROM "+sharding.Table("order_delivery", slot)+
+			" d LEFT JOIN "+sharding.Table("orders", slot)+" o ON o.order_id = d.order_id").Scan(&n, &o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+		orphans += o
+	}
+	return total, orphans
 }
 
 // seed 造一组订单，返回应当被归档的和应当留下的订单号。
@@ -376,10 +397,19 @@ func TestRunArchivesOldTerminalOrders(t *testing.T) {
 	f := newFixture(t)
 	archivable, kept := f.seed(t, 16, 4)
 	before := f.hotSnapshot(t)
+	deliveriesBefore, _ := f.deliveryRows(t)
 
 	rep, err := f.archiver(t, archive.Config{BatchSize: 7}).Run(t.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 配送信息跟着订单删掉：热库里没有订单已经不在了的配送行，留下的订单的配送行还在。
+	deliveriesAfter, orphans := f.deliveryRows(t)
+	if orphans != 0 {
+		t.Errorf("%d order_delivery rows are left without their order", orphans)
+	}
+	if deliveriesAfter == 0 || deliveriesAfter >= deliveriesBefore {
+		t.Errorf("order_delivery rows: %d before, %d after; want some deleted and some kept", deliveriesBefore, deliveriesAfter)
 	}
 	hot, cold := f.hotSnapshot(t), f.coldSnapshot(t)
 	moved := checkMoved(t, before, hot, cold)
@@ -657,7 +687,7 @@ func TestReclaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := 3 * f.router.Slots(); len(rep.Tables) != want {
+	if want := 4 * f.router.Slots(); len(rep.Tables) != want { // orders、order_items、payment_results、order_delivery
 		t.Fatalf("reclaimed %d tables, want %d", len(rep.Tables), want)
 	}
 	for _, r := range rep.Tables {

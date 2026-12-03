@@ -136,6 +136,22 @@ func TestPaymentHopTimeoutMatchesEnvoy(t *testing.T) {
 	checkHopConstants(t)
 }
 
+// order 调 location（受理带配送的订单之前校验配送范围，设计文档 10b 第 4 节）的按跳时限和 Envoy 上 to_location
+// 唯一的一条出站路由是同样的数。
+func TestLocationHopTimeoutMatchesEnvoy(t *testing.T) {
+	t.Parallel()
+	routes := envoyRoutes(t, "order.yaml", "to_location")
+	if len(routes) != 1 {
+		t.Fatalf("envoy to_location has %d routes, want 1", len(routes))
+	}
+	if routes[0].Match.Prefix != "/" {
+		t.Errorf("envoy to_location route matches %+v, want prefix \"/\"", routes[0].Match)
+	} else if got := routes[0].timeout(t); got != locationHopBudget {
+		t.Errorf("envoy to_location route timeout = %s, locationHopBudget = %s; keep them equal", got, locationHopBudget)
+	}
+	checkHopConstants(t)
+}
+
 // 集群上 payment 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 paymentHopBudget。
 func TestPaymentHopTimeoutMatchesMesh(t *testing.T) {
 	t.Parallel()
@@ -161,6 +177,15 @@ func checkHopConstants(t *testing.T) {
 	if reserveHopTimeout != reserveHopBudget+grpcx.SidecarMargin {
 		t.Errorf("reserveHopTimeout = %s, want reserveHopBudget %s plus grpcx.SidecarMargin %s",
 			reserveHopTimeout, reserveHopBudget, grpcx.SidecarMargin)
+	}
+	if locationHopTimeout != locationHopBudget+grpcx.SidecarMargin {
+		t.Errorf("locationHopTimeout = %s, want locationHopBudget %s plus grpcx.SidecarMargin %s",
+			locationHopTimeout, locationHopBudget, grpcx.SidecarMargin)
+	}
+	// 校验配送范围在受理路径上，排在闸门前面：它的预算要明显短于受理的总时限，问不到时还来得及走完 Hold 和发消息。
+	if 2*locationHopBudget > service.DefaultSubmitTimeout {
+		t.Errorf("locationHopBudget = %s is more than half of service.DefaultSubmitTimeout %s",
+			locationHopBudget, service.DefaultSubmitTimeout)
 	}
 	if paymentHopTimeout != paymentHopBudget+grpcx.SidecarMargin {
 		t.Errorf("paymentHopTimeout = %s, want paymentHopBudget %s plus grpcx.SidecarMargin %s",

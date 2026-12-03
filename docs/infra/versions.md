@@ -138,7 +138,7 @@ CDC 的 MySQL 账号 `cdc` 由复制脚本在两个主库上创建（从库只�
 
 | compose 服务 | 管理端口（宿主机，`/stats`、`/ready`） | 出站端口（宿主机） | 备注 |
 |---|---|---|---|
-| `envoy-gateway` | 19901 | 15081 order、15082 inventory、15083 payment、15084 orderindex | gateway 没有入站边车，客户端直接访问 8080 |
+| `envoy-gateway` | 19901 | 15081 order、15082 inventory、15083 payment、15084 orderindex、15085 location（10b；location 本机没有自己的边车，直连 9087） | gateway 没有入站边车，客户端直接访问 8080 |
 | `envoy-order` | 19902 | 15182 inventory | 入站 15001 转给 order 的 gRPC 9081 |
 | `envoy-payment` | 19903 | 15281 order | 入站 15001 转给 payment 的 gRPC 9083 |
 | `envoy-inventory` | 19904 | 无 | 入站 15001 转给 inventory 的 gRPC 9082 |

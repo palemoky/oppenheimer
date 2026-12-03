@@ -49,6 +49,9 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	if err != nil {
 		return nil, admissionFailed(ctx, err)
 	}
+	if err := validateDelivery(req.GetDelivery()); err != nil {
+		return nil, admissionFailed(ctx, err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.submitTimeout)
 	defer cancel()
 
@@ -66,6 +69,14 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	}
 	published := false
 	defer func() { settle(published) }()
+
+	// 带配送的订单先问收货地址在不在门店的配送范围里（delivery.go）。也在 Hold 之前：被拒绝时什么都没有发生。
+	// 幂等键重复的请求也会再问一次，范围在两次之间缩小了的话，重放会被拒绝而不是拿回原来的订单；
+	// 原来的订单不受影响，查订单仍然看得到它。这是已知的行为（设计文档 10b 的 4.2），有测试。
+	delivery, err := s.checkDelivery(ctx, req.GetDelivery())
+	if err != nil {
+		return nil, admissionFailed(ctx, err)
+	}
 
 	orderID, err := s.ids.Next(userID)
 	if errors.Is(err, idgen.ErrLeaseExpired) {
@@ -92,7 +103,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 		OrderID:        orderID,
 		UserID:         userID,
 		IdempotencyKey: req.GetIdempotencyKey(),
-		RequestHash:    requestHash(items),
+		RequestHash:    requestHashWithDelivery(items, delivery),
 		Items:          gateItems(items),
 		Now:            accepted,
 		IdempotencyTTL: s.idemTTL,
@@ -150,7 +161,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	}
 
 	expire := accepted.Add(s.paymentTimeout)
-	if err := s.publish(ctx, hreq, items, expire); err != nil {
+	if err := s.publish(ctx, hreq, items, delivery, expire); err != nil {
 		return s.publishFailed(ctx, orderID, userID, items, accepted, err)
 	}
 	published = true
@@ -310,7 +321,7 @@ func (s *Service) landingQueue(orderID int64) string {
 
 // publish 在一次 Send 里发出 order.submit 和 order.close.delay。
 // 只有 order.submit 失败才算失败：延迟关单的消息丢了由 sweeper 兜底（ADR-0009）。
-func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items []store.Item, expire time.Time) error {
+func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items []store.Item, delivery *store.Delivery, expire time.Time) error {
 	submitted := &eventv1.OrderSubmitted{
 		OrderId:        req.OrderID,
 		UserId:         req.UserID,
@@ -318,6 +329,7 @@ func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items 
 		RequestHash:    req.RequestHash,
 		AcceptTime:     timestamppb.New(req.Now),
 		ExpireTime:     timestamppb.New(expire),
+		Delivery:       submittedDelivery(delivery),
 	}
 	for _, it := range items {
 		submitted.Items = append(submitted.Items, &eventv1.SubmittedItem{SkuId: it.SKUID, Quantity: it.Quantity})
@@ -402,6 +414,8 @@ func (s *Service) HandleOrderSubmitted(ctx context.Context, m *eventv1.OrderSubm
 	}
 	otelx.SetOrder(ctx, o.OrderID, o.UserID)
 	acceptedAt := o.CreatedAt
+	// 从消息里取，不从订单行取：重复投递时下面的 o 会换成订单库里读出来的那一行，它不带配送信息。
+	storeMerchant := expectedMerchant(o.Delivery)
 
 	// 订单号老到可能已经归档的，不再落库（设计文档 1c 第 6.6 节，不变量“数据只从热到冷”）。
 	// 这只会是一条被重放的陈年消息。放它过去的话，热库里会重新插入一个已经归档的订单号：
@@ -491,7 +505,7 @@ func (s *Service) HandleOrderSubmitted(ctx context.Context, m *eventv1.OrderSubm
 	// advance 什么都不做，说明不了依赖的状态。
 	exercised := o.Status == orderv1.OrderStatus_ORDER_STATUS_CREATING
 	orderID := o.OrderID
-	o, err = s.advance(ctx, o)
+	o, err = s.advance(ctx, o, storeMerchant)
 	if err != nil {
 		// ErrUnrecoverable 是库存服务回答了、但回答的内容有问题，不是它不可用。
 		if exercised && !errors.Is(err, ErrUnrecoverable) {
@@ -588,7 +602,12 @@ func orderFromSubmitted(m *eventv1.OrderSubmitted) (*store.Order, error) {
 		items = append(items, store.Item{SKUID: it.GetSkuId(), Quantity: it.GetQuantity()})
 	}
 	sortItems(items)
+	delivery, err := deliveryFromSubmitted(m.GetDelivery())
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
 	return &store.Order{
+		Delivery:       delivery,
 		OrderID:        m.GetOrderId(),
 		UserID:         m.GetUserId(),
 		Status:         orderv1.OrderStatus_ORDER_STATUS_CREATING,

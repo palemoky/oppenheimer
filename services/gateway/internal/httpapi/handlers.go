@@ -11,9 +11,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
+	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi/oas"
 )
@@ -25,6 +27,19 @@ const (
 )
 
 const userIDKey = "user_id"
+
+// identify 按接口的调用方校验身份头：骑手的接口（riderRoutes）要 X-Rider-Id 和 X-Rider-City，其余的要 X-User-Id。
+//
+// 两组接口挂在同一个中间件链上（生成代码把所有路由注册在一个分组里），所以在这里分流，而不是给骑手的接口另开一个分组：
+// 另开分组要么让生成代码注册两遍，要么手写骑手的路由，规范就不再是路由的唯一来源。
+// 骑手的接口不看 X-User-Id（带了也不用），用户的接口不看骑手的头。
+func (s *server) identify(c *gin.Context) {
+	if riderRoutes[routeKey{c.Request.Method, c.FullPath()}] {
+		s.requireRider(c)
+		return
+	}
+	s.requireUser(c)
+}
 
 // requireUser 从 X-User-Id 取当前用户。1a 没有真实鉴权，这个头就代表已登录用户。
 func (s *server) requireUser(c *gin.Context) {
@@ -39,6 +54,44 @@ func (s *server) requireUser(c *gin.Context) {
 }
 
 func userID(c *gin.Context) int64 { return c.GetInt64(userIDKey) }
+
+const (
+	riderIDHeader   = "X-Rider-Id"
+	riderCityHeader = "X-Rider-City"
+	riderIDKey      = "rider_id"
+	riderCityKey    = "rider_city"
+)
+
+// requireRider 从 X-Rider-Id、X-Rider-City 取当前骑手。和 X-User-Id 一样直接信任，不是鉴权（系统里没有登录）。
+// 缺少或不合法时答 400 而不是 401：规范里这两个头是骑手端的接入层填的参数，填错了是请求不对，不是“没登录”。
+func (s *server) requireRider(c *gin.Context) {
+	rid, ok := parseID(c.GetHeader(riderIDHeader))
+	if !ok {
+		badRequest(c, "missing or invalid "+riderIDHeader+" header")
+		c.Abort()
+		return
+	}
+	city, err := strconv.ParseInt(c.GetHeader(riderCityHeader), 10, 32)
+	if err != nil || city <= 0 {
+		badRequest(c, "missing or invalid "+riderCityHeader+" header")
+		c.Abort()
+		return
+	}
+	c.Set(riderIDKey, rid)
+	c.Set(riderCityKey, int32(city))
+	otelx.SetRider(c.Request.Context(), rid, int32(city))
+}
+
+func riderID(c *gin.Context) int64   { return c.GetInt64(riderIDKey) }
+func riderCity(c *gin.Context) int32 { return c.GetInt32(riderCityKey) }
+
+// callerID 是调用方的号：骑手的接口是骑手号，其余是用户号。按“用户加接口”限流时用它分桶。
+func callerID(c *gin.Context) int64 {
+	if id := riderID(c); id != 0 {
+		return id
+	}
+	return userID(c)
+}
 
 func badRequest(c *gin.Context, msg string) {
 	writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", msg)
@@ -108,10 +161,22 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 		items = append(items, &orderv1.SubmitOrderItem{SkuId: int64(it.SkuId), Quantity: it.Quantity})
 	}
 
+	// 配送信息原样带给 order，范围由它校验（它问 location）。收货坐标是用户的住址，不记在 span 和日志里。
+	var delivery *orderv1.Delivery
+	if d := req.Delivery; d != nil {
+		if d.StoreId <= 0 {
+			badRequest(c, "delivery needs a positive store_id")
+			return
+		}
+		otelx.SetStore(c.Request.Context(), int64(d.StoreId))
+		delivery = &orderv1.Delivery{StoreId: int64(d.StoreId), Lat: d.Destination.Lat, Lng: d.Destination.Lng}
+	}
+
 	resp, err := s.deps.Order.SubmitOrder(c.Request.Context(), &orderv1.SubmitOrderRequest{
 		UserId:         userID(c),
 		IdempotencyKey: key,
 		Items:          items,
+		Delivery:       delivery,
 	})
 	if err != nil {
 		s.writeGRPCError(c, err)
@@ -243,6 +308,67 @@ func (s *server) GetStock(c *gin.Context, rawSKUID oas.SkuId) {
 		return
 	}
 	writeJSON(c, http.StatusOK, toStock(resp))
+}
+
+// defaultNearbyStoresLimit 是查附近的门店不传 limit 时最多返回的门店数。
+const defaultNearbyStoresLimit = 20
+
+// location 返回位置服务的客户端；没有配 LOCATION_ADDR 时已写出 503 FEATURE_DISABLED。
+// 对客户端来说和开关被关掉一样：这个功能现在没有，过一会儿再来。
+func (s *server) location(c *gin.Context) (locationv1.LocationServiceClient, bool) {
+	if s.deps.Location == nil {
+		writeDegraded(c, errx.ReasonFeatureDisabled, "this feature is not available yet, retry later")
+		return nil, false
+	}
+	return s.deps.Location, true
+}
+
+// ListNearbyStores 实现 GET /api/v1/stores/nearby。
+//
+// 参数在这里只要求能解析成数字（生成代码已经做了），范围由 location 校验，它答 INVALID_ARGUMENT，映射成 400。
+// 查询坐标可能就是用户的住址，不记在 span 和日志里。
+func (s *server) ListNearbyStores(c *gin.Context, params oas.ListNearbyStoresParams) {
+	loc, ok := s.location(c)
+	if !ok {
+		return
+	}
+	limit := int32(defaultNearbyStoresLimit)
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	resp, err := loc.NearbyStores(c.Request.Context(), &locationv1.NearbyStoresRequest{
+		Center:  &locationv1.Point{Lat: params.Lat, Lng: params.Lng},
+		RadiusM: params.RadiusM,
+		Limit:   limit,
+	})
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	writeJSON(c, http.StatusOK, toNearbyStores(resp))
+}
+
+// CheckDelivery 实现 GET /api/v1/stores/{store_id}/deliverable。
+// 收货坐标是用户的住址，不记在 span 和日志里；门店号记在 span 上。
+func (s *server) CheckDelivery(c *gin.Context, rawStoreID oas.StoreId, params oas.CheckDeliveryParams) {
+	storeID, ok := pathID(c, "store_id", rawStoreID)
+	if !ok {
+		return
+	}
+	otelx.SetStore(c.Request.Context(), storeID)
+	loc, ok := s.location(c)
+	if !ok {
+		return
+	}
+	resp, err := loc.CheckDelivery(c.Request.Context(), &locationv1.CheckDeliveryRequest{
+		StoreId:     storeID,
+		Destination: &locationv1.Point{Lat: params.Lat, Lng: params.Lng},
+	})
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	writeJSON(c, http.StatusOK, toDeliveryCheck(storeID, resp))
 }
 
 // writeEmptyResponse 处理下游成功却没带数据的情况，这违反契约，按内部错误处理。

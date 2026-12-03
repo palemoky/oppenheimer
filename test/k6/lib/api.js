@@ -10,8 +10,17 @@ import * as m from './metrics.js';
 // 其余（5xx、超时、连接错误 status=0，以及 400/401/404）算失败，进 http_req_failed。
 http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }, 409, 429));
 
+// 按编号算一个固定的假客户端地址，让 gateway（TRUSTED_PROXIES 信任压测机）把每个骑手、每个用户当成不同的客户端，
+// 不被“每个地址每秒 200 次”的限流挡掉。骑手用 11.0.0.0/8，用户用 12.0.0.0/8：不在回环、链路本地、
+// 常见的私网和容器网段里，也不会真的被连接（只是写在头里的字符串）。编号取低 24 位。
+export function fakeAddr(prefix, n) {
+  const x = n % 16777216;
+  return `${prefix}.${(x >> 16) & 255}.${(x >> 8) & 255}.${x & 255}`;
+}
+
 function headers(user, extra) {
   const h = { 'X-User-Id': String(user), 'X-Load-Run': cfg.runId };
+  if (cfg.spoofAddr) h['X-Forwarded-For'] = fakeAddr(12, Number(user) - cfg.userBase);
   if (cfg.hostHeader) h.Host = cfg.hostHeader;
   if (extra) Object.assign(h, extra);
   return h;
@@ -50,6 +59,16 @@ function call(op, method, path, user, opts = {}) {
     timeout: cfg.reqTimeout,
     responseType: opts.discard ? 'none' : 'text',
   };
+  // 骑手的请求：不带 X-User-Id，带 X-Rider-Id、X-Rider-City 和骑手自己的假地址。
+  if (opts.rider) {
+    const h = { 'X-Rider-Id': String(opts.rider.id), 'X-Rider-City': String(opts.rider.city), 'X-Load-Run': cfg.runId };
+    if (cfg.spoofAddr) h['X-Forwarded-For'] = fakeAddr(11, opts.rider.id);
+    if (cfg.hostHeader) h.Host = cfg.hostHeader;
+    if (opts.body !== undefined) h['Content-Type'] = 'application/json';
+    params.headers = h;
+  }
+  // 这个接口上的 404 是正常结果（付款后派单还没建好）。
+  if (opts.expect404) params.responseCallback = http.expectedStatuses({ min: 200, max: 299 }, 404, 409, 429);
   const res = http.request(method, `${cfg.baseUrl}${path}`, opts.body === undefined ? null : opts.body, params);
   noteReason(res, op, opts.group);
   return res;
@@ -69,8 +88,10 @@ export function listOrders(user, group) {
 }
 
 // 返回 {res, order}；202 时 order 是响应里的订单（k6 的响应对象不能加属性，所以另包一层）。
-export function createOrder(user, skuId, quantity, key, group) {
-  const body = JSON.stringify({ items: [{ sku_id: String(skuId), quantity }] });
+export function createOrder(user, skuId, quantity, key, group, delivery) {
+  const req = { items: [{ sku_id: String(skuId), quantity }] };
+  if (delivery) req.delivery = delivery; // {store_id, destination:{lat,lng}}
+  const body = JSON.stringify(req);
   const res = call('createOrder', 'POST', '/api/v1/orders', user, { body, key, group });
   const tags = group ? { load_group: group } : {};
   m.createCnt.add(1, tags);
@@ -110,6 +131,40 @@ export function listMerchantOrders(user, merchantId, group) {
   });
 }
 
+// 用户查订单的配送进展。付款后派单是异步建的，刚付款时 404（DISPATCH_NOT_FOUND）是正常的。
+export function getDelivery(user, orderId) {
+  const res = call('getDelivery', 'GET', `/api/v1/orders/${orderId}/delivery`, user, { expect404: true });
+  return { res, delivery: parse(res) };
+}
+
+// ---- 骑手的接口（请求头是 X-Rider-Id、X-Rider-City）。rd: {id, city} ----
+
+export function reportLocation(rd, lat, lng, reportedAtMs) {
+  const body = JSON.stringify({ position: { lat, lng }, reported_at_ms: reportedAtMs });
+  const res = call('reportRiderLocation', 'POST', '/api/v1/rider/location', 0, { rider: rd, body });
+  return { res, ack: parse(res) };
+}
+
+export function getRiderDispatch(rd) {
+  const res = call('getRiderDispatch', 'GET', '/api/v1/rider/dispatch', 0, { rider: rd });
+  const r = parse(res);
+  return { res, dispatch: r ? r.dispatch : null };
+}
+
+export function acceptDispatch(rd, orderId, attempt) {
+  const body = JSON.stringify({ attempt });
+  return call('acceptDispatch', 'POST', `/api/v1/rider/dispatches/${orderId}/accept`, 0, { rider: rd, body, discard: true });
+}
+
+export function rejectDispatch(rd, orderId, attempt) {
+  const body = JSON.stringify({ attempt });
+  return call('rejectDispatch', 'POST', `/api/v1/rider/dispatches/${orderId}/reject`, 0, { rider: rd, body, discard: true });
+}
+
+export function completeDispatch(rd, orderId) {
+  return call('completeDispatch', 'POST', `/api/v1/rider/dispatches/${orderId}/complete`, 0, { rider: rd, discard: true });
+}
+
 // ---- 组合动作 ----
 
 // 幂等键：lt-<RUN_ID>-<虚拟用户号>-<该虚拟用户内的序号>。虚拟用户号让它在全局唯一。
@@ -121,9 +176,9 @@ function nextKey() {
 
 // 下单。被受理（202）时输出一行订单号清单（console.log，由包装脚本提取成 orders.jsonl）。
 // 返回 {res, orderId, key, acceptedAtMs}；orderId 为 null 表示没被受理。
-export function placeOrder(user, skuId, quantity, group) {
+export function placeOrder(user, skuId, quantity, group, delivery) {
   const key = nextKey();
-  const { res, order } = createOrder(user, skuId, quantity, key, group);
+  const { res, order } = createOrder(user, skuId, quantity, key, group, delivery);
   if (res.status !== 202 || !order || !order.order_id) {
     return { res, orderId: null, key, acceptedAtMs: 0 };
   }

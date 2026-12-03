@@ -55,7 +55,7 @@ func wantErr(t *testing.T, err error, code codes.Code, reason string) {
 func wantDegraded(t *testing.T, err error) {
 	t.Helper()
 	// FAILED_PRECONDITION，绝不能是 UNAVAILABLE：调用方的边车会把 UNAVAILABLE 算成 location 的失败，连续 5 次就把整个服务摘掉。
-	wantErr(t, err, codes.FailedPrecondition, service.ReasonRiderLocationUnavailable)
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonRiderLocationUnavailable)
 }
 
 func TestRiderLifecycleThroughTheService(t *testing.T) {
@@ -133,7 +133,7 @@ func TestRiderRequestsAreValidated(t *testing.T) {
 		req := reportReq(1, center, now)
 		req.CityId = 99
 		_, err := svc.ReportRiderLocation(t.Context(), req)
-		wantErr(t, err, codes.NotFound, service.ReasonCityNotFound)
+		wantErr(t, err, codes.NotFound, errx.ReasonCityNotFound)
 	})
 	t.Run("offline/zero rider id", func(t *testing.T) {
 		_, err := svc.SetRiderOffline(t.Context(), &locationv1.SetRiderOfflineRequest{CityId: 1})
@@ -141,7 +141,7 @@ func TestRiderRequestsAreValidated(t *testing.T) {
 	})
 	t.Run("offline/unknown city", func(t *testing.T) {
 		_, err := svc.SetRiderOffline(t.Context(), &locationv1.SetRiderOfflineRequest{RiderId: 1, CityId: 99})
-		wantErr(t, err, codes.NotFound, service.ReasonCityNotFound)
+		wantErr(t, err, codes.NotFound, errx.ReasonCityNotFound)
 	})
 	nearby := map[string]func(*locationv1.NearbyRidersRequest){
 		"no center":           func(r *locationv1.NearbyRidersRequest) { r.Center = nil },
@@ -160,7 +160,7 @@ func TestRiderRequestsAreValidated(t *testing.T) {
 	}
 	t.Run("nearby/unknown city", func(t *testing.T) {
 		_, err := svc.NearbyRiders(t.Context(), &locationv1.NearbyRidersRequest{CityId: 99, Center: pb(center), RadiusM: 1000, Limit: 10})
-		wantErr(t, err, codes.NotFound, service.ReasonCityNotFound)
+		wantErr(t, err, codes.NotFound, errx.ReasonCityNotFound)
 	})
 	if n := idx.calls.Load(); n != 0 {
 		t.Errorf("the index was called %d times by invalid requests", n)
@@ -211,8 +211,16 @@ func (f *fakeIndex) call(ctx context.Context) error {
 	return err
 }
 
-func (f *fakeIndex) Report(ctx context.Context, _ int32, _ int64, _ geo.Point, _ time.Time) (bool, error) {
-	return true, f.call(ctx)
+func (f *fakeIndex) Report(ctx context.Context, _ int32, _ int64, _ geo.Point, _ time.Time) (rider.Reported, error) {
+	return rider.Reported{Accepted: true}, f.call(ctx)
+}
+
+func (f *fakeIndex) SetBusy(ctx context.Context, _ int32, _ int64, _ int64) error { return f.call(ctx) }
+
+func (f *fakeIndex) ClearBusy(ctx context.Context, _ int32, _ int64) error { return f.call(ctx) }
+
+func (f *fakeIndex) ReconcileBusy(ctx context.Context, _ int32, _ []int64, _, _ int64) (int, int, error) {
+	return 0, 0, f.call(ctx)
 }
 func (f *fakeIndex) SetOffline(ctx context.Context, _ int32, _ int64) error { return f.call(ctx) }
 func (f *fakeIndex) Nearby(ctx context.Context, _ int32, _ geo.Point, _ float64, _ int) ([]rider.Hit, error) {

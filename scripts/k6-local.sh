@@ -2,10 +2,11 @@
 # 在本机用 Docker 镜像跑一个 k6 压测场景。
 #
 #   scripts/k6-local.sh <场景名> [k6 的额外参数]
-#   场景名：order | flash | mixed | ratelimit（对应 test/k6/<场景名>.js）
+#   场景名：order | flash | mixed | ratelimit | rider（对应 test/k6/<场景名>.js）
 #
 # 配置全部走环境变量，含义见 test/k6/README.md，例如：
 #   RATE=30 DURATION=20s scripts/k6-local.sh order
+#   RIDERS=2000 ORDER_RATE=5 DURATION=2m scripts/k6-local.sh rider   （要先 location-seed -k6-out 生成数据文件，见 README）
 #   FLASH_SKU=1001 RATE=50 DURATION=20s scripts/k6-local.sh flash
 #
 # 结果放在 tmp/k6/<RUN_ID>/：summary.json、orders.jsonl、conditions.txt。
@@ -17,22 +18,23 @@ K6_IMAGE="${K6_IMAGE:-grafana/k6:2.4.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit) ;;
+  order | flash | mixed | ratelimit | rider) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider）" >&2
     exit 2
     ;;
 esac
 
 # 传给脚本的环境变量（没设的不传，用脚本里的默认值）
 VARS="BASE_URL HOST_HEADER RUN_ID USER_BASE USER_COUNT SKUS MERCHANTS RATE DURATION STAGES MAX_VUS PRE_VUS
-POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE"
+POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE
+RIDERS REPORT_INTERVAL_S ACCEPT_RATIO REJECT_RATIO DELIVER_S ORDER_RATE TRACK_RATIO TRACK_TIMEOUT_S TRACK_INTERVAL_MS SKU_MERCHANTS ORDER_START_S DRAIN_S"
 
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%S)-$SCENARIO}"
 export RUN_ID
@@ -81,6 +83,18 @@ for v in $VARS; do
 done
 ENV_ARGS+=(-e "BASE_URL=$CONTAINER_URL" -e "OUT_DIR=/out")
 
+# rider 场景的数据文件（location-seed -k6-out 的输出）：只读挂进容器的 /data。DATA_FILE 是宿主机上的路径。
+DATA_ARGS=()
+if [ "$SCENARIO" = rider ]; then
+  DATA_FILE_V="${DATA_FILE:-$ROOT/tmp/k6data/rider.json}"
+  if [ ! -f "$DATA_FILE_V" ]; then
+    echo "找不到数据文件 $DATA_FILE_V：先用 location-seed -k6-out 生成（见 test/k6/README.md）" >&2
+    exit 2
+  fi
+  DATA_DIR="$(cd "$(dirname "$DATA_FILE_V")" && pwd)"
+  DATA_ARGS=(-v "$DATA_DIR:/data:ro" -e "DATA_FILE=/data/$(basename "$DATA_FILE_V")")
+fi
+
 K6_VERSION="$(docker run --rm "$K6_IMAGE" version 2>/dev/null | head -n 1 || true)"
 
 START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -93,6 +107,9 @@ START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "extra_args: $*"
   echo "env (未列出的变量用 test/k6/lib/config.js 里的默认值):"
   echo "  BASE_URL=$BASE_URL_V"
+  if [ "$SCENARIO" = rider ]; then
+    echo "  DATA_FILE=${DATA_FILE:-$ROOT/tmp/k6data/rider.json}"
+  fi
   for v in $VARS; do
     if [ "$v" != BASE_URL ] && [ -n "${!v:-}" ]; then
       echo "  $v=${!v}"
@@ -111,6 +128,7 @@ docker run --rm --name "$NAME" \
   -v "$ROOT/test/k6:/scripts:ro" \
   -v "$OUT:/out" \
   "${ENV_ARGS[@]}" \
+  ${DATA_ARGS[@]+"${DATA_ARGS[@]}"} \
   "$K6_IMAGE" run \
   --console-output=/out/console.log \
   "$@" \

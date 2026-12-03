@@ -35,6 +35,17 @@ message OrderEvent {
 // OrderPaid：订单已支付。库存服务据此把预占转为已售（Confirm）。
 message OrderPaid {
   int64 payment_id = 1;
+  // 只有带配送信息的订单才有（设计文档 10b）。location 里的派单据此建一条派单；别的消费者不看它。
+  PaidDelivery delivery = 2;
+}
+
+// PaidDelivery 是已支付的配送订单带给派单的信息：从哪家门店取、送到哪里。
+// 收货坐标是用户的住址：只在消息体里，不进日志、链路和指标。
+message PaidDelivery {
+  int64 store_id = 1;
+  // 收货地址，WGS84 的度。
+  double lat = 2;
+  double lng = 3;
 }
 
 // OrderCancelled：用户取消了待支付的订单。库存服务据此释放预占（Release）。
@@ -100,6 +111,22 @@ message OrderSubmitted {
   google.protobuf.Timestamp accept_time = 6;
   // 支付截止时间 = 受理时间 + 支付时限。
   google.protobuf.Timestamp expire_time = 7;
+  // 只有带配送信息的订单才有（设计文档 10b 第 4 节）。
+  SubmittedDelivery delivery = 8;
+}
+
+// SubmittedDelivery 是受理时定下的配送信息，随订单落库。
+message SubmittedDelivery {
+  int64 store_id = 1;
+  // 收货地址，WGS84 的度。用户的住址：不进日志、链路和指标。
+  double lat = 2;
+  double lng = 3;
+  // 受理时有没有问到 location。false：location 不可用或者校验被关掉，这一单是放行的，下面两个字段是 0。
+  bool checked = 4;
+  // 判断“在范围内”时用的配送范围的版本。
+  int64 zone_version = 5;
+  // location 说的这家门店所属的商家。预占成功、知道了订单的商家之后和它比，不一致的订单置为失败。
+  int64 store_merchant_id = 6;
 }
 
 message SubmittedItem {
@@ -113,4 +140,37 @@ message OrderCloseDue {
   int64 order_id = 1;
   int64 user_id = 2;
   google.protobuf.Timestamp expire_time = 3;
+}
+
+// DispatchEvent 是 topic dispatch.events 的信封，由 location 里的派单经 outbox 发出，key 是订单号
+// （设计文档 10b 的 5.7、ADR-0064）。10b 里还没有消费者：发它是为了让“派单失败”有地方可接（以后的退款、通知）。
+// 按至少一次投递：同一个事件可能重复，消费者按 (order_id, attempt, 事件的种类) 去重。
+message DispatchEvent {
+  int64 order_id = 1;
+  int64 user_id = 2;
+  google.protobuf.Timestamp occur_time = 3;
+  // 事件发生时派单的轮次。
+  int32 attempt = 4;
+
+  oneof body {
+    DispatchAccepted accepted = 10;
+    DispatchDelivered delivered = 11;
+    DispatchFailed failed = 12;
+  }
+}
+
+// DispatchAccepted：骑手接了这一单。
+message DispatchAccepted {
+  int64 rider_id = 1;
+}
+
+// DispatchDelivered：骑手送达。派单的终态。
+message DispatchDelivered {
+  int64 rider_id = 1;
+}
+
+// DispatchFailed：到了总时限仍然没有骑手接。派单的终态；订单仍然是已支付，钱怎么办不在这个事件的范围里。
+message DispatchFailed {
+  // 原因码，例如 NO_RIDER。
+  string reason = 1;
 }

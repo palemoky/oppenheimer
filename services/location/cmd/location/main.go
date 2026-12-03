@@ -6,20 +6,26 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 
+	"github.com/palemoky/oppenheimer/api/eventx"
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
+	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/pkg/outbox"
 	"github.com/palemoky/oppenheimer/pkg/redisx"
 	"github.com/palemoky/oppenheimer/services/location"
+	"github.com/palemoky/oppenheimer/services/location/internal/dispatch"
 	"github.com/palemoky/oppenheimer/services/location/internal/rider"
 	"github.com/palemoky/oppenheimer/services/location/internal/service"
 	"github.com/palemoky/oppenheimer/services/location/internal/store"
@@ -33,6 +39,9 @@ const serviceName = "location"
 // 它只是不让一个卡住的连接拖住启动。
 const redisSetupTimeout = 10 * time.Second
 
+// kafkaStartTimeout 是启动时连接 Kafka、确认 topic 的时限。broker 不可达时尽快失败退出，由编排系统重启。
+const kafkaStartTimeout = 30 * time.Second
+
 type config struct {
 	httpAddr string
 	grpcAddr string
@@ -40,6 +49,10 @@ type config struct {
 	// geoRedisAddr 是骑手位置索引所在的 Redis（compose 里的 redis-geo，设计文档 10a 第 6 节）。
 	geoRedisAddr string
 	redisPrefix  string
+
+	// 派单（设计文档 10b 第 5 节）消费 order.events、经 outbox 发 dispatch.events。
+	kafkaBrokers []string
+	kafkaPrefix  string
 
 	// zoneRefreshInterval 是配送范围增量刷新的间隔，见 zone.DefaultRefreshInterval。
 	zoneRefreshInterval time.Duration
@@ -56,6 +69,9 @@ func loadConfig() (config, error) {
 		mysqlDSN:     cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/location_db"),
 		geoRedisAddr: cmp.Or(os.Getenv("GEO_REDIS_ADDR"), "127.0.0.1:6381"),
 		redisPrefix:  os.Getenv("REDIS_PREFIX"),
+		kafkaBrokers: strings.FieldsFunc(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"),
+			func(r rune) bool { return r == ',' || r == ' ' }),
+		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
 
 		zoneRefreshInterval: zone.DefaultRefreshInterval,
 	}
@@ -144,6 +160,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		return fmt.Errorf("load cities: %w", err)
 	}
 	// 降级开关（设计文档 1d 的 6.9）。现在只有骑手的位置索引一个，在 NewRiders 里登记。
+	// 派单没有自己的开关：它找骑手靠位置索引，这个开关关着时派单留在 PENDING，和 Redis 不可用是同一条路。
 	switches := degrade.New(serviceName, logger)
 	riders := service.NewRiders(service.RidersConfig{
 		Index:    rider.New(rdb, rider.Config{Prefix: cfg.redisPrefix}),
@@ -163,6 +180,58 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	// 对外服务的门店索引是 GeoHash 前缀（ADR-0046）。另外几种只在对拍测试和基准里跑。
 	svc := service.New(storeindex.NewGeoHash(db), zones, riders, logger)
 
+	// 派单（设计文档 10b 第 5 节，ADR-0064）。和位置服务在一个进程里，但只通过 dispatch.Riders 这一个接口碰位置索引。
+	// Kafka 在启动时要连得上（和别的服务一样）；运行中 Kafka 不可用时消费和中继停住等它，对外的接口不受影响。
+	startCtx, cancelStart := context.WithTimeout(ctx, kafkaStartTimeout)
+	defer cancelStart()
+	kafkaCfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
+	orderTopic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
+	dispatchTopic := eventx.Topic(cfg.kafkaPrefix, eventx.TopicDispatchEvents)
+	if err := ensureTopics(startCtx, kafkaCfg, orderTopic, dispatchTopic); err != nil {
+		return err
+	}
+	producer, err := kafkax.NewProducer(startCtx, kafkaCfg)
+	if err != nil {
+		return fmt.Errorf("create kafka producer: %w", err)
+	}
+	defer producer.Close()
+	// 中继每个实例各跑一个，不抢锁：位置服务手边没有适合放锁的 Redis（redis-geo 不持久化，也不该为这个多一个依赖）。
+	// 两个中继同时发同一行只会多发一次，DispatchEvent 的消费者按至少一次投递设计。
+	relay, err := outbox.NewRelay(outbox.RelayConfig{Name: serviceName, DB: db, Sender: producer, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("create outbox relay: %w", err)
+	}
+	engine := dispatch.NewEngine(dispatch.Config{
+		Store:  dispatch.NewStore(db, dispatchTopic),
+		Riders: riders,
+		Logger: logger,
+		Now:    func() time.Time { return time.Now().UTC() },
+	})
+	unregisterDispatchMetrics, err := engine.RegisterMetrics()
+	if err != nil {
+		return fmt.Errorf("register dispatch metrics: %w", err)
+	}
+	defer unregisterDispatchMetrics()
+	dispatchLoops, err := engine.Loops(service.ErrDegraded)
+	if err != nil {
+		return err
+	}
+	orderEvents, err := kafkax.NewConsumer(startCtx, kafkax.ConsumerConfig{
+		Config:    kafkaCfg,
+		Group:     eventx.Group(cfg.kafkaPrefix, eventx.GroupLocationOrderEvents),
+		Topics:    []string{orderTopic},
+		Logger:    logger,
+		DLQSuffix: eventx.DLQSuffix,
+		// 普通错误不设重试上限（ADR-0021）：handler 返回普通错误只在自己的库不可用时，后面的每条消息都会同样失败，
+		// 挪走一条没有用，而且 paid 事件是这笔订单得到派单的唯一途径。死信只收 handler 标成 Permanent 的
+		// （解不开、没有订单号、门店不存在）。位置索引不可用不是错误：派单照样建好，留在 PENDING。
+		MaxAttempts: math.MaxInt,
+		RetryMax:    5 * time.Second,
+	}, engine.OrderEventHandler(dispatch.DefaultEventTimeout))
+	if err != nil {
+		return fmt.Errorf("create order events consumer: %w", err)
+	}
+
 	// 先绑定两个端口，任何一个冲突都在开始服务前暴露。
 	readiness := &app.Readiness{}
 	admin := app.AdminMux(serviceName, readiness)
@@ -178,14 +247,43 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	}
 	grpcServer, err := grpcx.Listen(ctx, logger, "grpc", cfg.grpcAddr, func(s *grpc.Server) {
 		locationv1.RegisterLocationServiceServer(s, svc)
+		locationv1.RegisterDispatchServiceServer(s, dispatch.NewServer(engine))
 	})
 	if err != nil {
 		return err
 	}
 	logger.InfoContext(ctx, "listening", "http_addr", httpServer.Addr().String(), "grpc_addr", grpcServer.Addr().String())
 
-	// app.RunWith 按相反顺序停止：先摘流，再停 gRPC、HTTP，然后是两个后台任务（配送范围的刷新、过期骑手的清理；
-	// 在途的请求还在用它们维护的数据，晚一点停没有坏处），调试端口最后。
+	// app.RunWith 按相反顺序停止：先摘流，再停 gRPC（骑手不再能接单、送达），然后停消费者和派单的三个后台任务
+	// （不再产生新的状态转换），再停中继（它最后一轮把刚写的 DispatchEvent 发出去），然后是 HTTP 和另外两个后台任务
+	// （配送范围的刷新、过期骑手的清理；晚一点停没有坏处），调试端口最后。
+	components := []app.Component{sweepLoop, zoneLoop, httpServer, relay}
+	for _, l := range dispatchLoops {
+		components = append(components, l)
+	}
+	components = append(components, orderEvents, grpcServer)
 	return app.RunWith(ctx, logger, app.Options{Readiness: readiness, DrainDelay: cfg.drainDelay},
-		app.WithDebug(debugServer, sweepLoop, zoneLoop, httpServer, grpcServer)...)
+		app.WithDebug(debugServer, components...)...)
+}
+
+// ensureTopics 确保派单用到的 topic 和各自的死信 topic 存在。
+//
+// order.events 由发布方（订单服务）和各个消费方各自声明：谁先启动都不会因为 topic 不存在而失败，
+// EnsureTopics 对已经存在的 topic 不做任何修改。
+func ensureTopics(ctx context.Context, cfg kafkax.Config, topics ...string) error {
+	client, err := kafkax.NewClient(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("connect kafka: %w", err)
+	}
+	defer client.Close()
+	specs := make([]kafkax.TopicSpec, 0, 2*len(topics))
+	for _, topic := range topics {
+		specs = append(specs,
+			kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
+			kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions})
+	}
+	if err := kafkax.EnsureTopics(ctx, client, specs...); err != nil {
+		return fmt.Errorf("ensure kafka topics: %w", err)
+	}
+	return nil
 }

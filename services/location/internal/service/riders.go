@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -20,15 +22,6 @@ import (
 )
 
 const (
-	// ReasonCityNotFound city_id 不是已知的城市。
-	ReasonCityNotFound = "CITY_NOT_FOUND"
-
-	// ReasonRiderLocationUnavailable 是降级的原因码：骑手的位置索引（Redis）不可用，或者这个功能被人关掉了。
-	//
-	// **它还没有登记进 pkg/errx 的降级原因码表**（10a 不改 pkg/）。在那之前 errx.IsDegraded 不认识它，
-	// gateway 也不会把它映射成 503。10a 里没有服务调用 location，不受影响；10b 接入之前必须先登记。
-	ReasonRiderLocationUnavailable = "RIDER_LOCATION_UNAVAILABLE"
-
 	// SwitchRiderLocation 是骑手位置索引的降级开关的名字（DEGRADE 环境变量和 /degrade 接口里用）。
 	SwitchRiderLocation = "rider_location"
 
@@ -41,10 +34,13 @@ const (
 
 // RiderIndex 是骑手的位置索引，由 rider.Index 实现。
 type RiderIndex interface {
-	Report(ctx context.Context, cityID int32, riderID int64, pos geo.Point, reportedAt time.Time) (bool, error)
+	Report(ctx context.Context, cityID int32, riderID int64, pos geo.Point, reportedAt time.Time) (rider.Reported, error)
 	SetOffline(ctx context.Context, cityID int32, riderID int64) error
 	Nearby(ctx context.Context, cityID int32, center geo.Point, radiusM float64, limit int) ([]rider.Hit, error)
 	Sweep(ctx context.Context, cityID int32) (int, error)
+	SetBusy(ctx context.Context, cityID int32, riderID int64, atMs int64) error
+	ClearBusy(ctx context.Context, cityID int32, riderID int64) error
+	ReconcileBusy(ctx context.Context, cityID int32, busy []int64, nowMs, graceCutoffMs int64) (added, removed int, err error)
 }
 
 // Riders 把位置索引包上降级的三样东西：人工开关、熔断器、每次调用的时限。
@@ -152,10 +148,10 @@ func (r *Riders) translate(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, errDegraded):
 		// 降级是正常的结果，记原因码，不把 span 标成 Error。
-		otelx.SetReason(ctx, ReasonRiderLocationUnavailable)
+		otelx.SetReason(ctx, errx.ReasonRiderLocationUnavailable)
 		// FAILED_PRECONDITION 而不是 UNAVAILABLE：location 自己是好的，坏的是它的一个依赖。
 		// 答 UNAVAILABLE 的话调用方的边车会把整个 location 摘掉，附近的门店和配送范围判断也跟着不可用。
-		return errx.Degraded(ReasonRiderLocationUnavailable, "rider location is temporarily unavailable")
+		return errx.Degraded(errx.ReasonRiderLocationUnavailable, "rider location is temporarily unavailable")
 	case errors.Is(err, rider.ErrFutureTimestamp):
 		return invalid("reported_at_ms is too far in the future")
 	case errors.Is(err, rider.ErrUnsupportedLatitude):
@@ -167,10 +163,50 @@ func (r *Riders) translate(ctx context.Context, err error) error {
 
 func (r *Riders) checkCity(ctx context.Context, cityID int32) error {
 	if !r.cities[cityID] {
-		otelx.SetReason(ctx, ReasonCityNotFound)
-		return errx.New(codes.NotFound, ReasonCityNotFound, "city %d is not known", cityID)
+		otelx.SetReason(ctx, errx.ReasonCityNotFound)
+		return errx.New(codes.NotFound, errx.ReasonCityNotFound, "city %d is not known", cityID)
 	}
 	return nil
+}
+
+// 下面四个方法是给派单用的（dispatch.Riders），和对外的接口走同一套开关、熔断器、时限。
+// 降级时返回的错误不带原因码：派单是后台的流程，没有调用方要看它，它只需要知道“这一次做不了”。
+
+// ErrDegraded 报告 err 是不是“位置索引降级了（开关关着、熔断器开着、或者这一次调用失败了）”。
+func ErrDegraded(err error) bool { return errors.Is(err, errDegraded) }
+
+// Cities 返回已知的城市。
+func (r *Riders) Cities() []int32 { return slices.Sorted(maps.Keys(r.cities)) }
+
+// Nearby 查附近在线、空闲的骑手。
+func (r *Riders) Nearby(ctx context.Context, cityID int32, center geo.Point, radiusM float64, limit int) ([]rider.Hit, error) {
+	var hits []rider.Hit
+	err := r.do(ctx, opNearby, func(ctx context.Context) error {
+		var err error
+		hits, err = r.index.Nearby(ctx, cityID, center, radiusM, limit)
+		return err
+	})
+	return hits, err
+}
+
+// SetBusy 在位置索引里记下骑手被占上了。
+func (r *Riders) SetBusy(ctx context.Context, cityID int32, riderID int64, atMs int64) error {
+	return r.do(ctx, opBusy, func(ctx context.Context) error { return r.index.SetBusy(ctx, cityID, riderID, atMs) })
+}
+
+// ClearBusy 在位置索引里记下骑手空闲了。
+func (r *Riders) ClearBusy(ctx context.Context, cityID int32, riderID int64) error {
+	return r.do(ctx, opBusy, func(ctx context.Context) error { return r.index.ClearBusy(ctx, cityID, riderID) })
+}
+
+// ReconcileBusy 以 busy（MySQL 里被占着的骑手）为准改位置索引里的提示，见 rider.Index.ReconcileBusy。
+func (r *Riders) ReconcileBusy(ctx context.Context, cityID int32, busy []int64, nowMs, graceCutoffMs int64) (added, removed int, err error) {
+	err = r.do(ctx, opReconcile, func(ctx context.Context) error {
+		var err error
+		added, removed, err = r.index.ReconcileBusy(ctx, cityID, busy, nowMs, graceCutoffMs)
+		return err
+	})
+	return added, removed, err
 }
 
 // SweepLoop 返回定时清理过期骑手的后台任务。每个实例各跑一个（见 rider.Index.Sweep）。
@@ -213,23 +249,22 @@ func (s *Service) ReportRiderLocation(ctx context.Context, req *locationv1.Repor
 	if err := s.riders.checkCity(ctx, req.GetCityId()); err != nil {
 		return nil, err
 	}
-	setSpanInt(ctx, spanRiderID, req.GetRiderId())
-	setSpanInt(ctx, spanCityID, int64(req.GetCityId()))
-	var accepted bool
+	otelx.SetRider(ctx, req.GetRiderId(), req.GetCityId())
+	var res rider.Reported
 	err = s.riders.do(ctx, opReport, func(ctx context.Context) error {
 		var err error
-		accepted, err = s.riders.index.Report(ctx, req.GetCityId(), req.GetRiderId(), pos, time.UnixMilli(req.GetReportedAtMs()))
+		res, err = s.riders.index.Report(ctx, req.GetCityId(), req.GetRiderId(), pos, time.UnixMilli(req.GetReportedAtMs()))
 		return err
 	})
 	if err != nil {
 		return nil, s.riders.translate(ctx, err)
 	}
-	if accepted {
+	if res.Accepted {
 		riderReports.Add(ctx, 1, reportAccepted)
 	} else {
 		riderReports.Add(ctx, 1, reportDropped)
 	}
-	return &locationv1.ReportRiderLocationResponse{Accepted: accepted}, nil
+	return &locationv1.ReportRiderLocationResponse{Accepted: res.Accepted, HasDispatch: res.Busy}, nil
 }
 
 // SetRiderOffline 实现 LocationService。
@@ -240,8 +275,7 @@ func (s *Service) SetRiderOffline(ctx context.Context, req *locationv1.SetRiderO
 	if err := s.riders.checkCity(ctx, req.GetCityId()); err != nil {
 		return nil, err
 	}
-	setSpanInt(ctx, spanRiderID, req.GetRiderId())
-	setSpanInt(ctx, spanCityID, int64(req.GetCityId()))
+	otelx.SetRider(ctx, req.GetRiderId(), req.GetCityId())
 	err := s.riders.do(ctx, opOffline, func(ctx context.Context) error {
 		return s.riders.index.SetOffline(ctx, req.GetCityId(), req.GetRiderId())
 	})
@@ -263,7 +297,7 @@ func (s *Service) NearbyRiders(ctx context.Context, req *locationv1.NearbyRiders
 	if err := s.riders.checkCity(ctx, req.GetCityId()); err != nil {
 		return nil, err
 	}
-	setSpanInt(ctx, spanCityID, int64(req.GetCityId()))
+	otelx.SetRider(ctx, 0, req.GetCityId())
 	var hits []rider.Hit
 	err = s.riders.do(ctx, opNearby, func(ctx context.Context) error {
 		var err error
