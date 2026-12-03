@@ -578,6 +578,8 @@ inventory 的测试由 Opus 子 Agent 修正和铺开（只许改测试文件）
 | 查支付 `getPayment` | 20 / 40 | 同上 |
 | 订单列表 `listOrders`、商家列表 `listMerchantOrders` | 10 / 20 | 翻页 |
 | 查库存 `getStock` | 50 / 100 | 商品页的展示读，有缓存 |
+| 附近的门店 `listNearbyStores`（10b） | 10 / 20 | 首页和拖动地图时查，和翻页差不多的频率 |
+| 能不能送 `checkDelivery`（10b） | 20 / 40 | 结算页对几家门店逐个判断 |
 
 按 IP 的默认值比按用户的高得多：一个地址后面可能是一个公司或一个运营商的出口，按用户的限制已经管住了每个人。按接口的总量默认不设：下单的总量已经由背压按实际的落库能力管着，其他接口的容量要等有了指标（阶段 3）才定得出来；机制和配置在这一步做好。
 
@@ -876,7 +878,7 @@ cdc 没有 gRPC 调用，不需要边车。
 
 | 服务 | 环境变量 | 指向 |
 |---|---|---|
-| gateway | `ORDER_ADDR`、`INVENTORY_ADDR`、`PAYMENT_ADDR`、`ORDERINDEX_ADDR` | `envoy-gateway` 的 15081、15082、15083、15084 |
+| gateway | `ORDER_ADDR`、`INVENTORY_ADDR`、`PAYMENT_ADDR`、`ORDERINDEX_ADDR`、`LOCATION_ADDR`（可选，10b） | `envoy-gateway` 的 15081、15082、15083、15084、15085 |
 | order | `INVENTORY_ADDR` | `envoy-order` 的 15182 |
 | payment | `ORDER_ADDR` | `envoy-payment` 的 15281 |
 

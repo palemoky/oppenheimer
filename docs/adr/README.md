@@ -89,3 +89,4 @@
 | [0060](0060-mysql-server-side-keepalive.md) | MySQL 的 Pod 把 TCP keepalive 调成空闲 10 秒、每 3 秒探一次、3 次，约 19 秒清掉断了电的客户端留下的连接、事务和行锁（内核默认要两个多小时）。第三次节点断电里一个分区因此卡了 15 分钟。没有让应用去杀占锁的事务，没有用 `wait_timeout` | 已采纳，2026-12-02 |
 | [0061](0061-requests-for-n-minus-one.md) | 业务服务、边车、入口 Envoy 的 CPU requests 统一乘约 0.65，MySQL 的内存 requests 降到 2304Mi（limits 不变）：让一个工作节点的 requests 放得下另一个节点的副本。代价是 requests 不再等于拐点处的用量，节点可以超卖内存；拐点没有重压 | 已采纳，2026-12-02 |
 | [0063](0063-retrieval-on-postgres.md) | 检索放在 Postgres 上（pgvector，不建近似索引）；关键词在应用里按两个字分词后写进 `tsvector`，另写进程内的 BM25 作对比；关键词和向量两路用倒数排名融合；向量模型是本机 Ollama 的 `bge-m3`；代码是单独的模块 `retrieval/`；原来在分支上叫 0047，2026-12-03 合进 `main` 时和 inventory 的 0047 撞号，改成 0063 | 已采纳 |
+| [0064](0064-dispatch-state-and-rider-occupancy.md) | 派单的状态单独成表（`location_db` 的 `dispatches`），不并进订单状态机，`PAID` 仍是终态；骑手的占用是 `riders.current_order_id` 上的条件更新，和派单的状态转换在一个事务里；Redis 的 `rider:busy` 只是提示；每一轮派单有轮次，转换都带轮次。放弃了并进订单状态机、Redis 脚本占用、分布式锁 | 已采纳，2026-12-03 |

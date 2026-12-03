@@ -22,7 +22,7 @@
 
 ## 任务
 
-2026-11-30 拆成两段（原因见 `PROGRESS.md` 的计划变更记录）：10a 不碰现有的服务、不上集群，和 4b 并行；10b 等 4b 的带负载实验做完。10a 的规格在 [设计 10a](../design/10a-lbs.md)。
+2026-11-30 拆成两段（原因见 [计划变更记录](../progress/plan-changes.md)）：10a 不碰现有的服务、不上集群，和 4b 并行；10b 等 4b 的带负载实验做完。10a 的规格在 [设计 10a](../design/10a-lbs.md)。
 
 ### 10a：独立部分（分支 `phase-10a`，在 MacBook 上开发）
 
@@ -34,13 +34,22 @@
 - [x] 指标和链路按现有规范接入（坐标、门店号、骑手号不进指标标签）（2026-11-30；有测试核对每个指标的标签名）
 - [x] 基准的数字填进 ADR-0046，面试考点补进本文件，写清 10b 要接的点（2026-11-30；**ADR 里“重新评估”的第二条被触发，有一条建议等主人定**）
 
-### 10b：接入和上集群（4b 的带负载实验做完之后）
+### 10b：接入和上集群
 
-- [ ] gateway 的路由：对外接口先改 OpenAPI 规范
-- [ ] 接入下单链路：下单时校验配送范围；location 不可用时的降级（按 1d 的做法登记开关）
-- [ ] 派单：就近匹配、骑手的占用与释放、超时未接单的改派，全流程幂等（由 Fable 编写或评审；派单的状态并进订单状态机还是单独成表，写 ADR）
-- [ ] 上集群：chart 的 values、边车的出站路由和时限、`redis-geo`
-- [ ] 压测：附近查询的读压测、位置上报的写压测、高峰期派单；故障实验：位置索引所在的 Redis 不可用、派单进行中杀掉服务
+2026-12-03 动工（主人：阶段 6 在等基线，继续推进阶段 10），细化成下面几步。规格在 [设计 10b](../design/10b-lbs.md)，派单的状态和骑手的占用见 [ADR-0064](../adr/0064-dispatch-state-and-rider-occupancy.md)。分支 `phase-10b`，断点在本文件最后的“10b 断点”。
+
+- [x] 准备：`pkg/errx` 登记 `RIDER_LOCATION_UNAVAILABLE`（降级）、`STORE_NOT_FOUND`、`CITY_NOT_FOUND`；`pkg/otelx` 加 `SetStore`、`SetRider`；location 改用它们（2026-12-03）
+- [x] 设计文档 10b 和 ADR-0064 经主人确认（2026-12-03，设计第 9 节的八条都按建议）
+- [x] gateway 的只读路由：附近的门店、能不能送（OpenAPI 先行；`LOCATION_ADDR` 可选）；本机 `make run` 带上 location（2026-12-03；Opus 子 Agent 写，主会话读过 diff、复跑了 gateway 的 lint 和测试。**整套 `make run` 没有起来验过**，只把 location 和 gateway 两个进程直连起来 `curl` 过）
+- [x] 下单带配送信息：proto、`order_delivery` 表、受理时校验配送范围、降级开关 `delivery_check`、落库时核对门店和商家、`paid` 事件带上配送信息、gateway 的下单请求体（2026-12-03，主会话写；和设计不一样的 12 处在设计 10b 第 11 节。`make lint test` 全仓库通过，`make envoy-validate` 通过；**`make e2e` 和扩容脚本的改动没有跑过**）
+- [x] 派单：proto、表、占用和状态转换、贪心匹配、超时改派、`rider:busy`、对账，全流程幂等（2026-12-03，主会话写；和设计不一样的 20 处在设计 10b 第 11 节，做了三个变异检查。`make lint test` 全仓库通过。**订单库那一侧的核对（已支付的配送订单都有派单）还没接进 `recon`，并进下一项**）
+- [x] gateway 的骑手路由和查配送状态（2026-12-03；Opus 子 Agent 写，主会话读过 handler、身份头和限流的改动，复跑了 gateway 的 lint 和测试。它指出的设计问题记在“10b 断点”，**有两条等主人定**）
+- [x] 端到端测试：e2e 的环境起 location、灌一小份门店和骑手，五个配送的用例（2026-12-03；Sonnet 子 Agent 写，主会话读过脚本的改动、复跑 `make e2e` 全过。这也是整套服务第一次在本机一起跑通带配送的链路）
+- [x] `recon` 核对“已支付的配送订单都有派单”（2026-12-03，主会话写；新的一对 `dispatch`，不在默认的几对里；只在本机验过，集群上和 10b 一起验）
+- [x] 模拟骑手的压测脚本（2026-12-03，主人同意走 gateway 加 `X-Forwarded-For` 的做法；Sonnet 子 Agent 写，主会话核对了结果文件和库里的数、复跑了 location 的 lint 和测试。本机 2000 名骑手、每秒 5 单跑通；**5 万名骑手的规模和集群上都没跑过**）
+- [ ] 上集群：chart 的 values、边车的出站路由和时限、`redis-geo`；先核对两个工作节点的余量（等第 7 条；在 Mac mini 上做，上之前先问主人）。**`/api/v1/rider/` 的路由不暴露到公网入口**（骑手身份是直接信任的请求头，见设计 10b 第 3 节）；`recon -pairs dispatch` 在集群上跑一遍（要给 recon 配 `LOCATION_DSN`）
+- [ ] 压测：附近查询的读压测、位置上报的写压测、高峰期派单（量占用冲突率和平均派单距离，作为批量匹配的基线）；故障实验：位置索引所在的 Redis 不可用、派单进行中杀掉服务（先在本文件登记）
+- [ ] 可选：批量匹配（看贪心的基线再定）
 
 ## 验收标准
 
@@ -70,6 +79,24 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 - **有序集合的成员不能单独设 TTL**：过期分两层，查询时过滤保证正确，后台清理只管不让键变大。`GEOSEARCH` 的 `COUNT` 在过滤之前截断，所以过滤要和查询放在一个脚本里。
 - **`GEOSEARCH` 带 `COUNT` 不带 `ANY` 并不省事**：它仍然要把圆里的全部成员找出来排序。商圈中心 10 公里的查询实测 p50 约 1 毫秒（500 米的是 0.17 毫秒），Redis 是单线程的，这 1 毫秒里别的命令都在等；同时在后台按每秒 1 万次上报，这一档实际只发出约 9700 次，别的档都在 9950 以上。派单应该从小半径查起、不够再放大，而不是一次查 10 公里取前 20 个。
 - **降级错误用 `FAILED_PRECONDITION`**：Redis 坏了只有骑手的三个接口降级，附近的门店和配送范围照常；答 `UNAVAILABLE` 的话调用方的边车会把整个 location 摘掉。调用方自己取消、参数错误都不计入熔断器（一个时钟不准的骑手不应该熔断掉所有人的上报）。
+
+### 10b 做下来补的（2026-12-03）
+
+- **可选的依赖失败时放行还是拒绝，看它守的是什么**：库存闸门坏了必须拒单（放行会超卖）；配送范围是“愿不愿意送”的规则，location 坏了放行，订单上记着没校验。开关只管“问不到”，问到了说不行的不能被开关放过去。
+- **校验放在扣减之前**：被拒时什么都没发生，没有东西要撤。代价是幂等重放也会再校验一次，范围刚好缩小时重放被拒而原订单还在；倒过来（先认重复再校验）要在被拒时撤占用。
+- **“调用方走了”和“下游问不到”要分开**：都表现为调用返回错误，前者不能当成降级放行，也不该记进降级的指标。看的是自己的 ctx 有没有结束。
+- **把一个 nil 的具体类型塞进接口，接口就不是 nil 了**：可选的客户端要声明成接口类型的变量、只在配置了的时候赋值，否则“有没有配置”的判断永远为真，第一次调用时空指针。
+- **加一张按分片拆的表，牵动的是所有枚举表名的地方**：迁移、归档的删除和回收、扩容时搬表和校验、测试里按表名核对的断言。能不进冷库的数据就不进（这张表只在付款时读一次）。
+- **占用和扣库存是同一个问题**：`UPDATE riders SET current_order_id = ? WHERE id = ? AND current_order_id IS NULL`，影响 0 行就是被别人占了。Redis 里的 `rider:busy` 只是让查询少查出忙的人，裁决在 MySQL。和库存闸门的区别：闸门偏小会少卖，所以写的先后是严格的；这里偏哪边都只是慢（多试一个候选，或者某个骑手晚十几秒接到单），所以“MySQL 提交之后再改 Redis、错了由对账改回来”就够了。
+- **状态会回到原处时，光带状态的前置条件不够**：订单状态机只往前走，`WHERE status = ?` 就能挡住迟到的请求。派单会从 `OFFERED` 回到 `PENDING` 再到 `OFFERED`，骑手上一轮迟到的“接单”带着同样的状态和骑手号，只有轮次（`attempt`）能把它认出来。这就是 ABA，轮次是版本号。变异检查里去掉轮次，对应的用例失败。
+- **两个互斥的动作赛跑，谁赢都行，但只能有一个赢**：超时改派和骑手踩着点接单。不比两边的时钟（骑手过了时限也接得上，只要改派还没发生），都去抢同一行的锁，后到的在锁里看到状态变了就退出。
+- **固定拿锁的顺序**：所有事务都是先派单的行、后骑手的行。占用如果先改骑手，就和“先锁派单再放骑手”的改派形成相反的顺序，两个事务各拿一把等另一把。
+- **幂等要分清“重复的请求”和“晚了一步的请求”**：前者答成功，后者答 `DISPATCH_NOT_OFFERED`。只做条件更新、看影响的行数分不出来（都是 0 行），所以先锁住读出来再判断。
+- **后台任务不选主的条件**：每一步都是带前置条件的更新，两个实例撞上只是一个白做。匹配、超时改派、对账都是这样。选主是为了省无用功，不是为了正确。
+- **通知用“搭便车”代替轮询**：骑手每 5 秒本来就要上报位置，应答里带一位“有你的单”（同一个 Lua 脚本里顺手看一眼），5 万人不用各自轮询 MySQL。代价是得知的延迟最多一个上报间隔，接单的时限要明显长于它。更好的是长连接推送。
+- **贪心匹配的两个问题**：高峰时很多单看中同一个最近的骑手，只有一个占上（占用冲突，有指标 `dispatch.offer.conflicts`）；每一单各自最近加起来不是总距离最短。批量匹配（攒一小段时间的单和骑手一起算）解决后一个，代价是每一单多等一个攒批的窗口。
+- **问过的人不再问的代价**：拒过或者超时过的骑手被永久排除在这一单之外，商圈里的人都问过一遍之后只能等新人进圈。真实的系统会让排除有期限。
+- **事件里带状态还是让消费者回查**：`paid` 事件带上门店和收货坐标，派单不用回头调订单服务，订单服务挂了不影响已经付款的单子派出去。代价是住址进了 Kafka，以及事件的字段成了两个服务之间的契约。
 
 ## 10b 要接的点
 
@@ -135,3 +162,109 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 - **不依赖主人的后续**：`pkg/errx` 登记 `RIDER_LOCATION_UNAVAILABLE` 等三个原因码、`pkg/otelx` 加门店和骑手的 span 辅助函数，要在 4b 的线或者 `main` 上做（见“10b 要接的点”）。4b 的线上还没有人知道这件事，下次在 Mac mini 上的会话要带过去。
 - 子 Agent 还报了几处没有处理的：`geohash` 的实现没有像空间索引那样用测试核对执行计划；`redis_geo` 取精确坐标多一次往返，可以用 Lua 合成一次；MySQL 空间索引想公平地比，要另建一列 SRID 0 的点。都是对比实现上的事，不影响主实现。
 - 2026-11-30 约 05:20 UTC：PostGIS 的第五种对比实现跟着 6b 的检索一起提前做了（本机的 Postgres 是那边引入的），分支 `phase-6b-retrieval`，任务和断点在 [phase-6-agent.md](phase-6-agent.md) 的“6b 检索”。
+
+## 10b 断点
+
+10b 和阶段 6a 并行，`docs/PROGRESS.md` 由 6a 的线（分支 `phase-6a`）更新，10b 的断点只写在这里。接手的 Agent 先读 `AGENTS.md`，再读这一节和 [设计 10b](../design/10b-lbs.md)。
+
+**规矩**
+
+- 分支 `phase-10b`，2026-12-03 从 `main`（`0ce73cc`）开的，在 MacBook 上做。MacBook 上没有 k6，“k6 在跑时不跑测试”在这里不适用；本机 compose 的依赖是起着的。
+- **不碰集群**：集群的操作端是 Mac mini；2026-12-03 09:25 到约 17:25 UTC 那边在跑阶段 6 的基线（8 小时稳态压测加 20 个故障场景）。上集群那一步要等主人同意，并且在 Mac mini 上做。
+- **不带配送信息的订单行为不能变**（设计 10b 第 1 节）：现有的压测、故障场景、阶段 6 的评测集都靠它。
+- 不改 `docs/PROGRESS.md`（`main` 上的那份是旧的，新的在 `phase-6a` 上）。ADR 的号取之前先 `git fetch` 看 `origin/phase-6a` 用到了几号（0062 是它的）。
+- 没有提交过任何东西：主人说提交再提交。
+
+> **这一节里 2026-12-03 的钟点不可靠。** 做完派单时核对了系统时钟：是 07:12 UTC（15:12 +08）。下面三段原先标的“05:45 到 07:00”“07:40 到 09:10”“09:10 到 11:10”是估的，和这个时刻对不上，已经改成只标先后。上面“规矩”里基线的起止（09:25 到约 17:25 UTC）是从别处抄来的，同样没有核对过，可能是本地时间：**上集群之前以 Mac mini 上的实际状态为准，不要按这个钟点推算基线跑没跑完。**
+
+**2026-12-03 第一段**
+
+- 做了：准备那一项（`pkg/errx`、`pkg/otelx`、location 跟着改，`make lint test MODULES="$PWD/pkg $PWD/services/location"` 通过）；设计文档 10b 和 ADR-0064 的草稿；本文件 10b 的细化。
+- 第一次跑 `make test` 时有一个包失败，输出被截掉了没有看到是哪个，原样重跑全过。和这次的改动（原因码常量换了个包、span 的辅助函数换了个包）看不出关系，像是 `PROGRESS.md` 里登记过的偶发失败之一，但**没有证据**。再遇到时把完整输出留下来。
+- 设计 10b 第 9 节的八条主人都按建议定了。
+- 之后：gateway 的两个只读路由做完（`GET /api/v1/stores/nearby`、`GET /api/v1/stores/{store_id}/deliverable`）。`deploy/envoy/gateway.yaml` 多一条到 location 的出站（15085，3 秒），compose 的 `envoy-gateway` 多发布这个端口（**容器要重建才生效**：`make up` 一次）；`scripts/run-local.sh` 多起 location。`make lint test MODULES=$PWD/services/gateway`、`make envoy-validate` 通过。
+- 没配 `LOCATION_ADDR` 时：gateway 启动时把 `nearby_stores`、`delivery_check_query` 两个开关关上（`/degrade` 里看得到，请求在限流之前被挡），handler 里另有兜底。`main.go` 里这几行没有单独的测试。
+- **留下没做的**：
+  - `scripts/e2e*`、`chaos.sh`、`bench.sh`、`fault.sh` 都 source `scripts/lib/sidecar.sh`，那里的 gateway 现在带着 `LOCATION_ADDR` 但没有人起 location：门店的两个接口在那些环境里答 503 `UNAVAILABLE`，别的接口不受影响。e2e 起 location、加门店的用例放在“端到端测试”那一项。
+  - 两个接口沿用全局的 `X-User-Id`（和 `getStock` 一样）。附近的门店该不该允许不带用户号，没有定。
+  - 响应里的距离和坐标是原样的浮点，没有舍入。
+  - **收货坐标会不会进日志**：gateway 自己不记查询串（访问日志只有路由模板，有测试）。两处没有处理：集群入口的 Envoy 和网格的访问日志默认记完整的 URL；location 的错误消息里会写不合法的参数值，gateway 在 500 时把下游的错误消息记进日志。上集群那一步要看。下单的收货坐标在请求体里，没有这个问题。
+
+**2026-12-03 第二段**
+
+- 主人定了：设计第 9 节八条都按建议。
+- 做了“下单带配送信息”那一项，改动在：`api/proto`（order、event、location 三个文件，`api/gen` 重新生成）、`pkg/errx`（`OUT_OF_DELIVERY_RANGE`、`STORE_MERCHANT_MISMATCH`）、`services/location`（`CheckDelivery` 带回门店的商家）、`services/order`（迁移 00005、`internal/store`、`internal/service/delivery.go`、`submit.go`、`service.go` 的 `advance`、`payment.go`、`cmd/order/main.go`）、`services/gateway`（规范和 `CreateOrder`）、`deploy/envoy/order.yaml`（到 location 的出站，15184，0.2 秒）、compose（`envoy-order` 多发布 15184）、`scripts/lib/sidecar.sh`、`scripts/run-local.sh`、`scripts/expand.sh`。
+- 验证：`make lint test`（全仓库）和 `make envoy-validate` 通过。order 的测试在 `internal/service/delivery_test.go`（不带配送的订单不调 location、三种拒绝、五种问不到都放行、开关、调用方取消、幂等、商家不一致、日志里没有坐标）和归档、迁移的测试里。**没有做变异检查。**
+- **没有跑的**：`make e2e`（本机的订单库 0、1 和边车容器没有起）；`scripts/expand.sh` 的改动；集群的网格配置（`deploy/cluster/mesh/`）里 order 到 location 的路由还没有写，在“上集群”那一项。
+- **上集群时要注意的顺序**：order 要先于归档任务（`bin/archiver`）部署，归档会删 `order_delivery_N`，表是 order 启动时的迁移建的。
+- 之后做完了派单，见下一段。
+
+**2026-12-03 第三段（做完时是 07:12 UTC）**
+
+- 做了“派单”那一项。改动在：`api/proto`（`location.proto` 加 `DispatchService` 和 `ReportRiderLocationResponse.has_dispatch`，`events.proto` 加 `DispatchEvent`；`api/gen` 重新生成）、`api/eventx`（`TopicDispatchEvents`、`GroupLocationOrderEvents`、两个编解码函数）、`pkg/errx`（`DISPATCH_NOT_FOUND`、`DISPATCH_NOT_OFFERED`）、`services/location`：迁移 `00002_dispatch.sql`（`dispatches`、`dispatch_attempts`、`riders.current_order_id`、`outbox`）、`internal/dispatch`（新包）、`internal/rider`（`busy.go`，上报和查附近两个 Lua 脚本，`Report` 的返回值从 `bool` 改成 `rider.Reported`）、`internal/service/riders.go`（给派单用的四个方法，走同一套开关和熔断器）、`cmd/location/main.go`（消费者、中继、三个后台任务、注册 `DispatchService`；新的环境变量 `KAFKA_BROKERS`、`KAFKA_PREFIX`）。
+- 拟的数都是包里的常量（`internal/dispatch/engine.go` 开头）：接单时限 15 秒、总时限 10 分钟、半径 500 米翻倍到 4 公里、一次取 8 个候选、退避 1 秒翻倍到 15 秒、对账每 10 秒且不动 10 秒以内占上的。没有做成环境变量，压测要调时再加。
+- 验证：`make lint test`（全仓库）通过。变异检查三个，都被抓到（设计 10b 第 11 节末尾）。
+- **没有做的、没有跑的**：
+  - `make e2e`、整套 `make run` 仍然没有跑。`scripts/run-local.sh` 起的 location 会继承 `KAFKA_BROKERS`、`KAFKA_PREFIX`，没有实际起来看过。
+  - `scripts/e2e*`、`chaos.sh`、`bench.sh`、`fault.sh` 仍然没有人起 location。
+  - gateway 还没有骑手的路由和 `GET /orders/{id}/delivery`：派单现在只能经 gRPC 用。
+  - `recon` 没有核对“已支付的配送订单都有派单”；location 自己库里的两条不变量只在测试里查，运行时没有任务跑。
+  - `dispatch.events` 没有消费者。派单失败之后订单仍然是已支付，没有退款。
+  - 没有量过性能：匹配任务一轮最多 200 条、逐条串行（每条一次 Redis 查询加一到几个事务），高峰时一轮要多久不知道，留给压测那一项。
+  - location 的 chart、集群网格里的配置都还没有（“上集群”那一项）；上集群时 location 要能连 Kafka。
+
+**2026-12-03 第四段：gateway 的骑手路由和查配送状态**
+
+- 七条路由（规范先行，`oas.gen.go` 重新生成）：`POST /api/v1/rider/location`、`POST /api/v1/rider/offline`、`GET /api/v1/rider/dispatch`、`POST /api/v1/rider/dispatches/{order_id}/accept|reject|complete`、`GET /api/v1/orders/{order_id}/delivery`。handler 在 `services/gateway/internal/httpapi/rider.go`。`make lint test MODULES=$PWD/services/gateway` 通过。
+- 身份：中间件 `requireUser` 换成 `identify`，按路由表里的 `caller` 分流。骑手的路由校验 `X-Rider-Id`、`X-Rider-City`（缺了或不合法答 400），别的路由照旧校验 `X-User-Id`（401）。`caller` 和规范里每个接口的 `security` 有测试核对。
+- 限流：按“用户加接口”的那一层在骑手的路由上改成按骑手号分桶（键的前缀 `rd:`），否则所有骑手落在同一个桶里。按地址的那一层没有动。
+- 开关从 5 个变成 12 个（每条路由一个），`LOCATION_ADDR` 没配时启动就全关上。
+- 实现时定的：下线、接单、拒绝、送达答 204 没有响应体；响应里的时间是 RFC 3339，上报请求里的 `reported_at_ms` 是毫秒；用户查配送进展时，骑手号只在已接单和已送达时给（派出去还没接的不给）；上报的请求体缺 `position`、`lat`、`lng` 答 400（不让它悄悄变成 (0, 0)）。
+- **等主人定的两条**：
+  1. **信任 `X-Rider-Id` 会泄露住址**。任何人遍历骑手号调 `GET /rider/dispatch` 就能拿到收货坐标，还能替别的骑手接单、拒绝、送达。`X-User-Id` 被冒用暴露的是订单，这里暴露的是人住在哪。这个项目没有登录，设计第 3 节写明了“不是鉴权”；要不要至少加一个接入层签发的令牌（或者在文档里把它列成“上生产前必须补”的一条），主人定。在定之前这些路由**不该暴露到集群的公网入口**。
+  2. **压测时位置上报怎么过按地址的限流**。默认每个地址每秒 200 次，5 万名骑手从一个地址发出来会被挡掉九成九。设计第 3 节记了两个做法（对 `/rider/` 的路由不按地址而按骑手号限流；或者压测直接打 location 的 gRPC），倾向前一个；这是压测那一项动工前要定的。另外按骑手号限流让每次上报多一次限流 Redis 的调用，满载时是每秒一万多次。
+- 记下来、现在不处理的：`X-Rider-City` 每次请求可以不一样（在 A 城上报、在 B 城下线，A 城会留一个最多 30 秒的影子）；派单号就是订单号（骑手看得到用户的订单号，一笔订单只能有一条派单）；接单不返回派单的内容（骑手端要再取一次）；`offer_expire_time` 是服务端的绝对时间（骑手端的时钟不准会算错剩余时间）；查配送进展时“还没付款或者事件没到”和“这一单不带配送”都是 404，客户端分不清该不该接着轮询；每条路由一个开关太细（单独关掉送达会让骑手卡在一单上）。
+
+**2026-12-03 第五段：端到端测试**
+
+- `scripts/e2e.sh` 多建 `e2e_location_db`，在起服务之前运行 `bin/location-e2e-seed`（新命令 `services/location/cmd/location-e2e-seed`，只给 e2e 用）：8 个互相隔约 11 公里的片区，每个片区一家门店、一个配送范围、两名骑手。片区之间比派单的最大半径远，用例可以并行、互不抢骑手。片区的常数在 seed 和 `test/e2e/delivery_test.go` 里各有一份，要一起改。
+- 用例：附近的门店和能不能送；范围外下单被拒且库存没被占；下单到送达的整条路；拒绝之后改派给第二名骑手、旧轮次的接单被拒；不带配送的订单没有派单。
+- `make e2e` 全过（主会话复跑了一遍，测试本身约 18 秒）。**之前一直没跑过的 `make e2e` 和“整套服务一起起来”这次都验了**；`make up` 也重建过容器，15085、15184 两个端口生效了。`scripts/expand.sh` 的改动仍然没有演练。
+- e2e 没有覆盖的：15 秒不答复的超时改派、30 秒不上报算离线、`STORE_MERCHANT_MISMATCH`、派单失败（`NO_RIDER`）、location 不可用时放行。这些在各自包的测试里有。
+- 看到一条没查的现象：location 退出时日志里有 `telemetry shutdown did not finish cleanly ... context deadline exceeded`。没有比过别的服务是不是也有。
+- 集群上的 e2e（`scripts/cluster/`）没有动：上集群时要在测试 Job 之前灌数据、给 location 配 e2e 的库。
+
+**2026-12-03 第六段：主人定的三条和 recon**
+
+- 主人定了：
+  1. 骑手身份现在不加令牌，文档里列成“上生产前必须补”，在那之前骑手的路由不暴露到集群的公网入口（写进了设计 10b 第 3 节和上面“上集群”那一项）。
+  2. 压测怎么过按地址的限流：主人问直接打 location 的 gRPC 是不是更接近生产。答的是不是（生产里骑手走公网入口和 gateway，直接打 gRPC 绕过了限流、身份校验、编解码和边车）；建议走 gateway、每个骑手带不同的 `X-Forwarded-For`、gateway 配 `TRUSTED_PROXIES`，不改代码，按地址的限流照常工作；gRPC 那一轮作为可选的对照，量 location 自己的上限。**这个建议还没得到主人的确认。**
+  3. `recon` 的核对现在在本机做，集群上以后和 10b 一起验。
+- `recon` 多了一对 `dispatch`（`services/recon/internal/recon/pairs.go`）：左侧是热库里已支付并且有 `order_delivery` 的订单，右侧是 `location_db.dispatches`，比用户号和门店号。环境变量 `LOCATION_DSN`，`scripts/recon.sh` 已经带上。**不在默认的几对里**，要写 `-pairs dispatch`：集群上现有的 recon 不受影响。
+  - 订单已支付而没有派单是“只在左”（`paid` 事件丢了、进了死信、location 的消费停住）；有派单而订单不是已支付是“只在右”。
+  - 不比派单走到哪一步，也不比收货坐标（报告会打出差异行的列值，坐标是住址）。
+  - **要带 `-since` 或 `-from` 跑，窗口短于归档的年龄**：`order_delivery` 不进冷库，已归档的配送订单在左侧没有行，全量跑时它们的派单会报成“只在右”。这是“`order_delivery` 不归档”那个决定的代价，当时没有想到。
+  - 验证：`make lint test MODULES=$PWD/services/recon` 通过（八种改坏的情况）；对着 e2e 留下的库实跑了一遍（两笔配送订单，两边一致），手工删掉一条派单之后报出“只在左”一条。
+  - 没有做的：常驻的核对（`watch-*` 那一类，报成指标）；location 自己库里的两条不变量（`Store.Violations`）仍然只在测试里跑。
+
+**2026-12-03 第七段：模拟骑手的压测脚本**
+
+- 主人同意：压测走 gateway，每个骑手和用户带不同的 `X-Forwarded-For`，gateway 配 `TRUSTED_PROXIES`。
+- 改动：`test/k6/rider.js`（新场景，骑手和订单两路同时跑）、`test/k6/lib/`、`scripts/k6-local.sh`（场景 `rider`，数据文件挂进容器）、`test/k6/README.md`；`location-seed` 加 `-merchants`（商家数，压测时取很小的数让 SKU 配得上门店）、`-k6-out`、`-k6-stores`（导出 k6 读的骑手和门店），`gen.Config.Merchants`（0 时默认数据不变，有测试）。
+- 怎么跑（细节在 `test/k6/README.md`）：`location-seed -merchants 2 -stores 2000 -riders 2000 -k6-out tmp/k6data/rider.json` → 起服务时 gateway 带 `TRUSTED_PROXIES=127.0.0.1,::1`（本机 k6 容器经 OrbStack 到 gateway，远端地址是回环）→ `DATA_FILE=... RIDERS=2000 ORDER_RATE=5 DURATION=150s scripts/k6-local.sh rider`。
+- 本机的数（结果在 `tmp/k6/rider-proxy2/`，不入库）：
+  - 不带 `TRUSTED_PROXIES`：约 47% 的请求被按地址限流。带上之后 0。
+  - 上报 400 次每秒，全部被接受，p50 1.0 毫秒、p99 3.8 毫秒；取单 p99 3 毫秒。
+  - 750 笔带配送的订单全部落库并付款；接单 790、拒绝 90、送达 806。
+  - 付款到有人接单（抽样 154 笔）：p50 3.5 秒、p90 5.0 秒、p99 20.3 秒。中位数主要是“骑手下一次上报才得知”的等待（上报间隔 5 秒），长尾是被拒和不理的单等 15 秒超时改派。
+  - `scripts/recon.sh -pairs dispatch -settle 30s`：两边各 818 行，没有差异。跑完库里没有骑手还被占着。
+  - 这些数是 MacBook 上发压和服务同机跑的，只说明链路通、量级正常，**不能当容量数字用**。
+- 发现的：
+  - 骑手稀的地方订单找不到人：2000 名骑手分在 3 个城市，约 750 笔里有 1 笔 2 分钟还在 `PENDING`（4 公里内没有骑手）。符合设计（10 分钟后失败），但满载时骑手的密度要够，否则失败率是数据造成的。
+  - 不带 `TRUSTED_PROXIES` 的那次有 13 个脚本不认识的原因码（记成 `OTHER`），在支付、接单、送达上；**没有追查是什么码**。带上之后没有再出现。
+  - 后台起的 `scripts/run-local.sh` 收到 `INT` 不退出，要用 `TERM` 停，否则旧的一套服务还占着端口（子 Agent 因此白跑了一轮）。写进了 README。
+  - 本机的订单库现在是 4 个（之前的扩容演练留下的），起服务和跑 recon 要带 `ORDER_DBS=4`。
+- 场景失真的地方（读结果时要记着）：骑手只在原地附近抖动，不去门店也不去收货地址；送达固定 20 秒（真实是十几到几十分钟），骑手被占的时间短得多，派单偏乐观；所有骑手一直在线；接、拒、不理是固定的比例；收货地址都在门店 80 米以内。
+- 在集群上跑还缺的（都没有做）：`scripts/cluster/k6.sh` 的场景名单和变量名单要加 `rider` 这一组，数据文件要带到发压机上；集群的 `location_db` 要用同一个种子和规模灌（否则骑手号和门店号对不上）；SKU 用 3001（商家 3，库存够），`-merchants 3`；集群的 gateway 要信任入口的地址，并且要核对入口的 Envoy 对客户端自己写的 `X-Forwarded-For` 是追加还是覆盖；5 万名骑手是每秒 1 万次上报，发压机要原生跑 k6。
+
+**10b 在本机能做的到这里做完了。** 剩下三项（上集群、压测和故障实验、可选的批量匹配）都要在 Mac mini 上、等阶段 6 的基线和判分做完、先问主人。所有改动都没有提交。
