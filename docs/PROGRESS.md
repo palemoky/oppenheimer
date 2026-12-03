@@ -26,16 +26,18 @@
 - **判分器一致率的第一批过线**（04:34 UTC）：28 份里“命中 / 不是命中”93%，只偏严不偏松；同一份判两遍类别不同的约一成。数在[计划文件](plan/phase-6-agent.md) 6a“判分器先被评测”下面。已提交推送（`93b5411`，PR #28 的 CI 全过）。
 - **流水线在 `oppenheimer-e2e` 里走通了**（主人 12-03 同意；04:50 到 05:02 UTC，场景 s002，三个诊断进程并发）：注入、找运行号、提问、并发诊断、恢复、对账、`judge`、`report` 整条链都通，没有改脚本。e2e 那一套做完删了。过程和碰到的三件事在计划文件 6a“走通”那一项下面。
 - **三个 Dockerfile 漏了新模块**：`retrieval`、`services/location` 合进 `main` 之后，`deploy/docker/` 下三个 Dockerfile 的依赖层没有复制它们的 `go.mod`，镜像构建直接失败。本分支修了，**`main` 上还是坏的**，这个修正合回去之前别的分支构建镜像都会撞上。
-- **没有提交的**：三个 Dockerfile、`chaos/eval/variants/walkthrough-v1.json`、`docs/plan/phase-6-agent.md`、本文件、`docs/progress/phase-6.md`。
+- **基线挂了定时，正在等**（05:21 UTC 起的后台进程，不依赖会话）：`tmp/agent-eval/baseline-v1-launch.sh`，进程号在同目录的 `.pid`，日志 `tmp/agent-eval/baseline-v1-launch.log`。它 09:25 UTC 备 SKU 13946 到 13965（各 8 万）、起 8 小时稳态压测，预热够并过了 10:00 UTC 之后先做一次稳态检查，再 `agent-eval.sh run --pass baseline-v1`，跑完停压测。做法、顺序、估时登记在计划文件 6a 的基线那一项。**接手时先看日志和 `make agent-eval-status PASS=baseline-v1`、`scripts/cluster/chaos-run.sh status`**；要放弃：杀掉那个进程（它的 trap 会恢复进行中的注入），再 `make chaos-steady ARGS=stop`。**09:25 UTC 之后本机不跑测试、lint、构建。** 跑完 SKU 下次从 13966 起。
+- **没有提交的**：`docs/plan/phase-6-agent.md`、本文件（登记基线的做法）。其余的都提交推送了（`925dfc5`）。
 - 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；参照标注只有 28 份（`chaos/eval/labels/history-v1.jsonl`），基线之后从开发集再标约 40 份。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
 
 ## 等主人定的
 
-1. **基线**：开发集 20 个场景，变体清单 `chaos/eval/variants/baseline-v1.json`（A 现状、B 加一句背景、C 轮数 40，各 3 遍），约 10 小时稳态压测加 20 次注入，在 `oppenheimer` 上做。要排开 DeepSeek 的高峰价，可以分几段跑（脚本能续跑）。开跑前在计划文件里登记具体的分段和影响，再问主人。
-2. Dockerfile 的修正要不要单独先合进 `main`（现在在 `phase-6a` 上，没有提交）。
+1. （定了，见下面“主人已经定了的”）基线怎么排。
+2. PR #29（Dockerfile 的修正，从 `main` 单独开的分支 `fix-docker-go-work-modules`）等主人合；同一个提交也在 `phase-6a` 上（`fc976c1`）。
 
 主人已经定了的：
 
+- **基线今晚一口气跑完**（12-03）：无人值守，09:25 UTC 起压测，10:00 UTC 起依次跑 20 个场景，约 16:00 UTC 结束。
 - 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
 - 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
 - 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
@@ -43,7 +45,7 @@
 
 ## 下一步
 
-1. 主人同意后跑基线。正式开跑前 `make down`、`make agent-eval-build`（压测跑着不能编译），备 SKU（从 13946 起），`make chaos-steady ARGS=start` 跑够 30 分钟。低谷价是 UTC 工作日 04:00 到 06:00、10:00 之后到次日 01:00，周末全天；每个场景开始时往后 30 分钟不能碰高峰，脚本自己会拒绝。密钥：`.env` 里的 `DEEPSEEK_API_KEY` 要导出到环境里（脚本不读 `.env`）。
+1. 看基线跑得怎么样（见“上次做到哪”的接手方法）。中途停了的：`state` 是 `failed-recover` 或者停在中间的场景，先确认集群干净再带 `REDO=1` 续跑，注意高峰价时段和压测还在不在（8 小时到 17:25 UTC 自己结束）。
 2. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`（命令在计划文件），然后 `agent eval report`。判分器两遍不一致约一成，汇总时要处理（多判几遍取多数，或者算进误差）。
 3. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
 4. 盲测（推后）。
