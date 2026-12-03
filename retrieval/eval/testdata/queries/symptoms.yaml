@@ -1,0 +1,409 @@
+# B 类：现象描述。主会话 2026-11-30 读着 runbook 的摘要写的，尽量不带告警名和指标名。
+# 已知的偏差：写的人看过答案，容易写成原文的改写，对向量检索有利（设计文档 6b 检索 7.1）。
+# 主人不看 runbook 写的那些在 owner.yaml，两边结论不一样时以那边为准。
+# relevant 按文档标，没有标到节；一条查询可以有多篇相关的。
+- id: b-001
+  type: symptom
+  author: agent
+  query: "用户付了钱，订单一直显示待支付"
+  relevant:
+    - source: docs/runbooks/outbox.md
+    - source: docs/runbooks/payment-backlog.md
+    - source: docs/runbooks/slo-order-payment-delay.md
+    - source: docs/runbooks/payment-totals.md
+    - source: docs/runbooks/consumer-blocked.md
+- id: b-002
+  type: symptom
+  author: agent
+  query: "下单成功拿到了订单号，过一会儿订单不见了"
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: b-003
+  type: symptom
+  author: agent
+  query: "下单已受理，但是很久都查不到订单"
+  relevant:
+    - source: docs/runbooks/slo-order-persist-delay.md
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/consumer-blocked.md
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: b-004
+  type: symptom
+  author: agent
+  query: "下单接口变慢了但是没有报错"
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+    - source: docs/runbooks/node-resources.md
+- id: b-005
+  type: symptom
+  author: agent
+  query: "所有接口一起变慢，延迟涨了好几倍"
+  relevant:
+    - source: docs/runbooks/node-resources.md
+- id: b-006
+  type: symptom
+  author: agent
+  query: "下单大量返回 5xx"
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+    - source: docs/runbooks/ingress-gateway-5xx.md
+- id: b-007
+  type: symptom
+  author: agent
+  query: "用户点付款直接报错，钱没扣"
+  relevant:
+    - source: docs/runbooks/slo-order-pay-availability.md
+- id: b-008
+  type: symptom
+  author: agent
+  query: "商家后台的订单列表不更新了，买家那边正常"
+  relevant:
+    - source: docs/runbooks/cdc.md
+    - source: docs/runbooks/recon-changes.md
+    - source: docs/runbooks/mysql-replication.md
+- id: b-009
+  type: symptom
+  author: agent
+  query: "有的订单有货却提示库存不足"
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+    - source: docs/runbooks/recon-stock.md
+- id: b-010
+  type: symptom
+  author: agent
+  query: "卖出去的比库存多"
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+- id: b-011
+  type: symptom
+  author: agent
+  query: "库存一直被占着不释放，可售数量比实际少"
+  relevant:
+    - source: docs/runbooks/recon-stock.md
+- id: b-012
+  type: symptom
+  author: agent
+  query: "支付成功的笔数和订单记的对不上"
+  relevant:
+    - source: docs/runbooks/payment-totals.md
+    - source: docs/runbooks/recon.md
+- id: b-013
+  type: symptom
+  author: agent
+  query: "一条消息一直处理失败，后面的消息都卡住了"
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+- id: b-014
+  type: symptom
+  author: agent
+  query: "有消息被丢到一边不再重试了，要怎么处理"
+  relevant:
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: b-015
+  type: symptom
+  author: agent
+  query: "出了故障但是没有收到任何通知"
+  relevant:
+    - source: docs/runbooks/alertmanager-notifications.md
+    - source: docs/runbooks/otel-collector.md
+    - source: docs/runbooks/service-metrics-missing.md
+- id: b-016
+  type: symptom
+  author: agent
+  query: "大盘上某个服务的曲线全断了"
+  relevant:
+    - source: docs/runbooks/service-metrics-missing.md
+    - source: docs/runbooks/otel-collector.md
+- id: b-017
+  type: symptom
+  author: agent
+  query: "链路和日志查不到了，服务本身看起来正常"
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: b-018
+  type: symptom
+  author: agent
+  query: "负载上来了副本数没有跟着涨"
+  relevant:
+    - source: docs/runbooks/keda-scaling.md
+- id: b-019
+  type: symptom
+  author: agent
+  query: "数据库的从库数据比主库旧"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: b-020
+  type: symptom
+  author: agent
+  query: "昨晚的数据库备份没有做成"
+  relevant:
+    - source: docs/runbooks/mysql-backup.md
+- id: b-021
+  type: symptom
+  author: agent
+  query: "数据库进程被杀掉重启了"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+    - source: docs/runbooks/mysql-down.md
+- id: b-022
+  type: symptom
+  author: agent
+  query: "某个容器反复重启，内存一直涨到上限"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: b-023
+  type: symptom
+  author: agent
+  query: "宿主机断电重启之后要检查什么"
+  relevant:
+    - source: docs/runbooks/node-reboot.md
+    - source: docs/runbooks/mysql-down.md
+    - source: docs/runbooks/redis-down.md
+- id: b-024
+  type: symptom
+  author: agent
+  query: "机器的盘快写满了，先清什么"
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: b-025
+  type: symptom
+  author: agent
+  query: "控制面响应很慢，kubectl 都卡"
+  relevant:
+    - source: docs/runbooks/ingress-placement.md
+    - source: docs/runbooks/node-disk.md
+    - source: docs/runbooks/node-resources.md
+- id: b-026
+  type: symptom
+  author: agent
+  query: "消息队列少了一台机器，还能正常写入吗"
+  relevant:
+    - source: docs/runbooks/kafka-brokers.md
+    - source: docs/runbooks/kafka-partitions.md
+- id: b-027
+  type: symptom
+  author: agent
+  query: "改了消息队列的配置但是一直不生效"
+  relevant:
+    - source: docs/runbooks/kafka-operator.md
+- id: b-028
+  type: symptom
+  author: agent
+  query: "生产者发不出消息，消费者也停了"
+  relevant:
+    - source: docs/runbooks/kafka-partitions.md
+    - source: docs/runbooks/kafka-brokers.md
+- id: b-029
+  type: symptom
+  author: agent
+  query: "缓存挂了一部分，数据库的读压力突然变大"
+  relevant:
+    - source: docs/runbooks/redis-cluster.md
+    - source: docs/runbooks/redis-down.md
+- id: b-030
+  type: symptom
+  author: agent
+  query: "缓存的从节点很久没有和主节点同步了"
+  relevant:
+    - source: docs/runbooks/redis-replication.md
+- id: b-031
+  type: symptom
+  author: agent
+  query: "存库存预扣的那个实例主节点挂了没有自动切换"
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+    - source: docs/runbooks/redis-down.md
+- id: b-032
+  type: symptom
+  author: agent
+  query: "所有新订单都被拒绝，老订单还在正常处理"
+  relevant:
+    - source: docs/runbooks/order-gate-memory.md
+    - source: docs/runbooks/redis-gate-memory.md
+    - source: docs/runbooks/breaker.md
+    - source: docs/runbooks/degrade.md
+- id: b-033
+  type: symptom
+  author: agent
+  query: "幂等键越积越多，内存一直涨"
+  relevant:
+    - source: docs/runbooks/redis-gate-memory.md
+    - source: docs/runbooks/order-gate-memory.md
+- id: b-034
+  type: symptom
+  author: agent
+  query: "限流好像变松了，放进来的请求比配置的多"
+  relevant:
+    - source: docs/runbooks/ratelimit-fallback.md
+- id: b-035
+  type: symptom
+  author: agent
+  query: "压测时一部分请求被立刻拒绝，没有排队"
+  relevant:
+    - source: docs/runbooks/mesh-overflow.md
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/order-read-busy.md
+- id: b-036
+  type: symptom
+  author: agent
+  query: "下游一个副本变慢，调用它的请求偶尔等满超时才失败"
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+- id: b-037
+  type: symptom
+  author: agent
+  query: "两个副本里有一个不接流量了"
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+- id: b-038
+  type: symptom
+  author: agent
+  query: "查订单列表偶尔返回系统繁忙，下单不受影响"
+  relevant:
+    - source: docs/runbooks/order-read-busy.md
+- id: b-039
+  type: symptom
+  author: agent
+  query: "受理的订单排队越来越长，落库跟不上"
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: b-040
+  type: symptom
+  author: agent
+  query: "受理成功的比例比平时低很多，但没有 5xx"
+  relevant:
+    - source: docs/runbooks/order-admit-rate.md
+    - source: docs/runbooks/order-backlog.md
+- id: b-041
+  type: symptom
+  author: agent
+  query: "实验做完之后某个功能一直是关着的"
+  relevant:
+    - source: docs/runbooks/degrade.md
+- id: b-042
+  type: symptom
+  author: agent
+  query: "读请求不走缓存了，全部打到数据库"
+  relevant:
+    - source: docs/runbooks/breaker.md
+    - source: docs/runbooks/degrade.md
+    - source: docs/runbooks/redis-cluster.md
+- id: b-043
+  type: symptom
+  author: agent
+  query: "保护依赖的开关跳开了，过几秒又合上，反复这样"
+  relevant:
+    - source: docs/runbooks/breaker.md
+- id: b-044
+  type: symptom
+  author: agent
+  query: "对账任务跑出了差异，怎么看是哪几笔"
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: b-045
+  type: symptom
+  author: agent
+  query: "对账任务已经好几个小时没有跑了"
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: b-046
+  type: symptom
+  author: agent
+  query: "冷库里的订单和主库不一致"
+  relevant:
+    - source: docs/runbooks/recon-changes.md
+    - source: docs/runbooks/recon.md
+- id: b-047
+  type: symptom
+  author: agent
+  query: "模拟用户走一遍下单到支付，一半以上不成功"
+  relevant:
+    - source: docs/runbooks/probe.md
+- id: b-048
+  type: symptom
+  author: agent
+  query: "没有真实流量的时候怎么知道下单这条路是通的"
+  relevant:
+    - source: docs/runbooks/probe.md
+- id: b-049
+  type: symptom
+  author: agent
+  query: "支付渠道回结果很慢，支付单在排队"
+  relevant:
+    - source: docs/runbooks/payment-backlog.md
+- id: b-050
+  type: symptom
+  author: agent
+  query: "事件写进了表里但是迟迟没有发出去"
+  relevant:
+    - source: docs/runbooks/outbox.md
+- id: b-051
+  type: symptom
+  author: agent
+  query: "库存的账面数字和实际不一致，但下单没受影响"
+  relevant:
+    - source: docs/runbooks/stock-pending-backlog.md
+    - source: docs/runbooks/recon-stock.md
+- id: b-052
+  type: symptom
+  author: agent
+  query: "数据库连接不够用了，新的请求连不上"
+  relevant:
+    - source: docs/runbooks/mysql-connections.md
+    - source: docs/runbooks/mysql-down.md
+- id: b-053
+  type: symptom
+  author: agent
+  query: "主库宕机了，写入全部失败，会自动切到从库吗"
+  relevant:
+    - source: docs/runbooks/mysql-down.md
+    - source: docs/runbooks/mysql-replication.md
+- id: b-054
+  type: symptom
+  author: agent
+  query: "入口的代理被调度到了不该去的机器上"
+  relevant:
+    - source: docs/runbooks/ingress-placement.md
+- id: b-055
+  type: symptom
+  author: agent
+  query: "节点自己重启了，没有人操作过"
+  relevant:
+    - source: docs/runbooks/node-reboot.md
+- id: b-056
+  type: symptom
+  author: agent
+  query: "订单库的增量同步落后了一天，位点会不会丢"
+  relevant:
+    - source: docs/runbooks/cdc.md
+- id: b-057
+  type: symptom
+  author: agent
+  query: "从入口进来的请求一部分 503，后端服务自己的日志里没有错误"
+  relevant:
+    - source: docs/runbooks/ingress-gateway-5xx.md
+    - source: docs/runbooks/mesh-overflow.md
+    - source: docs/runbooks/mesh-ejection.md
+- id: b-058
+  type: symptom
+  author: agent
+  query: "三个哨兵只剩一个了"
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+- id: b-059
+  type: symptom
+  author: agent
+  query: "证书快到期了没有自动续"
+  relevant:
+    - source: docs/runbooks/kafka-operator.md
+- id: b-060
+  type: symptom
+  author: agent
+  query: "支付超时订单被自动关掉并退款了，用户其实已经付了"
+  relevant:
+    - source: docs/runbooks/outbox.md
+    - source: docs/runbooks/payment-backlog.md
+    - source: docs/runbooks/slo-order-payment-delay.md
+    - source: docs/runbooks/payment-totals.md

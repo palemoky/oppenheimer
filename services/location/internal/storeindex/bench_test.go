@@ -21,7 +21,8 @@ import (
 // 基准：几种实现在同一份全量数据（gen.Default，10 万家门店）上、同一批查询点上比。
 //
 //	cd services/location && OPPENHEIMER_TEST_MYSQL_DSN='root:oppenheimer@tcp(127.0.0.1:3306)/' \
-//	  OPPENHEIMER_TEST_REDIS_ADDR=127.0.0.1:6381 go test -run '^$' -bench Nearby -benchtime 200x ./internal/storeindex/
+//	  OPPENHEIMER_TEST_REDIS_ADDR=127.0.0.1:6381 \
+//	  OPPENHEIMER_TEST_POSTGRES_DSN='postgres://postgres:oppenheimer@127.0.0.1:5433/' go test -run '^$' -bench Nearby -benchtime 200x ./internal/storeindex/
 //
 // scan 一次几十毫秒，可以单独用 -bench 'Nearby/scan' -benchtime 20x 跑。
 
@@ -29,13 +30,14 @@ import (
 type benchData struct {
 	db      *sql.DB
 	redis   *RedisGeo
+	postgis *PostGIS
 	queries map[string][]geo.Point
 }
 
 // benchWheres 是查询点的种类，顺序固定，子基准的名字按它排。
 var benchWheres = []string{"hotspot", "suburb"}
 
-// loadBench 灌全量数据（MySQL 和 Redis 各一份），生成查询点。整个基准只调一次。
+// loadBench 灌全量数据（MySQL、Redis、Postgres 各一份），生成查询点。整个基准只调一次。
 func loadBench(tb testing.TB) benchData {
 	tb.Helper()
 	g, err := gen.New(gen.Default())
@@ -59,6 +61,10 @@ func loadBench(tb testing.TB) benchData {
 	if err := rg.Load(tb.Context(), stores); err != nil {
 		tb.Fatal(err)
 	}
+	pg := NewPostGIS(newTestPostgres(tb))
+	if err := pg.Load(tb.Context(), stores); err != nil {
+		tb.Fatal(err)
+	}
 	tb.Logf("loaded %d stores in %v", len(stores), time.Since(start))
 
 	// 查询点用固定的种子，各实现用同一批。
@@ -75,7 +81,7 @@ func loadBench(tb testing.TB) benchData {
 		d, bearing = 15000+5000*r.Float64(), r.Float64()*2*math.Pi
 		queries["suburb"] = append(queries["suburb"], geo.Offset(city.Center, d*math.Sin(bearing), d*math.Cos(bearing)))
 	}
-	return benchData{db: db, redis: rg, queries: queries}
+	return benchData{db: db, redis: rg, postgis: pg, queries: queries}
 }
 
 func BenchmarkNearby(b *testing.B) {
@@ -89,6 +95,11 @@ func BenchmarkNearby(b *testing.B) {
 		NewMySQLSpatial(data.db),
 		NewH3(data.db),
 		data.redis,
+		data.postgis,
+		NewPostGIS(data.postgis.pool, WithRangeFirst()),
+		NewPostGIS(data.postgis.pool, WithPostGISOneShot()),
+		NewPostGIS(data.postgis.pool, WithSpheroid()),
+		NewPostGIS(data.postgis.pool, WithPostGISOneShot(), WithSpheroid()),
 	}
 	const limit = 20
 	for _, idx := range impls {
@@ -193,6 +204,18 @@ func TestIndexSizes(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("%s, hotspot, r=3000, %d parameters:\n%s", q.name, len(q.args), plan)
+	}
+
+	// Postgres：表（堆）、主键、GiST 各占多少；再看商圈中心 10 公里的执行计划确实走了 GiST。
+	var heap, pkey, gist int64
+	if err := data.postgis.pool.QueryRow(ctx, `SELECT pg_relation_size('stores'), pg_relation_size('stores_pkey'),
+		pg_relation_size('idx_stores_pos')`).Scan(&heap, &pkey, &gist); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("postgres heap %6.2f MB, primary key %6.2f MB, gist idx_stores_pos %6.2f MB",
+		float64(heap)/1e6, float64(pkey)/1e6, float64(gist)/1e6)
+	for _, p := range []*PostGIS{data.postgis, NewPostGIS(data.postgis.pool, WithRangeFirst()), NewPostGIS(data.postgis.pool, WithPostGISOneShot())} {
+		t.Logf("%s, hotspot, r=10000, limit 20:\n%s", p.Name(), postgisExplain(t, p, "(ANALYZE, BUFFERS)", hotspot, 10000, 20))
 	}
 
 	for _, key := range []string{data.redis.geoKey, data.redis.infoKey} {

@@ -3,6 +3,7 @@ go 1.27
 use (
 	./api
 	./pkg
+	./retrieval
 	./services/agent
 	./services/cdc
 	./services/gateway

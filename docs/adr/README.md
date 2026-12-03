@@ -88,3 +88,4 @@
 | [0059](0059-stale-stock-when-db-unavailable.md) | 库存的库不通时，查库存答进程里记着的上一次的数（最多旧 10 分钟），响应带 `stale: true`，有降级开关。节点断电实验里库 16 分钟不在，1 秒的查询缓存挡不住，查库存全部 503。只影响展示用的读，下单不读这里。记在进程里不放 Redis：降级的路不该再多一个依赖 | 已采纳，2026-12-02；K8 里验了（答了约 1.54 万次旧数） |
 | [0060](0060-mysql-server-side-keepalive.md) | MySQL 的 Pod 把 TCP keepalive 调成空闲 10 秒、每 3 秒探一次、3 次，约 19 秒清掉断了电的客户端留下的连接、事务和行锁（内核默认要两个多小时）。第三次节点断电里一个分区因此卡了 15 分钟。没有让应用去杀占锁的事务，没有用 `wait_timeout` | 已采纳，2026-12-02 |
 | [0061](0061-requests-for-n-minus-one.md) | 业务服务、边车、入口 Envoy 的 CPU requests 统一乘约 0.65，MySQL 的内存 requests 降到 2304Mi（limits 不变）：让一个工作节点的 requests 放得下另一个节点的副本。代价是 requests 不再等于拐点处的用量，节点可以超卖内存；拐点没有重压 | 已采纳，2026-12-02 |
+| [0063](0063-retrieval-on-postgres.md) | 检索放在 Postgres 上（pgvector，不建近似索引）；关键词在应用里按两个字分词后写进 `tsvector`，另写进程内的 BM25 作对比；关键词和向量两路用倒数排名融合；向量模型是本机 Ollama 的 `bge-m3`；代码是单独的模块 `retrieval/`；原来在分支上叫 0047，2026-12-03 合进 `main` 时和 inventory 的 0047 撞号，改成 0063 | 已采纳 |

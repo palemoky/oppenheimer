@@ -146,3 +146,13 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [container-memory.md](container-memory.md) | `ContainerOOMKilled`、`ContainerMemoryNearLimit` |
 | [ingress-placement.md](ingress-placement.md) | `IngressEnvoyOnServerNode` |
 | [alertmanager-notifications.md](alertmanager-notifications.md) | `AlertDeliveryStalled`（chart 自带的 `AlertmanagerFailedToSendAlerts`、`AlertmanagerClusterFailedToSendAlerts` 也看这份） |
+
+### 不挂在告警上的
+
+从现象进来的：用户或值班的人说“协程泄露”“死锁”“CLOSE_WAIT 很多”，而不是某条告警响了。格式和上面一样（七节），“覆盖的告警”写没有。
+
+| 文件 | 现象 |
+|---|---|
+| [go-runtime.md](go-runtime.md) | 协程泄露、服务卡住、Go 的死锁、怎么用 pprof 看 |
+| [mysql-locks.md](mysql-locks.md) | 死锁（1213）、锁等待超时（1205）、长事务挡住别人 |
+| [tcp-connection-states.md](tcp-connection-states.md) | 大量 `CLOSE_WAIT`、`TIME_WAIT`，连接数涨 |

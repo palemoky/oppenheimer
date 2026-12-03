@@ -1,0 +1,149 @@
+# 问设计的查询：“这里为什么这么设计、为什么不用 xxx”。答案在 docs/adr 里，只在 adr 这一类里搜。
+# 主会话 2026-11-30 照着 ADR 的索引写的（主人写的 15 条里第 14、15 条是这一类，但留的是 xxx，没法标）。
+# 写的人看过答案，偏差和 symptoms.yaml 一样。
+- id: d-001
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "为什么不用 go-zero 或者 Kratos 这种框架"
+  relevant:
+    - source: docs/adr/0003-no-heavy-framework.md
+- id: d-002
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "金额为什么不用浮点数或者 decimal"
+  relevant:
+    - source: docs/adr/0006-money-as-integer-minor-units.md
+- id: d-003
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "为什么用本地消息表，而不是分布式事务 XA"
+  relevant:
+    - source: docs/adr/0008-outbox-and-events.md
+- id: d-004
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "超时关单为什么不用 Redis 的过期事件或者时间轮"
+  relevant:
+    - source: docs/adr/0009-delayed-close.md
+- id: d-005
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "分库分表为什么不用 ShardingSphere 这类中间件"
+  relevant:
+    - source: docs/adr/0002-app-level-sharding.md
+    - source: docs/adr/0012-shard-layout.md
+- id: d-006
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "商家查订单为什么不直接查订单库，CDC 为什么不用 Canal 或 Debezium"
+  relevant:
+    - source: docs/adr/0014-cdc-merchant-index.md
+- id: d-007
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "链路追踪为什么用 Tempo 而不是 SkyWalking"
+  relevant:
+    - source: docs/adr/0024-tempo-for-traces.md
+    - source: docs/adr/0004-opentelemetry.md
+- id: d-008
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "集群入口为什么不用 ingress-nginx"
+  relevant:
+    - source: docs/adr/0025-envoy-gateway-and-metallb.md
+- id: d-009
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "MySQL 为什么不用 Operator 部署"
+  relevant:
+    - source: docs/adr/0027-mysql-statefulset-not-operator.md
+- id: d-010
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "服务之间的熔断为什么放在边车里而不是写在代码里"
+  relevant:
+    - source: docs/adr/0020-service-protection.md
+    - source: docs/adr/0029-istio-sidecar-mesh.md
+- id: d-011
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "Redis 挂了为什么不退回数据库扣库存"
+  relevant:
+    - source: docs/adr/0021-degradation-and-lifecycle.md
+    - source: docs/adr/0018-async-stock-deduction.md
+- id: d-012
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "消费失败的消息为什么不重试几次就进死信队列"
+  relevant:
+    - source: docs/adr/0021-degradation-and-lifecycle.md
+    - source: docs/adr/0017-keyed-concurrent-consume.md
+- id: d-013
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "对账为什么用哈希树，不直接逐行比"
+  relevant:
+    - source: docs/adr/0022-reconciliation-hash-tree.md
+    - source: docs/adr/0039-reconciliation-by-scenario.md
+- id: d-014
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "限流用令牌桶，为什么不用滑动窗口或者漏桶"
+  relevant:
+    - source: docs/adr/0019-gateway-rate-limiting.md
+- id: d-015
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "压测为什么不做影子库影子表"
+  relevant:
+    - source: docs/adr/0031-load-testing-approach.md
+- id: d-016
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "诊断 Agent 为什么不用现成的 Agent SDK 或框架，自己写循环"
+  relevant:
+    - source: docs/adr/0038-diagnosis-agent-own-loop.md
+- id: d-017
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "附近的门店这里用 PostGIS 会不会更好一点"
+  relevant:
+    - source: docs/adr/0046-spatial-index.md
+- id: d-018
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "检索为什么不用专门的向量数据库，比如 Milvus 或 Qdrant"
+  relevant:
+    - source: docs/adr/0063-retrieval-on-postgres.md
+- id: d-019
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "幂等键为什么只留一小时，留久一点不是更安全吗"
+  relevant:
+    - source: docs/adr/0033-idempotency-key-ttl.md
+- id: d-020
+  type: design
+  author: agent
+  kinds: [adr]
+  query: "雪花算法的机器号是怎么分配的，为什么不用 Pod 名或者 IP"
+  relevant:
+    - source: docs/adr/0028-worker-id-lease.md
