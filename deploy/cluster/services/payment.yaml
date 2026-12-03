@@ -3,7 +3,7 @@ replicas: 2   # 节点号各自从库里租（ADR-0028）
 ports: {http: 8083, grpc: 9083}
 # CPU requests 按实测定（2026-11-22，算法见 gateway.yaml）：每个 Pod 混合读写 1526 请求/秒时 0.08 到 0.13 核，
 # 普通下单 100 单/秒（一半的订单付款）时 0.14 到 0.19 核。边车 0.03 到 0.06 核，用网格的默认值 50m。
-resources: {cpu: 150m, memoryRequestMi: 64, memoryLimitMi: 512}
+resources: {cpu: 100m, memoryRequestMi: 64, memoryLimitMi: 512}   # 2026-12-02 起是实测值的约 0.65 倍（ADR-0061）：原来的数让一个工作节点装不下另一个节点的副本
 
 config:
   # mutex、block 剖析的采样（阶段 4 期间常开；起步值和开销的对照见设计 4b 第 8 节、chart 的 values 注释）。

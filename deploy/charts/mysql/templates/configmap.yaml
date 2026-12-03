@@ -23,11 +23,25 @@ data:
     # 中继日志不是和数据一起原子地落盘的，不开这个，被 kill -9 之后可能接着读一个写了一半的中继日志。
     relay-log-recovery=ON
     max-connections={{ .Values.mysqld.maxConnections }}
+    # 管理端口（33062），只听本机：它上面的连接不计入 max_connections，就绪探针走它（files/probe.sh），
+    # 连接被占满时人也从这里进去：kubectl exec 进 Pod 之后 mysql -h 127.0.0.1 -P 33062 -uroot。
+    # 不是动态参数，改它要重启实例。init 容器里的临时实例也读这份文件，它们和主容器不同时运行，端口不冲突。
+    admin-address=127.0.0.1
     innodb-buffer-pool-size={{ .Values.mysqld.innodbBufferPoolSize }}
     binlog-expire-logs-seconds={{ .Values.mysqld.binlogExpireLogsSeconds }}
     # 从库用 CLONE 从主库拉全量，两端都要加载这个插件。写在启动参数里，不用 INSTALL PLUGIN：
     # 后者是写进系统表的状态，要想清楚它会不会被复制、被 CLONE 带走；启动参数每次都一样。
     plugin-load-add=mysql_clone.so
+{{- if .Values.semiSync.enabled }}
+    # 半同步复制（values.yaml 的 semiSync，ADR-0048）。两个插件每个实例都加载，不按角色分：角色会在不重启的情况下互换，
+    # 而且 init 容器里 CLONE 用的临时实例读的也是这份文件，CLONE 要求主库上活动的插件在这一侧也活动。
+    # MySQL 9.7 里旧的 master/slave 名字已经移除，只有这两个。开关和超时是运行时的 SET PERSIST（files/semisync.sh）。
+    plugin-load-add=semisync_source.so
+    plugin-load-add=semisync_replica.so
+{{- end }}
+{{- range $k, $v := .Values.mysqld.extra }}
+    {{ $k }}={{ $v }}
+{{- end }}
 {{- range $path, $_ := .Files.Glob "files/*.sh" }}
   {{ base $path }}: |
 {{ $.Files.Get $path | indent 4 }}

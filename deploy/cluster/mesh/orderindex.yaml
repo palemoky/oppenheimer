@@ -56,6 +56,7 @@ spec:
     matchLabels: {app.kubernetes.io/name: gateway}
   trafficPolicy:
     connectionPool:
+      tcp: {connectTimeout: 1s}
       http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
     outlierDetection:
       consecutive5xxErrors: 5

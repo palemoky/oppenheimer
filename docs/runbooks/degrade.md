@@ -8,7 +8,7 @@
 
 `pkg/degrade` 给非核心功能设了有名字的开关，取值 `auto`（默认，是否降级由熔断器或探测决定）和 `off`（强制降级）。`degrade_switch_off{service_name,switch}` 等于 1 的开关持续超过 1 小时。自动降级一般几分钟就恢复，关这么久多半是实验做完忘了开回来。
 
-开关：order 的 `admission`、`cache`、`replica_read`、`archive_read`；inventory 的 `cache`；gateway 的 `merchant_orders`、`user_orders`、`stock_query`（被关时返回 `503 FEATURE_DISABLED`）。初始值从 `DEGRADE` 环境变量读，运行中通过服务内部端口的 `GET/PUT /degrade` 修改，**只在本进程生效、不持久化**，重启回到环境变量的值，多实例要逐个改。gateway 的开关接口在只监听 Pod 回环的管理端口（`127.0.0.1:8089`）上，没有鉴权。
+开关：order 的 `admission`、`cache`、`replica_read`、`archive_read`；inventory 的 `cache`、`stale_stock`（库不通时查库存答上一次查到的数，ADR-0059；关掉之后照旧报 503）；gateway 的 `merchant_orders`、`user_orders`、`stock_query`（被关时返回 `503 FEATURE_DISABLED`）。初始值从 `DEGRADE` 环境变量读，运行中通过服务内部端口的 `GET/PUT /degrade` 修改，**只在本进程生效、不持久化**，重启回到环境变量的值，多实例要逐个改。gateway 的开关接口在只监听 Pod 回环的管理端口（`127.0.0.1:8089`）上，没有鉴权。
 
 ## 影响
 

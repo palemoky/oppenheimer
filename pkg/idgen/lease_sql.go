@@ -29,7 +29,17 @@ func Open(ctx context.Context, workerID int64, db *sql.DB, logger *slog.Logger) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
-	store, err := NewSQLLeaseStore(ctx, db)
+	return OpenRange(ctx, db, 0, MaxWorkerID, logger)
+}
+
+// OpenRange 从 db 的租约表里租一个 [lo, hi] 之间的节点号。
+//
+// 给“一个服务的租约表不止一张”的情形用：order 的每个订单库各有一张，各管互不重叠的一段节点号
+// （ADR-0053），所以从哪张表租到的号都不会和别的表租出去的相同。同一张表上不同的进程必须用同一段。
+func OpenRange(ctx context.Context, db *sql.DB, lo, hi int64, logger *slog.Logger) (*Generator, *Lease, error) {
+	ctx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
+	store, err := NewSQLLeaseStoreRange(ctx, db, lo, hi)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -60,7 +70,8 @@ const leaseCandidates = 8
 //
 // 每个方法都是单条的条件更新，靠主键上的行锁互斥，不开事务、不用加锁读。
 type SQLLeaseStore struct {
-	db *sql.DB
+	db     *sql.DB
+	lo, hi int64 // 只租这一段里的节点号（含两端）
 }
 
 // NewSQLLeaseStore 建表（不存在时）并补齐每个节点号的行，可以重复执行、可以多个进程同时执行。
@@ -68,14 +79,23 @@ type SQLLeaseStore struct {
 // 表由这里建而不放进各服务的迁移文件：order 的迁移是按分片渲染、每个订单库都跑一遍的，
 // 而这张表只应该存在于一个库里（一个服务一张）。
 func NewSQLLeaseStore(ctx context.Context, db *sql.DB) (*SQLLeaseStore, error) {
+	return NewSQLLeaseStoreRange(ctx, db, 0, MaxWorkerID)
+}
+
+// NewSQLLeaseStoreRange 同 NewSQLLeaseStore，但只补齐、只出租 [lo, hi] 这一段节点号。
+// 表里这一段之外的行（以前用整段时留下的）不动、不租。
+func NewSQLLeaseStoreRange(ctx context.Context, db *sql.DB, lo, hi int64) (*SQLLeaseStore, error) {
+	if lo < 0 || hi > MaxWorkerID || lo > hi {
+		return nil, fmt.Errorf("idgen: worker id range [%d, %d] must be within [0, %d]", lo, hi, MaxWorkerID)
+	}
 	if _, err := db.ExecContext(ctx, LeaseSchema); err != nil {
 		return nil, fmt.Errorf("idgen: create lease table: %w", err)
 	}
 	// 新行的 expires_at 是一个很早的时间：没人持有，而且按“过期最久的优先”排在最前面。
 	var b strings.Builder
 	b.WriteString("INSERT IGNORE INTO idgen_worker (worker_id, expires_at) VALUES ")
-	for i := range MaxWorkerID + 1 {
-		if i > 0 {
+	for i := lo; i <= hi; i++ {
+		if i > lo {
 			b.WriteByte(',')
 		}
 		fmt.Fprintf(&b, "(%d, '2000-01-01 00:00:00.000')", i)
@@ -83,7 +103,7 @@ func NewSQLLeaseStore(ctx context.Context, db *sql.DB) (*SQLLeaseStore, error) {
 	if _, err := db.ExecContext(ctx, b.String()); err != nil {
 		return nil, fmt.Errorf("idgen: seed lease table: %w", err)
 	}
-	return &SQLLeaseStore{db: db}, nil
+	return &SQLLeaseStore{db: db, lo: lo, hi: hi}, nil
 }
 
 // Acquire 实现 LeaseStore。
@@ -134,7 +154,8 @@ func (s *SQLLeaseStore) Acquire(ctx context.Context, owner string, ttl time.Dura
 
 func (s *SQLLeaseStore) candidates(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT worker_id FROM idgen_worker WHERE expires_at < NOW(3) ORDER BY expires_at, worker_id LIMIT ?`, leaseCandidates)
+		`SELECT worker_id FROM idgen_worker WHERE worker_id BETWEEN ? AND ? AND expires_at < NOW(3)
+		  ORDER BY expires_at, worker_id LIMIT ?`, s.lo, s.hi, leaseCandidates)
 	if err != nil {
 		return nil, fmt.Errorf("idgen: list free worker ids: %w", err)
 	}

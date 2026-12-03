@@ -4,5 +4,11 @@
 frrk8s:
   enabled: false
 speaker:
+  # 内存 requests 和优先级（B6 的 K3 第三轮，2026-12-01）：chart 默认不写 requests，节点内存紧张时 kubelet
+  # 排驱逐顺序先看“用量超没超 requests”，没有 requests 的它排在最前面，那次被驱逐了 3 次（原地重建又被驱逐）。
+  # speaker 不在的节点不宣告入口的地址。实际用 28 到 53Mi。
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+  priorityClassName: system-node-critical
   frr:
     enabled: false

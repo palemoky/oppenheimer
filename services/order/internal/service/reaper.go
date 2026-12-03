@@ -126,7 +126,8 @@ func (r *Reaper) RunOnce(ctx context.Context) ReapStats {
 	defer r.refreshQueued(ctx)
 	var stats ReapStats
 	now := r.svc.now()
-	ids, err := r.holdsBefore(ctx, now.Add(-r.cfg.Grace))
+	// 占用存在了多久由闸门拿 Redis 的时钟算，不拿这里的 now 去比受理方写下的时间（见 stockgate.HoldsOlderThan）。
+	ids, err := r.holdsOlderThan(ctx, now, r.cfg.Grace)
 	if err != nil {
 		if !r.failing || !isBreakerOpen(err) {
 			r.logger.ErrorContext(ctx, "list holds failed", "error", err)
@@ -187,10 +188,10 @@ func (r *Reaper) claimedBefore(ctx context.Context, before time.Time) (ids []int
 	return ids, err
 }
 
-func (r *Reaper) holdsBefore(ctx context.Context, before time.Time) (ids []int64, err error) {
+func (r *Reaper) holdsOlderThan(ctx context.Context, now time.Time, age time.Duration) (ids []int64, err error) {
 	err = r.svc.gateCallWithin(ctx, reapCallTimeout, func(ctx context.Context) error {
 		var err error
-		ids, err = r.svc.gate.HoldsBefore(ctx, before, r.cfg.BatchSize)
+		ids, err = r.svc.gate.HoldsOlderThan(ctx, now, age, r.cfg.BatchSize)
 		return err
 	})
 	return ids, err

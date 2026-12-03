@@ -28,6 +28,15 @@ spec:
         - destination: {host: payment, port: {number: 9083}}
       timeout: 3s
       retries: {attempts: 0}
+    # order 只在超时关单前查支付单（ADR-0049），没有用户在等。和 Go 代码里的 paymentHopBudget 一致；
+    # 必须比 payment 访问自己的库的时限（2 秒）长（ADR-0047，payment 的测试核对每一条路由）。
+    - name: from-order
+      match:
+        - sourceLabels: {app.kubernetes.io/name: order}
+      route:
+        - destination: {host: payment, port: {number: 9083}}
+      timeout: 3s
+      retries: {attempts: 0}
     - name: from-anyone-else
       route:
         - destination: {host: payment, port: {number: 9083}}
@@ -56,6 +65,31 @@ spec:
     matchLabels: {app.kubernetes.io/name: gateway}
   trafficPolicy:
     connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# order 对 payment 的并发上限和摘除，数值和 gateway 的那一条一样。关单的并发度不高（每个分区几个加 sweeper），
+# 128 远用不到；摘除保护的是 order 的关单不在一个挂住的 payment 副本上一次次等满 3 秒。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: order-to-payment
+spec:
+  host: payment
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: order}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
       http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
     outlierDetection:
       consecutive5xxErrors: 5

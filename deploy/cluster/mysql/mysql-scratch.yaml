@@ -1,0 +1,39 @@
+# 阶段 4 第三档 T6（MySQL 磁盘写满）实验用的一次性实例：一主一从，数据目录放在限了大小的 tmpfs 上。
+# 不属于长期运行的中间件：scripts/cluster/middleware.sh mysql 按固定的名单（mysql-order-0、mysql-order-1、mysql-main）
+# 装 release，不会装它；实验时人工 helm upgrade --install mysql-scratch，做完 helm uninstall。
+# 它也没有 Secret（middleware.sh 的 mysql_secret 只给名单里的实例建），装之前要先按同样的格式建 mysql-scratch-auth。
+#
+# 数据在 tmpfs 里，Pod 一重启就没了（values.yaml 的 storage.tmpfs）：从库重启会重新 CLONE，主库重启等于一个空库。
+# 不要给它开 backup，也不要让业务服务连它。
+replicas: 2
+primaryOrdinal: 0
+priorityClassName: middleware
+serverIdBase: 91          # 和 CDC 的 1011、1021 以及三个长期实例（1、11、21）都不冲突
+preferredNode: ""         # 不挑节点；主从的反亲和（不同节点）是 chart 里写死的
+databases:
+  - scratch_db
+cdc:
+  enabled: false
+mysqld:
+  maxConnections: 30
+  # 缓冲池压小：实验要的是“盘”写满，不是内存紧张。
+  innodbBufferPoolSize: 64M
+  extra:
+    # redo 日志总容量（MySQL 默认 100M；写明是为了不随默认值变）。redo 文件按这个容量一次性建好，占满它。
+    innodb-redo-log-capacity: 32M
+    # binlog 单个文件的上限（默认 1G）。调小之后写满前能看到 binlog 轮转，也不会一个文件就占掉大半个盘。
+    max-binlog-size: 32M
+    # tmpfs 不一定支持 O_DIRECT（内核 6.6 以前的 tmpfs 打开会 EINVAL），固定用 fsync，免得起不来。
+    innodb-flush-method: fsync
+storage:
+  tmpfs:
+    sizeLimit: 448Mi
+# 大小是被节点的内存 requests 卡出来的（2026-11-30）：k3s-agent-2 上只剩约 1078Mi 可以申请，主从又必须在不同节点上，
+# 所以每个 Pod 最多 1024Mi。内存上限 1024Mi = tmpfs 448Mi（写满时全算在这里）+ mysqld 自己约 470Mi（装好后量的；缓冲池 64M、
+# performance_schema 和固定开销；估的，装好之后先用 kubectl top 量一次再往里写）。余量只有几十 Mi：
+# 写满时被 OOM 杀掉的话 tmpfs 跟着清空，证据就没了。
+resources:
+  memory: 1024Mi
+  cpu: 100m
+backup:
+  enabled: false

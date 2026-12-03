@@ -30,6 +30,15 @@ const (
 	DefaultRounds   = 3
 )
 
+// gateGrace 是闸门出过错之后不认偏差的时间。闸门读不到、写不进去的那段时间里，别的写入（支付确认之后的结清、
+// 释放）也在失败、在各自的消费者里重试：MySQL 一侧已经改了而闸门一侧还没有，这时看到的偏差是在途的操作，不是漏掉的。
+// 闸门恢复之后要等这些重试落下来再开始数轮次，否则对账先按偏差修一次、重试落下来之后再反向修一次
+// （2026-11-30 闸门内存写满的实验里 4 个 SKU 就是这样来回各修了一次，阶段 4 计划的 T4）。
+// 要比消费者重试等待的上限（kafkax 的 RetryMax，默认 5 秒）长出几倍。
+// 代价：闸门故障切换丢了预扣时（偏差是真的，方向和在途的结清一样，分不出来），修正也晚这么久，
+// 多放的窗口从“切换后约 15 秒”变成约 45 秒。
+const gateGrace = 30 * time.Second
+
 // skuTimeout 是对账一个 SKU（读 Redis、读 MySQL、必要时修正）的时限。
 // 一个 SKU 卡住不应拖住整轮，更不应拖住停止流程。
 const skuTimeout = 2 * time.Second
@@ -57,6 +66,8 @@ type Reconciler struct {
 	streaks map[int64]streak
 	// lastEnd 是上一轮结束的时刻，用来发现“中间有轮次没跑”（见 Round）。
 	lastEnd time.Time
+	// gateTrouble 是最近一次闸门的调用失败的时刻，零值表示没有失败过（见 gateGrace）。
+	gateTrouble time.Time
 }
 
 type streak struct {
@@ -114,6 +125,7 @@ func (r *Reconciler) Round(ctx context.Context) error {
 
 	skus, err := r.gate.SKUs(ctx)
 	if err != nil {
+		r.gateTrouble = r.now()
 		return fmt.Errorf("reconcile: %w", err)
 	}
 
@@ -138,6 +150,7 @@ func (r *Reconciler) check(ctx context.Context, sku int64, next map[int64]streak
 	// 先读 Redis 再读 MySQL，两次读挨在一起，尽量缩小中间能插进操作的窗口。
 	gs, loaded, err := r.gate.Stock(ctx, sku)
 	if err != nil {
+		r.gateTrouble = r.now()
 		return fmt.Errorf("reconcile sku %d: %w", sku, err)
 	}
 	if !loaded {
@@ -166,6 +179,7 @@ func (r *Reconciler) check(ctx context.Context, sku int64, next map[int64]streak
 		// 限购数量是配置，以 MySQL 为准。订单服务只在 SKU 未装载时才触发装载，
 		// 之后在 MySQL 里改了限购，要靠这里同步过去。Load 对已装载的 SKU 只更新限购、不动数量。
 		if _, err := r.gate.Load(ctx, sku, maxAvail, ms.PurchaseLimit); err != nil {
+			r.gateTrouble = r.now()
 			return fmt.Errorf("reconcile sku %d: sync purchase limit: %w", sku, err)
 		}
 		r.logger.InfoContext(ctx, "purchase limit synced to stock gate",
@@ -174,6 +188,11 @@ func (r *Reconciler) check(ctx context.Context, sku int64, next map[int64]streak
 
 	d := (gs.Avail + gs.Held) - (ms.Available + ms.Reserved)
 	if d == 0 {
+		return nil
+	}
+	if !r.gateTrouble.IsZero() && r.now().Sub(r.gateTrouble) < gateGrace {
+		// 闸门刚出过错：这个偏差多半是在途的操作，不计轮数（不写进 next，之前数的也作废）。
+		r.logger.DebugContext(ctx, "stock gate deviation ignored, gate was failing recently", "sku_id", sku, "deviation", d)
 		return nil
 	}
 	s := r.streaks[sku]
@@ -191,12 +210,14 @@ func (r *Reconciler) check(ctx context.Context, sku int64, next map[int64]streak
 
 	// 连续 rounds 轮得到同一个 d，认定为真实偏差。修正后不再记入 next：
 	// 修正如果没有完全消除偏差（被上限截住），下一轮重新从 1 开始数，而不是每轮都修。
-	drifts.Add(ctx, 1)
 	after, ok, err := r.gate.Adjust(ctx, sku, -d, maxAvail)
 	if err != nil {
-		next[sku] = s // 没修成，保留计数，下一轮再试
+		// 没修成：闸门不接受写入（内存写满时读得到、写不进），这时别的写入也在失败，偏差不可信。
+		// 不保留计数，等闸门恢复、过了 gateGrace 之后重新数。也不计入 drifts：没有确认它是真的。
+		r.gateTrouble = r.now()
 		return fmt.Errorf("reconcile sku %d: %w", sku, err)
 	}
+	drifts.Add(ctx, 1)
 	if !ok {
 		return nil
 	}

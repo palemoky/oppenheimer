@@ -63,6 +63,7 @@ spec:
     matchLabels: {app.kubernetes.io/name: gateway}
   trafficPolicy:
     connectionPool:
+      tcp: {connectTimeout: 1s}
       http: {http2MaxRequests: 512, http1MaxPendingRequests: 512}
     outlierDetection:
       consecutive5xxErrors: 5
@@ -84,6 +85,7 @@ spec:
     matchLabels: {app.kubernetes.io/name: payment}
   trafficPolicy:
     connectionPool:
+      tcp: {connectTimeout: 1s}
       http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
     outlierDetection:
       consecutive5xxErrors: 5

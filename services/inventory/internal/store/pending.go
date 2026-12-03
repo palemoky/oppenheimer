@@ -60,6 +60,18 @@ type ApplyResult struct {
 // 为什么“取当前看得见的行、应用、删掉”，而不是记一个“已应用到哪个 id”的水位：自增 id 的分配顺序和
 // 事务提交的顺序不一致，id 小的事务可能后提交，水位已经越过它，它就永远不会被应用。
 //
+// 加锁的两处扫描（取这一批、被拒绝时重读一个 SKU）和删除都有上界，而且指定了索引（2026-12-02 改的，
+// 阶段 4 的 K6a 查出来的；见设计文档 1d 的 3.11）：
+//
+//   - 上界是事务开头不加锁读到的 MAX(id)。加锁的扫描遇到没提交的插入要等它提交；没有上界时，
+//     等的这段时间里队尾又有新的插入，扫描就一直追着队尾跑，直到凑满一批（一批要“批大小 / 写入速率”秒），
+//     不带 LIMIT 的那一处则在写入停下来之前不会结束。有了上界，要等的只有 id 不超过它、还没提交的那几个事务。
+//   - stock_pending 是队列表，平时接近空，统计信息里的行数常年是 0，优化器对 “id <= ?” 和 “id IN (...)”
+//     都会选全表扫描。全表扫描在 READ COMMITTED 下每一行都先加锁再判断，不符合条件的才放开，
+//     于是照样被上界之外的在途插入挡住。所以用优化器提示把索引定死。（DELETE 不支持 FORCE INDEX。）
+//
+// 上界不改变“取哪些行都对”这件事：一批增量加到 sku_stock 上和删掉它们在一个事务里，取到的是哪一些只影响先后。
+//
 // 隔离级别用 READ COMMITTED：REPEATABLE READ 下带 LIMIT 的加锁读在行数不足时会一直扫到索引末尾，
 // 锁住末尾的间隙，而所有新增量都插在末尾，预占、确认、释放会被这个事务挡到它提交为止。
 //
@@ -92,7 +104,17 @@ func (s *Store) ApplyPending(ctx context.Context, limit int, exclude []int64, no
 		}
 	}()
 
-	bySKU, oldest, fetched, err := lockPending(ctx, tx, limit, exclude)
+	// 这一批的上界。不加锁的一致性读，看不到没提交的插入，也不等它们。
+	var maxID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM stock_pending`).Scan(&maxID); err != nil {
+		return ApplyResult{}, fmt.Errorf("apply pending: select max id: %w", err)
+	}
+	if !maxID.Valid {
+		return ApplyResult{}, nil
+	}
+	upTo := maxID.Int64
+
+	bySKU, oldest, fetched, err := lockPending(ctx, tx, upTo, limit, exclude)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -106,7 +128,7 @@ func (s *Store) ApplyPending(ctx context.Context, limit int, exclude []int64, no
 	var applied []int64
 	for _, sku := range slices.Sorted(maps.Keys(bySKU)) {
 		d := bySKU[sku]
-		ids, outcome, reason, err := applySKU(ctx, tx, sku, d)
+		ids, outcome, reason, err := applySKU(ctx, tx, sku, upTo, d)
 		if err != nil {
 			return ApplyResult{}, err
 		}
@@ -127,7 +149,7 @@ func (s *Store) ApplyPending(ctx context.Context, limit int, exclude []int64, no
 		for i, id := range chunk {
 			args[i] = id
 		}
-		r, err := tx.ExecContext(ctx, "DELETE FROM stock_pending WHERE id IN ("+placeholders(len(chunk))+")", args...) //nolint:gosec // 只拼接占位符
+		r, err := tx.ExecContext(ctx, deletePendingQuery(len(chunk)), args...)
 		if err != nil {
 			return ApplyResult{}, fmt.Errorf("apply pending: delete: %w", err)
 		}
@@ -160,8 +182,8 @@ const (
 )
 
 // applySKU 把一个 SKU 的增量加到 sku_stock 上。返回已经应用、可以删除的增量行 id。
-// 逻辑见 ApplyPending 的说明：先用这一批的合计，被 CHECK 拒绝就改用这个 SKU 全部未应用增量的合计。
-func applySKU(ctx context.Context, tx *sql.Tx, sku int64, batch *pendingDelta) (ids []int64, outcome skuOutcome, reason string, err error) {
+// 逻辑见 ApplyPending 的说明：先用这一批的合计，被 CHECK 拒绝就改用这个 SKU 到上界 upTo 为止的全部未应用增量的合计。
+func applySKU(ctx context.Context, tx *sql.Tx, sku, upTo int64, batch *pendingDelta) (ids []int64, outcome skuOutcome, reason string, err error) {
 	ok, exists, err := addToStock(ctx, tx, sku, batch)
 	if err != nil {
 		return nil, 0, "", err
@@ -173,8 +195,9 @@ func applySKU(ctx context.Context, tx *sql.Tx, sku int64, batch *pendingDelta) (
 		return batch.ids, skuApplied, "", nil
 	}
 
-	// 这一批的合计加不上去。把这个 SKU 的全部未应用增量锁住再算一次。
-	all, err := lockPendingOfSKU(ctx, tx, sku)
+	// 这一批的合计加不上去。把这个 SKU 到上界为止的全部未应用增量锁住再算一次。
+	// 只到上界就够：这一批里每一条释放、确认的 id 都不超过上界，它的预占是在它之前提交的，id 比它小。
+	all, err := lockPendingOfSKU(ctx, tx, sku, upTo)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -238,10 +261,14 @@ func addToStock(ctx context.Context, tx *sql.Tx, sku int64, d *pendingDelta) (ok
 	}
 }
 
-// lockPendingOfSKU 锁住一个 SKU 的全部未应用增量并合计。
-func lockPendingOfSKU(ctx context.Context, tx *sql.Tx, sku int64) (*pendingDelta, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, d_available, d_reserved, d_sold FROM stock_pending WHERE sku_id = ? ORDER BY id FOR UPDATE`, sku)
+// lockPendingOfSKUQuery 走 (sku_id, id) 的二级索引，到上界为止。不定死索引、不带上界的后果见 ApplyPending 的说明：
+// 热点 SKU 的增量一直在插入，这条不带 LIMIT 的扫描会追到写入停下来为止。
+const lockPendingOfSKUQuery = `SELECT /*+ INDEX(stock_pending idx_stock_pending_sku) */ id, d_available, d_reserved, d_sold
+  FROM stock_pending WHERE sku_id = ? AND id <= ? ORDER BY id FOR UPDATE`
+
+// lockPendingOfSKU 锁住一个 SKU 的、id 不超过 upTo 的全部未应用增量并合计。
+func lockPendingOfSKU(ctx context.Context, tx *sql.Tx, sku, upTo int64) (*pendingDelta, error) {
+	rows, err := tx.QueryContext(ctx, lockPendingOfSKUQuery, sku, upTo)
 	if err != nil {
 		return nil, fmt.Errorf("apply pending: select deltas of sku %d: %w", sku, err)
 	}
@@ -269,19 +296,30 @@ type pendingDelta struct {
 	ids                       []int64
 }
 
-// lockPending 按 id 顺序取最老的 limit 行增量并加行锁，按 SKU 合并。oldest 是其中最早的写入时间。
-func lockPending(ctx context.Context, tx *sql.Tx, limit int, exclude []int64) (bySKU map[int64]*pendingDelta, oldest time.Time, fetched int, err error) {
-	query := "SELECT id, sku_id, d_available, d_reserved, d_sold, created_at FROM stock_pending"
-	args := make([]any, 0, len(exclude)+1)
-	if len(exclude) > 0 {
-		query += " WHERE sku_id NOT IN (" + placeholders(len(exclude)) + ")" //nolint:gosec // 只拼接占位符
-		for _, id := range exclude {
-			args = append(args, id)
-		}
+// lockPendingQuery 是取一批的语句：主键上到上界为止的范围扫描。参数依次是上界、要排除的 SKU、行数上限。
+func lockPendingQuery(excluded int) string {
+	query := "SELECT /*+ INDEX(stock_pending PRIMARY) */ id, sku_id, d_available, d_reserved, d_sold, created_at" +
+		" FROM stock_pending WHERE id <= ?"
+	if excluded > 0 {
+		query += " AND sku_id NOT IN (" + placeholders(excluded) + ")"
 	}
-	query += " ORDER BY id LIMIT ? FOR UPDATE"
+	return query + " ORDER BY id LIMIT ? FOR UPDATE"
+}
+
+// deletePendingQuery 是删掉 n 行已应用增量的语句：主键上的 n 次点查。
+func deletePendingQuery(n int) string {
+	return "DELETE /*+ INDEX(stock_pending PRIMARY) */ FROM stock_pending WHERE id IN (" + placeholders(n) + ")"
+}
+
+// lockPending 按 id 顺序取 id 不超过 upTo 的最老的 limit 行增量并加行锁，按 SKU 合并。oldest 是其中最早的写入时间。
+func lockPending(ctx context.Context, tx *sql.Tx, upTo int64, limit int, exclude []int64) (bySKU map[int64]*pendingDelta, oldest time.Time, fetched int, err error) {
+	args := make([]any, 0, len(exclude)+2)
+	args = append(args, upTo)
+	for _, id := range exclude {
+		args = append(args, id)
+	}
 	args = append(args, limit)
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, lockPendingQuery(len(exclude)), args...)
 	if err != nil {
 		return nil, time.Time{}, 0, fmt.Errorf("apply pending: select: %w", err)
 	}

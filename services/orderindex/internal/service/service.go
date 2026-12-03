@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -15,6 +17,8 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
+	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/orderindex/internal/store"
 )
 
@@ -29,14 +33,20 @@ type Service struct {
 	orderindexv1.UnimplementedOrderIndexServiceServer
 
 	store *store.Store
+	// db 包住对索引库的查询：熔断器加时限（mysqlx.Guard，ADR-0047）。
+	db *mysqlx.Guard
 }
+
+// dbTimeout 是一次查询的时限。要比调用方边车到 orderindex 的路由超时（3 秒，
+// deploy/cluster/mesh/orderindex.yaml）短，TestDBTimeoutIsShorterThanRoutes 核对。
+const dbTimeout = 2 * time.Second
 
 // New 返回读 st 的 Service。
 func New(st *store.Store) (*Service, error) {
 	if st == nil {
 		return nil, errors.New("service: nil store")
 	}
-	return &Service{store: st}, nil
+	return &Service{store: st, db: mysqlx.NewGuard("orderindex-db", nil)}, nil
 }
 
 // ListMerchantOrders 按订单号倒序列出一个商家的订单。多查一条来判断有没有下一页。
@@ -62,13 +72,24 @@ func (s *Service) ListMerchantOrders(ctx context.Context, req *orderindexv1.List
 		return nil, errx.New(codes.InvalidArgument, errx.ReasonInvalidArgument, "unknown status %d", int32(status))
 	}
 
-	rows, err := s.listRows(ctx, store.ListQuery{
-		MerchantID:    req.GetMerchantId(),
-		Status:        int32(status),
-		BeforeOrderID: req.GetBeforeOrderId(),
-		Limit:         size + 1,
+	var rows []store.Row
+	err := s.db.Do(ctx, dbTimeout, func(ctx context.Context) (err error) {
+		rows, err = s.listRows(ctx, store.ListQuery{
+			MerchantID:    req.GetMerchantId(),
+			Status:        int32(status),
+			BeforeOrderID: req.GetBeforeOrderId(),
+			Limit:         size + 1,
+		})
+		return err
 	})
 	if err != nil {
+		// 索引库用不了（熔断器没有放行、连不上、等到了 dbTimeout）：降级错误，不让调用方的边车把 orderindex 摘除（ADR-0047）。
+		// 别的错误原样往上返回，由拦截器映射。
+		if errors.Is(err, mysqlx.ErrUnavailable) {
+			slog.WarnContext(ctx, "order index database unavailable, degrading", "merchant_id", req.GetMerchantId(), "error", err)
+			otelx.SetReason(ctx, errx.ReasonOrderIndexUnavailable)
+			return nil, errx.Degraded(errx.ReasonOrderIndexUnavailable, "merchant order list unavailable, retry later")
+		}
 		return nil, fmt.Errorf("list merchant orders: %w", err)
 	}
 	resp := &orderindexv1.ListMerchantOrdersResponse{}

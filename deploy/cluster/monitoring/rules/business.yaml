@@ -443,12 +443,15 @@ spec:
         # 原来这条告警在那一个小时里是瞎的，for 也会被打断（2026-11-26 用历史数据核对的，设计 3c 第 8 节）。
         # 所以右边用 > 0 滤掉 NaN（和 0），没有值时拿 1 当基线：退回“受理比例低于一半”这个绝对的门槛。
         # 它和可用性的 SLO 互补：这里连 429、409 之外的“非 5xx 的失败”也算，比如降级。
+        # 现在这一侧看 3 分钟的速率、for 2 分钟（2026-12-02 以前是 10 分钟加 10 分钟）：那天的节点断电实验里下单全停，
+        # 这条 14 分 40 秒才响。下单全停时比例约 1 分半后掉到一半以下，再过 for，约 4 分钟响。
+        # 一小时前的基线仍然用 10 分钟的速率：基线要稳，不需要快。代价是三四分钟的抖动（一次发布、一次主从切换）也会响。
         - alert: OrderAdmitRateDropped
           expr: |
             (
-              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}[10m]))
+              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome="admitted"}[3m]))
                 /
-              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome!~"insufficient_stock|purchase_limit_exceeded|duplicate|invalid_argument|sku_not_found|idempotency_key_reused"}[10m]))
+              sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer",outcome!~"insufficient_stock|purchase_limit_exceeded|duplicate|invalid_argument|sku_not_found|idempotency_key_reused"}[3m]))
             )
               < 0.5 *
             (
@@ -461,8 +464,8 @@ spec:
               or on() vector(1)
             )
             and
-            sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer"}[10m])) >= 0.2
-          for: 10m
+            sum(rate(order_admissions_total{k8s_namespace_name="oppenheimer"}[3m])) >= 0.2
+          for: 2m
           labels:
             severity: warning
             service: order
@@ -500,6 +503,22 @@ spec:
             summary: "{{ $labels.service_name }} 在 {{ $labels.messaging_destination_name }} 上最近 15 分钟有 {{ $value | humanize }} 条消息进了死信"
             description: "消息被 handler 判定为重试也不会成功，跳过并写进了死信 topic。这条消息代表的那一步没有做。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/consumer-dead-letter.md
+        # 超时关单或取消之前向支付服务查到“这个订单有一笔成功的支付”（ADR-0049），order 已经按它把订单补成了已支付。
+        # 正常情况下很少见（支付成功的消息还在路上、订单正好到期）；成批出现说明支付结果没有记到订单上：
+        # 消费停了、或者订单库丢了事务（2026-12-01 的切换演练就是）。订单已经补好了，这条是让人去查为什么会丢。
+        # 写法同上面的死信：序列第一次出现时头一个点就是非零，increase 看不到，所以并上“15 分钟前还没有这条序列”。
+        - alert: OrderPaymentAppliedBeforeClose
+          expr: |
+            sum(increase(order_close_payment_checks_total{k8s_namespace_name="oppenheimer",outcome="succeeded"}[15m])) > 0
+            or
+            sum(order_close_payment_checks_total{k8s_namespace_name="oppenheimer",outcome="succeeded"} unless order_close_payment_checks_total{k8s_namespace_name="oppenheimer",outcome="succeeded"} offset 15m) > 0
+          labels:
+            severity: warning
+            service: order
+          annotations:
+            summary: "最近 15 分钟有 {{ $value | humanize }} 张订单在关单或取消前被查出已经支付成功"
+            description: "订单到期（或用户取消）时还是待支付，而支付服务说这笔钱已经收了。order 已经把订单补成已支付，没有关单。要查的是支付结果为什么没有记上：支付结果的消费有没有停、订单库最近有没有切换或丢事务。order 的日志里搜 applying it first 能看到是哪些订单。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/payment-totals.md
         # 消费者对普通错误不设重试上限（ADR-0021），依赖坏了时分区停住等它恢复。停住的时间就是这个指标：
         # 最老的一条还没处理完的消息在进程里待了多久。10 分钟 warning；2 小时 critical：
         # topic 的保留期是 24 小时，过了保留期还没消费的消息会被删掉，那是丢数据（3b round-9 的 3.4）。
@@ -626,29 +645,47 @@ spec:
             description: "这条管道没有在跑，或者 cdc 的指标送不出来。商家索引停在它停下的那一刻。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/cdc.md
 
+        # 一条管道反复起不来（ADR-0055）：管道失败后由监督者在进程里退避重启，Pod 不再崩溃，平台的 CrashLooping 告警看不到它；
+        # CDCPipelineMissing 要等它的延迟序列过期再加 for，约 15 分钟。这条看失败的次数，两三分钟就响。
+        # 5 分钟里失败 3 次以上：退避是 1、2、4、8、16、30、30 秒，一直起不来的管道 5 分钟里有十次上下；
+        # 源库重启一下、断线重连失败一轮这种只有一两次，不报。计数器在进程重启后从头算，第一次失败时序列才出现，
+        # increase 不算序列出现的那一个点，所以实际要第 4 次失败才够数，约一分钟。
+        - alert: CDCPipelineFailing
+          expr: sum by (pipeline) (increase(cdc_pipeline_failures_total{k8s_namespace_name="oppenheimer"}[5m])) >= 3
+          for: 1m
+          labels:
+            severity: warning
+            service: cdc
+          annotations:
+            summary: "CDC 的 {{ $labels.pipeline }} 反复起不来（5 分钟里失败 {{ $value | printf \"%.0f\" }} 次）"
+            description: "这条管道每一轮都以错误结束，监督者在退避重启它。进程和别的管道不受影响，但这个订单库的商家索引停在它停下的那一刻。原因在 cdc 的日志里：搜 pipeline failed, restarting after backoff，看 error 字段（源库连不上、位点在源上已被清掉、发 Kafka 失败）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/cdc.md
+
     # ---- 保护机制在起作用 ----
     - name: business.protection
       rules:
-        # 熔断器不在闭合状态（1 是打开，2 是半开）持续 2 分钟。写成 >= 1：打开和半开来回切时“等于 1”会不断重新计时。
-        # 落库健康的那几个单独一条：它打开时这个分片的下单在被拒。
+        # 熔断器不在闭合状态（1 是打开，2 是半开）持续 1 分钟。写成 >= 1：打开和半开来回切时“等于 1”会不断重新计时。
+        # 落库健康的那几个单独一条：它打开时这个分片的下单在被拒，for 只有 30 秒。
+        # 2026-12-02 以前两条都是 2 分钟：那天让 order 到一个订单库的包全丢 3 分钟，一半用户下不了单，
+        # 最早的通知是 2 分 11 秒和 2 分 41 秒之后。落库的熔断器要连续失败才打开、打开之后隔一段才试探，30 秒不闭合已经不是抖动。
         - alert: BreakerOpen
           expr: max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker!~"landing-db-.*"}) >= 1
-          for: 2m
+          for: 1m
           labels:
             severity: warning
             service: "{{ $labels.service_name }}"
           annotations:
-            summary: "{{ $labels.service_name }} 的熔断器 {{ $labels.breaker }} 打开了 2 分钟以上"
+            summary: "{{ $labels.service_name }} 的熔断器 {{ $labels.breaker }} 打开了 1 分钟以上"
             description: "这个依赖（缓存 Redis、闸门 Redis、冷库这一类边车看不到的）连续失败，调用被直接拒绝或者走降级的路径。功能还在，但变慢或者变少了；看被熔断的那个依赖。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/breaker.md
         - alert: OrderLandingBreakerOpen
           expr: max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker=~"landing-db-.*"}) >= 1
-          for: 2m
+          for: 30s
           labels:
             severity: critical
             service: order
           annotations:
-            summary: "落库健康检查的熔断器 {{ $labels.breaker }} 打开了 2 分钟以上"
+            summary: "落库健康检查的熔断器 {{ $labels.breaker }} 打开了 30 秒以上"
             description: "order 判定这个订单库不能落库，落到这个分片上的下单在受理时就被拒绝（503，ORDER_LANDING_UNAVAILABLE），免得受理了却落不了。约一半的用户下不了单。看这个订单库的主库。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/breaker.md
         # 降级开关关着超过 1 小时：自动降级一般几分钟就恢复，关这么久多半是实验做完忘了开回来。

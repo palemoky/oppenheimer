@@ -63,6 +63,8 @@ type config struct {
 	cacheRedisAddr string
 	// stockCacheTTL 为 0 表示关闭 GetStock 缓存。
 	stockCacheTTL time.Duration
+	// staleStockMaxAge 是库不通时查库存答旧数、最多旧到什么程度（STOCK_STALE_MAX_AGE，ADR-0059）。0 表示不答旧数。
+	staleStockMaxAge time.Duration
 
 	reconcileInterval time.Duration
 	reconcileRounds   int
@@ -103,8 +105,9 @@ func loadConfig() (config, error) {
 		redisAddr:    cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
 		redisPrefix:  os.Getenv("REDIS_PREFIX"),
 
-		cacheRedisAddr: os.Getenv("CACHE_REDIS_ADDR"),
-		stockCacheTTL:  time.Second,
+		cacheRedisAddr:   os.Getenv("CACHE_REDIS_ADDR"),
+		stockCacheTTL:    time.Second,
+		staleStockMaxAge: service.DefaultStaleStockMaxAge,
 
 		reconcileInterval: reconcile.DefaultInterval,
 		reconcileRounds:   reconcile.DefaultRounds,
@@ -141,6 +144,13 @@ func loadConfig() (config, error) {
 			return config{}, fmt.Errorf("STOCK_CACHE_TTL: want a non-negative duration, got %q", v)
 		}
 		cfg.stockCacheTTL = d
+	}
+	if v := os.Getenv("STOCK_STALE_MAX_AGE"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return config{}, fmt.Errorf("STOCK_STALE_MAX_AGE: want a non-negative duration, got %q", v)
+		}
+		cfg.staleStockMaxAge = d
 	}
 	if v := os.Getenv("GATE_RECONCILE_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -226,18 +236,20 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 
 	st := store.New(db)
 	gate := stockgate.New(rdb, cfg.redisPrefix)
-	// 降级开关（设计文档 1d 的 6.9）。现在只有缓存一个，在 newStockCache 里登记。
+	// 降级开关（设计文档 1d 的 6.9）：缓存的在 newStockCache 里登记，库不通时答旧数的在 service.WithStaleStock 里登记。
 	switches := degrade.New(serviceName, logger)
 	stockCache, closeCache, err := newStockCache(ctx, logger, cfg, rdb, switches)
 	if err != nil {
 		return err
 	}
 	defer closeCache()
+	// 先建 svc 再 Apply：WithStaleStock 在这里登记它的开关（stale_stock）。
+	svc := service.New(st, gate, logger, service.WithStockCache(stockCache, cfg.stockCacheTTL),
+		service.WithStaleStock(cfg.staleStockMaxAge, switches))
 	// 开关都登记完了。名字写错在这里就拒绝启动：被悄悄忽略的话，人以为关了其实没关。
 	if err := switches.Apply(os.Getenv(degrade.Env)); err != nil {
 		return err
 	}
-	svc := service.New(st, gate, logger, service.WithStockCache(stockCache, cfg.stockCacheTTL))
 
 	reconciler, leader, err := newReconciler(logger, cfg, rdb, gate, st)
 	if err != nil {

@@ -530,7 +530,7 @@ func (a *app) runJob(ctx context.Context, job trigger.Job) {
 
 	res := a.runner.Run(ctx, job.Question, rec)
 	a.budget.Add(res.CostUSD)
-	recordRun(ctx, job.Kind, &res)
+	recordRun(ctx, job.Kind, a.cfg.model, &res)
 
 	calls := make(map[string]int, len(res.Calls))
 	total := 0

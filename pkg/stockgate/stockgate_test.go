@@ -28,7 +28,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	rdb, prefix := testredis.New(t)
-	e := &env{t: t, gate: stockgate.New(rdb, prefix), rdb: rdb, prefix: prefix}
+	e := &env{t: t, gate: stockgate.New(rdb, prefix, stockgate.WithRequestTime()), rdb: rdb, prefix: prefix}
 	e.nextID.Store(1000)
 	return e
 }
@@ -405,6 +405,77 @@ func TestPointIdempotency(t *testing.T) {
 		t.Fatalf("result = %+v, want Duplicate of order 55", res)
 	}
 	e.assertStock(1, 10, 0)
+}
+
+// 防止：占用存在了多久跟着调用方的时钟走。默认的闸门两头都用 Redis 的时钟：
+// 受理方的时钟慢了十分钟（或者快了十分钟），刚登记的占用都不算“超过一分钟”；
+// 过了宽限期（这里用 50 毫秒），不管受理方和回收方的时钟是什么都列得出来。
+// 2026-12-01 的时钟偏移实验里，慢 90 秒的副本刚受理的占用被另一个副本的回收任务当成孤儿收走了。
+func TestHoldsOlderThanIgnoresCallerClocks(t *testing.T) {
+	rdb, prefix := testredis.New(t)
+	gate := stockgate.New(rdb, prefix)
+	if _, err := gate.Load(t.Context(), 1, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	skews := map[int64]time.Duration{1: -10 * time.Minute, 2: 0, 3: 10 * time.Minute}
+	for id, skew := range skews {
+		res, err := gate.Hold(t.Context(), stockgate.HoldRequest{
+			OrderID: id, UserID: 100, IdempotencyKey: strconv.FormatInt(id, 10), RequestHash: []byte("h"),
+			Items: []stockgate.Item{item(1, 1)}, Now: time.Now().Add(skew), IdempotencyTTL: ttl,
+		})
+		if err != nil || res.Outcome != stockgate.Held {
+			t.Fatalf("hold %d: %+v, %v", id, res, err)
+		}
+	}
+	// 回收方的时钟也乱给：结果不该跟着它变。
+	for _, now := range []time.Time{time.Now().Add(-time.Hour), time.Now(), time.Now().Add(time.Hour)} {
+		got := must[[]int64](t)(gate.HoldsOlderThan(t.Context(), now, time.Minute, 10))
+		if len(got) != 0 {
+			t.Fatalf("HoldsOlderThan(1m) with caller clock %s = %v, want none: the holds are milliseconds old", now.Format(time.TimeOnly), got)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	got := must[[]int64](t)(gate.HoldsOlderThan(t.Context(), time.Now().Add(-time.Hour), 50*time.Millisecond, 10))
+	slices.Sort(got)
+	if !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("HoldsOlderThan(50ms) after 80ms = %v, want [1 2 3]", got)
+	}
+	if got := must[[]int64](t)(gate.HoldsOlderThan(t.Context(), time.Now(), 50*time.Millisecond, 2)); len(got) != 2 {
+		t.Fatalf("HoldsOlderThan limit 2 = %v, want 2 ids", got)
+	}
+	// 认领之后不再列出；占用上的 ts 仍然是受理方给的时间（订单的创建时间由它来）。
+	info, ok, err := gate.Claim(t.Context(), 1, time.Now())
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if d := time.Until(info.At); d > -9*time.Minute || d < -11*time.Minute {
+		t.Errorf("accepted at %s, want the caller's time (10 minutes ago)", info.At)
+	}
+	got = must[[]int64](t)(gate.HoldsOlderThan(t.Context(), time.Now(), 50*time.Millisecond, 10))
+	slices.Sort(got)
+	if !slices.Equal(got, []int64{2, 3}) {
+		t.Fatalf("HoldsOlderThan after claim = %v, want [2 3]", got)
+	}
+}
+
+// 可控时钟的那种用法（WithRequestTime）下，HoldsOlderThan 就是“now 减 age 之前登记的”。
+func TestHoldsOlderThanWithRequestTime(t *testing.T) {
+	e := newEnv(t)
+	e.load(1, 10, 0)
+	base := time.UnixMilli(1_700_000_000_000)
+	for i, id := range []int64{1, 2, 3} {
+		_, err := e.gate.Hold(t.Context(), stockgate.HoldRequest{
+			OrderID: id, UserID: 100, IdempotencyKey: strconv.FormatInt(id, 10), RequestHash: []byte("h"),
+			Items: []stockgate.Item{item(1, 1)}, Now: base.Add(time.Duration(i) * time.Minute), IdempotencyTTL: ttl,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := must[[]int64](t)(e.gate.HoldsOlderThan(t.Context(), base.Add(3*time.Minute), time.Minute, 10))
+	if !slices.Equal(got, []int64{1, 2}) {
+		t.Fatalf("HoldsOlderThan = %v, want [1 2]", got)
+	}
 }
 
 // 防止：回收任务拿不到旧的占用，或把还在宽限期内的也拿出来。

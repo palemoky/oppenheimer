@@ -1,10 +1,17 @@
-# 共享实例：inventory、payment、商家索引的两个库、订单冷库。单实例，是已知的单点（设计文档 2b 的 3.1）。
+# 共享实例：inventory、payment、商家索引的两个库、订单冷库。一主一从，手工切换（docs/infra/mysql-switchover.md）。
+# 2026-12-02 以前是单实例：那天它所在的节点断电 15 分钟，下单和支付停了 16 分钟，除了等没有别的办法（ADR-0057）。
 # 库名和本机 Makefile 的 up-core 建的一致。
-replicas: 1
-primaryOrdinal: 0       # 单实例，只能是 0
+replicas: 2
+primaryOrdinal: 0       # 切换后改这里再 helm upgrade（只改 -primary、-replica 两个 Service）
 priorityClassName: middleware
-serverIdBase: 1           # 和本机 compose 的 mysql 一致
-preferredNode: ""         # 任一 agent
+# 从库不逐次刷盘、所在节点非正常关机后一律重建，和两个订单库一样（ADR-0032）。
+replicaDurability: relaxed
+# 库存和支付在这里：答复过成功的事务要先到从库（ADR-0048 的做法，ADR-0057）。
+semiSync:
+  enabled: true
+  timeoutMs: 1000
+serverIdBase: 1           # 序号 0 是 1，和本机 compose 的 mysql 一致；序号 1 是 2
+preferredNode: k3s-agent-2   # 序号 0 的卷本来就在这里（local-path 钉住的）；序号 1 被反亲和排到另一个 agent
 databases:
   - inventory_db
   - payment_db
@@ -26,6 +33,9 @@ mysqld:
 # 工作集涨到 1530 Mi，贴着上限（订单库在同一天被 OOMKilled 过，见 mysql-order-0.yaml）。设计文档 3b 第 6 节。
 resources:
   memory: 2560Mi
+  # 调度只按 2304Mi 算（ADR-0061）：每个节点三个实例一共让出 768Mi 的 requests。常驻内存现在是 0.8 到 1.75Gi；
+  # 2026-11-24 mysql-main 到过上限的 90%（正好是这个数），再往下调就会低于它到过的用量。
+  memoryRequest: 2304Mi
   # CPU requests 按实测定（2026-11-22，3b 的记录 round-8-cpu-requests.md 第 5 节；算法和为什么乘 0.9 见 deploy/cluster/services/gateway.yaml）：
   # 混合读写 1526 请求/秒时用 0.57 到 0.61 核。它是节点 CPU 满了之后的权重，要和服务的 requests 用同一个算法。
   cpu: 550m

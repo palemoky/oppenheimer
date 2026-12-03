@@ -100,6 +100,7 @@ start() {
 . "$ROOT/scripts/lib/sidecar.sh"
 sidecar_setup
 order_to_inventory="$SC_ORDER_INVENTORY"
+order_to_payment="$SC_ORDER_PAYMENT"
 payment_to_order="$SC_PAYMENT_ORDER"
 gateway_addrs="$SC_GATEWAY_ADDRS"
 
@@ -131,7 +132,7 @@ case "$ORDER_DBS" in
   exit 2
   ;;
 esac
-start order     8081 MYSQL_DSNS="$order_dsns" MYSQL_REPLICA_DSNS="$order_replica_dsns" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$order_to_inventory"
+start order     8081 MYSQL_DSNS="$order_dsns" MYSQL_REPLICA_DSNS="$order_replica_dsns" ARCHIVE_DSN="$(dsn order_archive_db)" WORKER_ID=2 INVENTORY_ADDR="$order_to_inventory" PAYMENT_ADDR="$order_to_payment"
 start payment   8083 MYSQL_DSN="$(dsn payment_db)"   WORKER_ID=3 ORDER_ADDR="$payment_to_order"
 # 商家维度的订单索引（ADR-0014）。两个索引库在单实例 mysql 上。
 start orderindex 8084 MYSQL_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_index_db_1)"

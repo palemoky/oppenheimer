@@ -38,6 +38,12 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
   value: {{ .Values.serverIdBase | quote }}
 - name: REPLICA_DURABILITY
   value: {{ .Values.replicaDurability | quote }}
+{{- if .Values.semiSync.enabled }}
+- name: SEMI_SYNC
+  value: "true"
+- name: SEMI_SYNC_TIMEOUT_MS
+  value: {{ .Values.semiSync.timeoutMs | quote }}
+{{- end }}
 {{- end -}}
 
 {{- define "mysql.secretEnv" -}}

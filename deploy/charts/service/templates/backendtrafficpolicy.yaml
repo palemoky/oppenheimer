@@ -21,6 +21,25 @@
 # （Envoy 的默认值是 1 小时）。空闲超时要短于上游自己关闭空闲连接的时间，否则入口会把请求发到上游正在关的连接上；
 # gateway 的 HTTP 服务不主动关空闲连接（pkg/app/http.go 没有设 IdleTimeout）。
 #
+# 连接超时和主动健康检查（B6 的 K4，2026-12-01；ADR-0054）。两个工作节点互相不通的那 5 分钟里，入口后面的两个
+# gateway 副本有一个“连得上但不通”（包被丢，不是被拒绝）。当时这里两样都没有配：连接超时是 Envoy 的默认 10 秒，
+# 分到那个副本的请求每个挂 10 秒，同时挂着的约 2850 个，超过 maxParallelRequests，入口溢出，连好的那一半也被拒绝
+# （一半端点不通，失败的是八成五）。
+#   timeout.tcp.connectTimeout  连不上多久算失败。1 秒：同一个集群里建连是毫秒级的，1 秒已经是故障；和本机手写的
+#                               边车（deploy/envoy/ 的 connect_timeout: 1s）、网格的 DestinationRule 是同一个数。
+#   healthCheck.active          入口自己每秒对每个副本的业务端口发 GET /healthz，连续 3 次不通就不再选它，通 1 次放回。
+#                               kubelet 的探针是从 Pod 所在的节点发的，分区时它照样通过，端点不会被摘；只有站在入口
+#                               这个位置上探才看得见“从这里到不了”。
+#   timeout.http.requestTimeout 一个请求从发给上游到收完响应最多多久，到了入口答 504。它管的是连接超时管不到的那种：
+#                               连接早就建好了、请求发出去之后对面不通了。要比上游自己的总时限长，让上游先答
+#                               （gateway 是 3 秒，这里 5 秒），否则客户端拿不到带原因码的响应。
+#   panicThreshold: 0           健康的副本少于一半时 Envoy 默认无视健康状态照常转发（1d 5.3 的坑 1），关掉。
+# 被动的摘除（healthCheck.passive）只配了“入口自己连不上”这一种（见下面 passive 那一段的注释）。按 5xx 计数的没有配：
+# gateway 在依赖坏了时答的带原因码的 503（降级）也是 5xx，订单库不在的时候两个副本会一起被摘掉，
+# 客户端拿到的从“503 加原因码”变成入口的裸 503。
+# 注意 1d 5.3 的坑 3：打开 splitExternalLocalOriginErrors 之后，路由超时（请求发出去了、等不到响应）不再触发摘除。
+# 这里要它摘的是连接超时，那一类归在 local origin 里；“挂住不答”的副本仍然只能靠主动检查。
+#
 # 不配重试：重试只有一层，在客户端（带幂等键），见 AGENTS.md 的重试规则。
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -39,9 +58,49 @@ spec:
     {{- with .Values.route.circuitBreaker.maxParallelRequests }}
     maxParallelRequests: {{ . }}
     {{- end }}
-  {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
+  {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.connectTimeout .Values.route.requestTimeout }}
   timeout:
+    {{- with .Values.route.connectTimeout }}
+    tcp:
+      connectTimeout: {{ . }}
+    {{- end }}
+    {{- if or .Values.route.circuitBreaker.connectionIdleTimeout .Values.route.requestTimeout }}
     http:
+      {{- with .Values.route.circuitBreaker.connectionIdleTimeout }}
       connectionIdleTimeout: {{ . }}
+      {{- end }}
+      {{- with .Values.route.requestTimeout }}
+      requestTimeout: {{ . }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  {{- with .Values.route.healthCheck }}
+  healthCheck:
+    panicThreshold: 0
+    active:
+      type: HTTP
+      http:
+        path: {{ required "route.healthCheck.path is required" .path }}
+        expectedStatuses: [200]
+      interval: {{ .interval | default "1s" }}
+      timeout: {{ .timeout | default "1s" }}
+      unhealthyThreshold: {{ .unhealthyThreshold | default 3 }}
+      healthyThreshold: {{ .healthyThreshold | default 1 }}
+    {{- with .localOriginFailures }}
+    # 被动的摘除，只按“入口自己连不上、连接被断”算（local origin），上游答回来的 5xx 不算（ADR-0054 的补充）。
+    # 为什么主动检查之外还要它：两个入口 Envoy 里只有带着入口地址的那个在接流量，另一个是待命的；
+    # Envoy 对没有走过流量的上游每 60 秒才探一次（no_traffic_interval，这里的 API 调不了）。地址漂到待命的那个之后，
+    # 它要等下一次探测才知道某个副本已经没了，这期间一半请求等到连接超时。2026-12-02 两次节点断电里是 15 到 60 秒。
+    # 被动的摘除看的是真实的请求：连续这么多次连不上就摘掉。
+    # consecutive5XxErrors 设成一个到不了的数：gateway 在依赖坏了时答的带原因码的 503 是上游答回来的，不能因此摘副本
+    #（当初不配被动摘除就是这个顾虑）。maxEjectionPercent 50：两个副本最多摘一个。
+    passive:
+      splitExternalLocalOriginErrors: true
+      consecutiveLocalOriginFailures: {{ . }}
+      consecutive5XxErrors: 100000000
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+    {{- end }}
   {{- end }}
 {{- end }}

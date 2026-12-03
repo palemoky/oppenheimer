@@ -1,5 +1,6 @@
 {{- $name := include "mysql.name" . -}}
 {{- $mem := .Values.resources.memory -}}
+{{- $memReq := default $mem .Values.resources.memoryRequest -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -26,8 +27,13 @@ spec:
       labels:
         {{- include "mysql.selectorLabels" . | nindent 8 }}
       annotations:
-        # 脚本和参数改了要滚动重启才生效。
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        # 只算 mysqld 启动时才读的两样：server.cnf（启动参数）和 run-mysqld.sh（入口脚本）。它们改了要滚动重启才生效。
+        # 其余的脚本（探针、status.sh、durability.sh、autoinc.sh、semisync.sh、init-replica.sh……）不算进来：
+        # 它们是挂进 Pod 的 ConfigMap 目录，改了之后 kubelet 约一分钟内换成新的，每次执行读的都是当时的文件，
+        # 不需要重启数据库。2026-12-01 以前算的是整个 ConfigMap，那天加两个脚本让五个 MySQL 的 Pod 全部重启了一轮，
+        # 单实例的 mysql-main 也在内。init-replica.sh 只在 Pod 启动时跑，下一次启动自然用新的。
+        {{- $cm := include (print $.Template.BasePath "/configmap.yaml") . | fromYaml }}
+        checksum/config: {{ printf "%s\n%s" (index $cm.data "server.cnf") (index $cm.data "run-mysqld.sh") | sha256sum }}
     spec:
       # 不要把 primaryOrdinal 放进 Pod 模板（包括环境变量和注解）：改它只应该改 Service，不能滚动重启主从。
       {{- with .Values.priorityClassName }}
@@ -44,6 +50,17 @@ spec:
         runAsUser: 999
         runAsGroup: 999
         fsGroup: 999
+        {{- with .Values.tcpKeepalive }}
+        # 这个 Pod 的网络命名空间里的 TCP keepalive（values.yaml 的 tcpKeepalive，ADR-0060）：
+        # mysqld 对客户端连接开着 SO_KEEPALIVE，参数用内核的。三项都在 Kubernetes 的安全 sysctl 名单里，不用在 kubelet 上放行。
+        sysctls:
+          - name: net.ipv4.tcp_keepalive_time
+            value: {{ .time | quote }}
+          - name: net.ipv4.tcp_keepalive_intvl
+            value: {{ .intvl | quote }}
+          - name: net.ipv4.tcp_keepalive_probes
+            value: {{ .probes | quote }}
+        {{- end }}
       affinity:
         nodeAffinity:
           {{- include "mysql.nodeAffinityRequired" . | nindent 10 }}
@@ -74,11 +91,11 @@ spec:
           env:
             {{- include "mysql.peerEnv" . | nindent 12 }}
             {{- include "mysql.secretEnv" . | nindent 12 }}
-          # 内存的 requests 等于 limits，和主容器一致（Pod 的 QoS 按所有容器算，init 容器也算在内）。
+          # 内存的 requests、limits 和主容器一致（Pod 的 QoS 按所有容器算，init 容器也算在内）。
           resources:
             requests:
               cpu: {{ .Values.resources.cpu }}
-              memory: {{ $mem }}
+              memory: {{ $memReq }}
             limits:
               memory: {{ $mem }}
           volumeMounts:
@@ -105,11 +122,12 @@ spec:
           ports:
             - name: mysql
               containerPort: 3306
-          # 内存 requests 等于 limits；CPU 只设 requests，不设 limits，避免被节流（设计文档 2b 的 6.1）。
+          # 内存 requests 默认等于 limits，设了 resources.memoryRequest 时用它（ADR-0061）；
+          # CPU 只设 requests，不设 limits，避免被节流（设计文档 2b 的 6.1）。
           resources:
             requests:
               cpu: {{ .Values.resources.cpu }}
-              memory: {{ $mem }}
+              memory: {{ $memReq }}
             limits:
               memory: {{ $mem }}
           # 崩溃恢复可能要几分钟，startup 最长给 10 分钟；它成功之前 liveness 不生效。
@@ -156,6 +174,14 @@ spec:
               - key: {{ base $path }}
                 path: {{ base $path }}
               {{- end }}
+        {{- with .Values.storage.tmpfs.sizeLimit }}
+        # 故障实验用：数据目录放在限了大小的 tmpfs 上（values.yaml 的 storage.tmpfs），名字和挂载点与卷模板一致。
+        - name: data
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ . | quote }}
+        {{- end }}
+{{- if not .Values.storage.tmpfs.sizeLimit }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -167,3 +193,4 @@ spec:
         resources:
           requests:
             storage: {{ .Values.storage.size }}
+{{- end }}

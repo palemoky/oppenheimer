@@ -227,6 +227,94 @@ func TestConcurrentWritersAndAppliers(t *testing.T) {
 	}
 }
 
+// 写入不停的时候，应用者的每一批也要很快做完，积压不能涨。
+//
+// 2026-12-02 在集群上查出来的（阶段 4 的 K6a，秒杀时 `apply pending` 每一轮都超时）：取行的加锁扫描
+// 扫到队尾遇到没提交的插入就等，等的时候后面又有新的插入，一直等到凑满一批，一批要“批大小 / 写入速率”秒；
+// 删行的语句在表的统计信息说“没几行”时走全表扫描，同样被队尾挡住，而且没有上限。
+// 改之前这个用例里一批要 3 秒以上（1000 行、每秒 300 行）。
+func TestAppliersKeepUpWithSteadyWrites(t *testing.T) {
+	const (
+		sku      = 1
+		rate     = 300                   // 每秒写入的增量行数
+		hold     = 15 * time.Millisecond // 写入的事务开着多久：集群上提交要等刷盘和半同步，队尾总有几个没提交的
+		writeFor = 4 * time.Second
+		// 一批的上限。正常是几毫秒到几十毫秒，留出带 -race 的 CI 的余量；追着队尾跑时是 3 秒以上。
+		slowBatch = 1500 * time.Millisecond
+	)
+	f := newFixture(t)
+	f.addSKU(t, sku, 1_000_000)
+	ctx := t.Context()
+
+	var (
+		stop     atomic.Bool
+		appliers sync.WaitGroup
+		slowest  atomic.Int64 // 纳秒
+	)
+	for range 2 {
+		appliers.Go(func() {
+			for !stop.Load() {
+				start := time.Now()
+				res, err := f.store.ApplyPending(ctx, apply.DefaultBatch, nil, start)
+				d := int64(time.Since(start))
+				for old := slowest.Load(); d > old; old = slowest.Load() {
+					if slowest.CompareAndSwap(old, d) {
+						break
+					}
+				}
+				if mysqlx.IsDeadlock(err) {
+					continue
+				}
+				if err != nil {
+					t.Errorf("apply: %v", err)
+					return
+				}
+				if res.Fetched < apply.DefaultBatch {
+					time.Sleep(apply.DefaultInterval)
+				}
+			}
+		})
+	}
+
+	var (
+		writers sync.WaitGroup
+		written atomic.Int64
+	)
+	tick := time.NewTicker(time.Second / rate)
+	defer tick.Stop()
+	for deadline := time.Now().Add(writeFor); time.Now().Before(deadline); {
+		<-tick.C
+		order := written.Add(1)
+		writers.Go(func() {
+			f.pend(ctx, t, func(tx *store.Tx) error {
+				if err := tx.PendReserve(ctx, order, sku, 1); err != nil {
+					return err
+				}
+				time.Sleep(hold)
+				return nil
+			})
+		})
+	}
+	// 写入刚停的这一刻看积压：跟得上的话只有队尾的几十行。
+	backlog := f.pendingRows(t)
+	writers.Wait()
+	stop.Store(true)
+	appliers.Wait()
+
+	if d := time.Duration(slowest.Load()); d > slowBatch {
+		t.Errorf("slowest ApplyPending took %v with writes at %d rows/s, want under %v: the locking scan is chasing the tail of the table", d, rate, slowBatch)
+	}
+	if backlog > rate {
+		t.Errorf("%d pending rows while writing at %d rows/s, want well under a second of writes", backlog, rate)
+	}
+	if err := f.applier(t, 500).Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a, r, s := f.raw(t, sku); a != 1_000_000-written.Load() || r != written.Load() || s != 0 {
+		t.Errorf("raw = %d/%d/%d after %d reservations of 1", a, r, s, written.Load())
+	}
+}
+
 // 取到的增量先后不全：一批里有释放（-n 预占），它的预占却不在这一批里，合计会让 reserved 变负。
 // 这不是超卖。应用者改用这个 SKU 的全部未应用增量重算，全部应用，不报卡住。
 //

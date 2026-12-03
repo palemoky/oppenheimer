@@ -24,7 +24,7 @@ const (
 	// 有积压时一轮里连着做，不等这个间隔。
 	DefaultInterval = 20 * time.Millisecond
 	// DefaultBatch 是一个事务最多应用的增量行数。一批的行在事务里是锁住的，太大会让事务变长；
-	// 太小则合并的倍数低。1000 行的一批在本机约几毫秒。
+	// 太小则合并的倍数低。1000 行的一批在本机约几毫秒（取行的扫描有上界，不等队尾新来的插入，见 store.ApplyPending）。
 	DefaultBatch = 1000
 	// DefaultStuckRetry 是多久重试一次卡住的 SKU。卡住要靠人修数据，不值得每轮都试。
 	DefaultStuckRetry = time.Second

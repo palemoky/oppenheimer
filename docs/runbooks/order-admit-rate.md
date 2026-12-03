@@ -6,7 +6,7 @@
 
 ## 这条告警在说什么
 
-`outcome="admitted"` 的 10 分钟速率，除以去掉业务上正常拒绝之后的全部受理请求（去掉 `insufficient_stock`、`purchase_limit_exceeded`、`duplicate`、`invalid_argument`、`sku_not_found`、`idempotency_key_reused`），小于“一小时前同一个比值”的一半；并且现在的受理请求速率不低于每秒 0.2 个；持续 10 分钟。去掉业务上正常的拒绝，大促时售罄变多就不会响。
+`outcome="admitted"` 的 3 分钟速率（一小时前的基线用 10 分钟的；`for` 是 2 分钟。2026-12-02 以前现在这一侧也是 10 分钟、`for` 10 分钟，下单全停时 14 分 40 秒才响，现在约 4 分钟），除以去掉业务上正常拒绝之后的全部受理请求（去掉 `insufficient_stock`、`purchase_limit_exceeded`、`duplicate`、`invalid_argument`、`sku_not_found`、`idempotency_key_reused`），小于“一小时前同一个比值”的一半；并且现在的受理请求速率不低于每秒 0.2 个；持续 10 分钟。去掉业务上正常的拒绝，大促时售罄变多就不会响。
 
 它和可用性 SLO 互补：这里连 429、409 之外的“非 5xx 的失败”也算，比如降级。一小时前没有流量时（探针停过、服务刚恢复的头一个小时）没有可比的基线，退回绝对的门槛：受理比例低于一半就算（2026-11-26 改的，之前这种时候不响）。
 

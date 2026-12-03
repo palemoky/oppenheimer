@@ -448,12 +448,15 @@ func (x *GetStockRequest) GetSkuId() int64 {
 }
 
 type GetStockResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SkuId         int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
-	Available     int64                  `protobuf:"varint,2,opt,name=available,proto3" json:"available,omitempty"`
-	Reserved      int64                  `protobuf:"varint,3,opt,name=reserved,proto3" json:"reserved,omitempty"`
-	Sold          int64                  `protobuf:"varint,4,opt,name=sold,proto3" json:"sold,omitempty"`
-	UnitPrice     *v1.Money              `protobuf:"bytes,5,opt,name=unit_price,json=unitPrice,proto3" json:"unit_price,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SkuId     int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	Available int64                  `protobuf:"varint,2,opt,name=available,proto3" json:"available,omitempty"`
+	Reserved  int64                  `protobuf:"varint,3,opt,name=reserved,proto3" json:"reserved,omitempty"`
+	Sold      int64                  `protobuf:"varint,4,opt,name=sold,proto3" json:"sold,omitempty"`
+	UnitPrice *v1.Money              `protobuf:"bytes,5,opt,name=unit_price,json=unitPrice,proto3" json:"unit_price,omitempty"`
+	// stale 为 true 表示这是上一次查到的数：库存的库这一刻不通，没有读到现在的（ADR-0059）。
+	// 只可能出现在展示用的查询上；下单、对账不读这个接口的数。
+	Stale         bool `protobuf:"varint,6,opt,name=stale,proto3" json:"stale,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -521,6 +524,13 @@ func (x *GetStockResponse) GetUnitPrice() *v1.Money {
 		return x.UnitPrice
 	}
 	return nil
+}
+
+func (x *GetStockResponse) GetStale() bool {
+	if x != nil {
+		return x.Stale
+	}
+	return false
 }
 
 type WarmUpRequest struct {
@@ -639,14 +649,15 @@ const file_oppenheimer_inventory_v1_inventory_proto_rawDesc = "" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\"\x11\n" +
 	"\x0fReleaseResponse\"(\n" +
 	"\x0fGetStockRequest\x12\x15\n" +
-	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\"\xb4\x01\n" +
+	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\"\xca\x01\n" +
 	"\x10GetStockResponse\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1c\n" +
 	"\tavailable\x18\x02 \x01(\x03R\tavailable\x12\x1a\n" +
 	"\breserved\x18\x03 \x01(\x03R\breserved\x12\x12\n" +
 	"\x04sold\x18\x04 \x01(\x03R\x04sold\x12;\n" +
 	"\n" +
-	"unit_price\x18\x05 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\"(\n" +
+	"unit_price\x18\x05 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x12\x14\n" +
+	"\x05stale\x18\x06 \x01(\bR\x05stale\"(\n" +
 	"\rWarmUpRequest\x12\x17\n" +
 	"\asku_ids\x18\x01 \x03(\x03R\x06skuIds\"*\n" +
 	"\x0eWarmUpResponse\x12\x18\n" +

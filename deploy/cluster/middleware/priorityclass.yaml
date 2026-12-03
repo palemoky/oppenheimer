@@ -1,5 +1,5 @@
 # 有状态中间件（MySQL、Redis、Kafka）的优先级，由 scripts/cluster/middleware.sh 在部署任何中间件之前建好。
-# 它们的内存 requests 等于 limits，但 CPU 不设 limits（避免被节流），QoS 是 Burstable 而不是 Guaranteed，
+# 它们的内存 requests 等于 limits（MySQL 从 2026-12-02 起略低于 limits，ADR-0061），CPU 不设 limits（避免被节流），QoS 是 Burstable 而不是 Guaranteed，
 # 驱逐的先后不能只靠 QoS 等级，所以再用优先级把它们排在业务服务之后：
 #   - 节点内存紧张时，kubelet 在用量都没超过 requests 的 Pod 里按优先级从低往高驱逐，业务服务先走；
 #   - 调度不下时，中间件的 Pod 可以抢占业务服务的 Pod（preemptionPolicy 用默认的 PreemptLowerPriority）。
