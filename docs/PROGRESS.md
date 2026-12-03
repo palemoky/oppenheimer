@@ -14,28 +14,25 @@
 | | |
 |---|---|
 | 阶段 | **6a（诊断 Agent 的评测）**。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6a`（从合了 PR #27 的 `main` 建的，`012eb1b`）。**这次会话的改动全部没有提交**（主人没有要求）；提交时只 add 自己的文件 |
+| 分支 | `phase-6a`，PR #28，推到了 `93b5411`（CI 全过）。之后的改动没有提交，清单在“上次做到哪”；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
-| 没做的 | 在 e2e 里走通一个场景、基线（都动集群，要先问主人）；判分器的一致率第一批（28 份）2026-12-03 过线（93%，只偏严不偏松，数在计划文件 6a 那一项下面），基线之后补标约 40 份再跑一次 |
+| 没做的 | 基线（动集群，要先问主人）；判分器的一致率在基线之后补标约 40 份再跑一次。判分器第一批（93%）和 e2e 里的走通 2026-12-03 做完了 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063，原来在分支上叫 0047）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-03 约 02:20 UTC。**
+**写于 2026-12-03 约 05:10 UTC。**
 
-- **PR #27 合了**，阶段 6 开始。6a 的九项设计主人 12-03 确认（判分模型他改成 `deepseek-flash`，只在低谷价调用）。
-- **评测怎么跑**（ADR-0062）：一次注入里，Mac mini 上并发跑“变体 × 3 遍”个诊断进程，扮成 Agent 的 ServiceAccount 访问集群；问什么、什么时候开始由流水线定；判分离线做、可以重做。命令都是 `agent eval <子命令>`，编排是 `scripts/cluster/agent-eval.sh`（`make agent-eval-build`、`agent-eval`、`agent-eval-status`）。
-- **分集**：开发集 20、留出集 8，在 `chaos/eval/split.json`（`scripts/cluster/agent-eval-split.sh --check` 能重算核对）。**留出集的 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读**，到 6b 结束才跑。
-- **`chaos/eval/` 主人盲测前不读**（写进了 `chaos/README.md`）。给主人的东西只能有场景编号和汇总的数。
-- **历史运行**：卷上的 86 次存到了 `chaos/eval/history/`（不入库）。能对上场景的报告 57 份，其中 29 份属于留出集，所以**参照标注只有 28 份**（`chaos/eval/labels/history-v1.jsonl`）。判分的提示词是对着这 28 份调的措辞，所以它们上面的一致率偏乐观；基线之后要从开发集的报告里再标约 40 份，那一批也过九成才信判分器。
-- **真实路径没有跑过的**：`agent-eval.sh` 只跑过 `--dry-run`；`diagnose` 没有对真的模型并发跑过；`judge` 没有调过真的模型。对集群只做过只读的验证（见计划文件 6a 那几项后面的备注）。
-- 实现时定下的几件事和已知的局限在设计 5.1（CPU 剖析排队、费用上限是松的等）。
-- 两个子 Agent 的 worktree 和分支都删了。
+- **判分器一致率的第一批过线**（04:34 UTC）：28 份里“命中 / 不是命中”93%，只偏严不偏松；同一份判两遍类别不同的约一成。数在[计划文件](plan/phase-6-agent.md) 6a“判分器先被评测”下面。已提交推送（`93b5411`，PR #28 的 CI 全过）。
+- **流水线在 `oppenheimer-e2e` 里走通了**（主人 12-03 同意；04:50 到 05:02 UTC，场景 s002，三个诊断进程并发）：注入、找运行号、提问、并发诊断、恢复、对账、`judge`、`report` 整条链都通，没有改脚本。e2e 那一套做完删了。过程和碰到的三件事在计划文件 6a“走通”那一项下面。
+- **三个 Dockerfile 漏了新模块**：`retrieval`、`services/location` 合进 `main` 之后，`deploy/docker/` 下三个 Dockerfile 的依赖层没有复制它们的 `go.mod`，镜像构建直接失败。本分支修了，**`main` 上还是坏的**，这个修正合回去之前别的分支构建镜像都会撞上。
+- **没有提交的**：三个 Dockerfile、`chaos/eval/variants/walkthrough-v1.json`、`docs/plan/phase-6-agent.md`、本文件、`docs/progress/phase-6.md`。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；参照标注只有 28 份（`chaos/eval/labels/history-v1.jsonl`），基线之后从开发集再标约 40 份。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
 
 ## 等主人定的
 
-1. **在 `oppenheimer-e2e` 里用一个第一档的场景走通流水线**（动集群：一次注入加恢复）。
-2. **基线**：开发集 20 个场景，变体清单 `chaos/eval/variants/baseline-v1.json`（A 现状、B 加一句背景、C 轮数 40，各 3 遍），约 10 小时稳态压测加 20 次注入。要排开 DeepSeek 的高峰价，可以分几段跑（脚本能续跑）。
+1. **基线**：开发集 20 个场景，变体清单 `chaos/eval/variants/baseline-v1.json`（A 现状、B 加一句背景、C 轮数 40，各 3 遍），约 10 小时稳态压测加 20 次注入，在 `oppenheimer` 上做。要排开 DeepSeek 的高峰价，可以分几段跑（脚本能续跑）。开跑前在计划文件里登记具体的分段和影响，再问主人。
+2. Dockerfile 的修正要不要单独先合进 `main`（现在在 `phase-6a` 上，没有提交）。
 
 主人已经定了的：
 
@@ -46,17 +43,14 @@
 
 ## 下一步
 
-1. （做完了，2026-12-03 04:34 UTC）判分器一致率的第一批过线，`judge` 可以用 v1 的提示词去判基线。重跑的命令（只调模型，高峰价时自己会拒绝；密钥从 `.env` 里取 `DEEPSEEK_API_KEY` 导出）：
-   `make agent-eval-build && tmp/agent-eval/agent eval agree -labels chaos/eval/labels/history-v1.jsonl -runs-dir chaos/eval/history/runs -out chaos/eval/agree/history-v1`
-   改 `internal/judge/prompt.md` 要升 `judge.Version` 并重跑。
-2. 主人同意后做“等主人定的”第 1 件，再做第 2 件（基线正式开跑前 `make down`，二进制先构建好）。
-3. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`，然后 `agent eval report`。
-4. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
-5. 盲测（推后）。
+1. 主人同意后跑基线。正式开跑前 `make down`、`make agent-eval-build`（压测跑着不能编译），备 SKU（从 13946 起），`make chaos-steady ARGS=start` 跑够 30 分钟。低谷价是 UTC 工作日 04:00 到 06:00、10:00 之后到次日 01:00，周末全天；每个场景开始时往后 30 分钟不能碰高峰，脚本自己会拒绝。密钥：`.env` 里的 `DEEPSEEK_API_KEY` 要导出到环境里（脚本不读 `.env`）。
+2. 基线跑完：`agent eval judge -pass-dir chaos/eval/runs/<pass>`，补标约 40 份再跑一次 `agree`（命令在计划文件），然后 `agent eval report`。判分器两遍不一致约一成，汇总时要处理（多判几遍取多数，或者算进误差）。
+3. 阶段 4 留下、要等下一次发压顺带做的（基线那 10 小时可以顺带）：量 A3；看应用者（`inventory_applier_duration_seconds` 等）；看订单库和 `mysql-main` 内存的基线；删 broker 的 Pod 时看还有没有连 `198.18.x.x`。做法在 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)。
+4. 盲测（推后）。
 
 ## 集群现在
 
-**2026-12-03 00:55 UTC 看的；02:14 UTC 只读地看过一眼：`oppenheimer` 里 21 个 Pod 在跑，没有新的告警。这次会话没有改集群。**
+**2026-12-03 00:55 UTC 看的；05:04 UTC 走通之后看过：`oppenheimer` 里 15 个 Pod 在跑（另有 7 个跑完的 Job），只有 Watchdog 在响。这次会话只动过 `oppenheimer-e2e`（起了一套、对 s002 注入一次、删了），`oppenheimer` 没有改；共用的中间件里 `e2e_*` 库、topic、键都清了。**
 
 - 三个节点 Ready（`k3s-agent-1` 15 GiB）。探针起着，压测停了，对账的两个 CronJob 恢复了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有告警在响（SLO 的中档、慢档燃烧告警可能还要响一阵）。没有进行中的故障实验。`kafka-dual-0` 12-02 13:17 起是新的 Pod（V4 删过三次）。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
@@ -117,6 +111,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [progress/phase-6.md](progress/phase-6.md) | 6a：2026-12-03 起每次会话的断点 |
 | [progress/phase-4.md](progress/phase-4.md) | 4a、4b：2026-11-24 到 12-02 每次会话的断点；“4b：B3 的准备”“4a 收尾”“Agent 的模型后端可换”“mysql-main 的内存”等分段记录 |
 | [progress/phase-3.md](progress/phase-3.md) | 3a 到 3e：3b 各轮压测、“3b 收尾”、3c 告警质量检查、3d、3e；“开发和操作搬到 Mac mini” |
 | [progress/phase-2.md](progress/phase-2.md) | “2a 做到哪”“2c 做到哪”“2d 做到哪” |
