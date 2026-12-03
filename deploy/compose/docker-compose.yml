@@ -408,6 +408,51 @@ services:
       timeout: 3s
       retries: 10
 
+  # 骑手位置索引专用的实例（location 服务，设计文档 10a 第 6 节）：不持久化，内存满了拒绝写入。
+  # 不放进 redis：它开着 AOF，每秒上万次的位置上报会拖慢库存闸门。
+  # 不放进 redis-cache：allkeys-lru 可能把一整个城市的位置键一次淘汰掉。
+  # 位置丢了不用恢复，骑手几秒内会重新报上来。
+  redis-geo:
+    image: redis:8.10.3
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - 127.0.0.1:${GEO_REDIS_PORT:-6381}:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 检索（runbook、复盘的正文、关键词索引、向量，设计文档 6b 检索）和 location 的 PostGIS 对比实现用。
+  # 镜像是自己构建的（官方镜像加 pgvector、PostGIS），第一次 up 时构建，约一分钟。
+  # 宿主机端口用 5433：5432 留给本机可能装着的 Postgres。
+  # 18 起官方镜像的数据目录是 /var/lib/postgresql/<大版本>/docker，卷挂在上一层。
+  postgres:
+    build:
+      context: ./postgres
+    image: oppenheimer/postgres:19.0-pgvector0.8.7-postgis3.7.0
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-oppenheimer}
+    ports:
+      - 127.0.0.1:${POSTGRES_PORT:-5433}:5432
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
   kafka:
     image: apache/kafka:4.4.0
     environment:
@@ -713,4 +758,5 @@ volumes:
   mysql-order-3-data:
   mysql-order-3-replica-data:
   redis-data:
+  postgres-data:
   kafka-data:

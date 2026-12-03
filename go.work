@@ -3,10 +3,12 @@ go 1.27
 use (
 	./api
 	./pkg
+	./retrieval
 	./services/agent
 	./services/cdc
 	./services/gateway
 	./services/inventory
+	./services/location
 	./services/order
 	./services/orderindex
 	./services/payment

@@ -1,0 +1,93 @@
+# 主人 2026-11-30 写的查询（原文在 ../owner-queries.txt，写的时候没有看 runbook）。
+# 编号是原文里的行号。相关的 runbook 是主会话标的，主人 2026-11-30 看过。
+#
+# 第 4、6、12 条起初没有能回答的 runbook，同日补了三份（go-runtime、mysql-locks、tcp-connection-states）后加进来。
+# 第 14、15 条（“这里为什么要这么设计，而不是用 xxx”“这里用 xxx 会不会更好”）留的是 xxx，没法标，没有进来；
+# 这一类问题的评测在 design.yaml。
+- id: o-01
+  type: symptom
+  author: owner
+  query: "帮我看下为什么下单变慢了"
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+    - source: docs/runbooks/node-resources.md
+- id: o-02
+  type: symptom
+  author: owner
+  query: "内存不断上涨，被OOM了，帮我排查下原因"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: o-03
+  type: alert
+  author: owner
+  query: "**SLOOrderCreateAvailabilityBurnMedium** [critical] slo=order_create_availability 帮我排查下这个告警"
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+- id: o-05
+  type: symptom
+  author: owner
+  query: "Kafka消息堆积了，帮我看下原因，以及当前应当如何处理"
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+    - source: docs/runbooks/order-backlog.md
+- id: o-07
+  type: symptom
+  author: owner
+  query: "Redis突然宕机，帮我排查下原因以及如何止血和修复"
+  relevant:
+    - source: docs/runbooks/redis-down.md
+- id: o-08
+  type: symptom
+  author: owner
+  query: "服务响应从今天早上开始变的很慢，帮我看下为什么"
+  relevant:
+    - source: docs/runbooks/node-resources.md
+    - source: docs/runbooks/slo-order-create-latency.md
+- id: o-09
+  type: symptom
+  author: owner
+  query: "发生了超卖和少卖，帮我排查一下原因"
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+    - source: docs/runbooks/recon-stock.md
+- id: o-10
+  type: symptom
+  author: owner
+  query: "帮我排查一下xxx的数据不一致问题"
+  relevant:
+    - source: docs/runbooks/recon.md
+    - source: docs/runbooks/recon-changes.md
+    - source: docs/runbooks/recon-stock.md
+    - source: docs/runbooks/payment-totals.md
+- id: o-11
+  type: symptom
+  author: owner
+  query: "xx容器总是被杀死"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: o-13
+  type: symptom
+  author: owner
+  query: "刚才从库宕机了，数据落后比较多，怎么重建？"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+    - source: docs/runbooks/node-reboot.md
+    - source: docs/runbooks/mysql-down.md
+- id: o-04
+  type: symptom
+  author: owner
+  query: "帮我看下xxx发生的协程死锁和泄露问题"
+  relevant:
+    - source: docs/runbooks/go-runtime.md
+- id: o-06
+  type: symptom
+  author: owner
+  query: "MySQL发生了死锁，帮我看下原因"
+  relevant:
+    - source: docs/runbooks/mysql-locks.md
+- id: o-12
+  type: symptom
+  author: owner
+  query: "现在服务端出现了大量的CLOSE_WAIT"
+  relevant:
+    - source: docs/runbooks/tcp-connection-states.md

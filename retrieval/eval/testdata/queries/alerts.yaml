@@ -1,0 +1,560 @@
+# A 类查询（告警名），由 `retrieval gen-alert-queries` 从 deploy/cluster/monitoring/rules 生成，不要手改。
+# 只当冒烟测试：告警触发的诊断按 runbook_url 直接取 runbook，不需要检索（设计文档 6b 检索第 2 节）。
+- id: a-AgentDiskLow
+  type: alert
+  author: generated
+  query: AgentDiskLow
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: a-AlertDeliveryStalled
+  type: alert
+  author: generated
+  query: AlertDeliveryStalled
+  relevant:
+    - source: docs/runbooks/alertmanager-notifications.md
+- id: a-BreakerOpen
+  type: alert
+  author: generated
+  query: BreakerOpen
+  relevant:
+    - source: docs/runbooks/breaker.md
+- id: a-CDCLagging
+  type: alert
+  author: generated
+  query: CDCLagging
+  relevant:
+    - source: docs/runbooks/cdc.md
+- id: a-CDCLaggingTooLong
+  type: alert
+  author: generated
+  query: CDCLaggingTooLong
+  relevant:
+    - source: docs/runbooks/cdc.md
+- id: a-CDCPipelineMissing
+  type: alert
+  author: generated
+  query: CDCPipelineMissing
+  relevant:
+    - source: docs/runbooks/cdc.md
+- id: a-ConsumerBlocked
+  type: alert
+  author: generated
+  query: ConsumerBlocked
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+- id: a-ConsumerBlockedTooLong
+  type: alert
+  author: generated
+  query: ConsumerBlockedTooLong
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+- id: a-ConsumerDeadLettered
+  type: alert
+  author: generated
+  query: ConsumerDeadLettered
+  relevant:
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: a-ConsumerNotConsuming
+  type: alert
+  author: generated
+  query: ConsumerNotConsuming
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+- id: a-ContainerMemoryNearLimit
+  type: alert
+  author: generated
+  query: ContainerMemoryNearLimit
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: a-ContainerOOMKilled
+  type: alert
+  author: generated
+  query: ContainerOOMKilled
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: a-DegradeSwitchLeftOff
+  type: alert
+  author: generated
+  query: DegradeSwitchLeftOff
+  relevant:
+    - source: docs/runbooks/degrade.md
+- id: a-DerivedDataCheckStalled
+  type: alert
+  author: generated
+  query: DerivedDataCheckStalled
+  relevant:
+    - source: docs/runbooks/recon-changes.md
+- id: a-DerivedDataLagging
+  type: alert
+  author: generated
+  query: DerivedDataLagging
+  relevant:
+    - source: docs/runbooks/recon-changes.md
+- id: a-DerivedDataMismatch
+  type: alert
+  author: generated
+  query: DerivedDataMismatch
+  relevant:
+    - source: docs/runbooks/recon-changes.md
+- id: a-IngressEnvoyOnServerNode
+  type: alert
+  author: generated
+  query: IngressEnvoyOnServerNode
+  relevant:
+    - source: docs/runbooks/ingress-placement.md
+- id: a-IngressGateway5xxHigh
+  type: alert
+  author: generated
+  query: IngressGateway5xxHigh
+  relevant:
+    - source: docs/runbooks/ingress-gateway-5xx.md
+- id: a-IngressRejectingRequests
+  type: alert
+  author: generated
+  query: IngressRejectingRequests
+  relevant:
+    - source: docs/runbooks/mesh-overflow.md
+- id: a-InventoryGateDrift
+  type: alert
+  author: generated
+  query: InventoryGateDrift
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+- id: a-InventoryOversellDetected
+  type: alert
+  author: generated
+  query: InventoryOversellDetected
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+- id: a-InventoryStockPendingBacklog
+  type: alert
+  author: generated
+  query: InventoryStockPendingBacklog
+  relevant:
+    - source: docs/runbooks/stock-pending-backlog.md
+- id: a-KafkaBrokerMissing
+  type: alert
+  author: generated
+  query: KafkaBrokerMissing
+  relevant:
+    - source: docs/runbooks/kafka-brokers.md
+- id: a-KafkaOperatorMetricsMissing
+  type: alert
+  author: generated
+  query: KafkaOperatorMetricsMissing
+  relevant:
+    - source: docs/runbooks/kafka-operator.md
+- id: a-KafkaOperatorNotReconciling
+  type: alert
+  author: generated
+  query: KafkaOperatorNotReconciling
+  relevant:
+    - source: docs/runbooks/kafka-operator.md
+- id: a-KafkaPartitionsOffline
+  type: alert
+  author: generated
+  query: KafkaPartitionsOffline
+  relevant:
+    - source: docs/runbooks/kafka-partitions.md
+- id: a-KafkaUnderReplicatedPartitions
+  type: alert
+  author: generated
+  query: KafkaUnderReplicatedPartitions
+  relevant:
+    - source: docs/runbooks/kafka-partitions.md
+- id: a-KedaHPAScalingInactive
+  type: alert
+  author: generated
+  query: KedaHPAScalingInactive
+  relevant:
+    - source: docs/runbooks/keda-scaling.md
+- id: a-KedaScalerErrors
+  type: alert
+  author: generated
+  query: KedaScalerErrors
+  relevant:
+    - source: docs/runbooks/keda-scaling.md
+- id: a-MeshConcurrencyLimitOverflow
+  type: alert
+  author: generated
+  query: MeshConcurrencyLimitOverflow
+  relevant:
+    - source: docs/runbooks/mesh-overflow.md
+- id: a-MeshEndpointEjected
+  type: alert
+  author: generated
+  query: MeshEndpointEjected
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+- id: a-MySQLBackupStale
+  type: alert
+  author: generated
+  query: MySQLBackupStale
+  relevant:
+    - source: docs/runbooks/mysql-backup.md
+- id: a-MySQLConnectionsHigh
+  type: alert
+  author: generated
+  query: MySQLConnectionsHigh
+  relevant:
+    - source: docs/runbooks/mysql-connections.md
+- id: a-MySQLDown
+  type: alert
+  author: generated
+  query: MySQLDown
+  relevant:
+    - source: docs/runbooks/mysql-down.md
+- id: a-MySQLReplicaIOThreadStopped
+  type: alert
+  author: generated
+  query: MySQLReplicaIOThreadStopped
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: a-MySQLReplicaLagHigh
+  type: alert
+  author: generated
+  query: MySQLReplicaLagHigh
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: a-MySQLReplicaMetricsMissing
+  type: alert
+  author: generated
+  query: MySQLReplicaMetricsMissing
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: a-MySQLReplicaSQLThreadStopped
+  type: alert
+  author: generated
+  query: MySQLReplicaSQLThreadStopped
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: a-NodeCPUHigh
+  type: alert
+  author: generated
+  query: NodeCPUHigh
+  relevant:
+    - source: docs/runbooks/node-resources.md
+- id: a-NodeRebooted
+  type: alert
+  author: generated
+  query: NodeRebooted
+  relevant:
+    - source: docs/runbooks/node-reboot.md
+- id: a-OrderAdmitRateDropped
+  type: alert
+  author: generated
+  query: OrderAdmitRateDropped
+  relevant:
+    - source: docs/runbooks/order-admit-rate.md
+- id: a-OrderBackpressureRejecting
+  type: alert
+  author: generated
+  query: OrderBackpressureRejecting
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+- id: a-OrderGateMemoryFull
+  type: alert
+  author: generated
+  query: OrderGateMemoryFull
+  relevant:
+    - source: docs/runbooks/order-gate-memory.md
+- id: a-OrderLandingBreakerOpen
+  type: alert
+  author: generated
+  query: OrderLandingBreakerOpen
+  relevant:
+    - source: docs/runbooks/breaker.md
+- id: a-OrderQueueNearWaitLimit
+  type: alert
+  author: generated
+  query: OrderQueueNearWaitLimit
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+- id: a-OrderReadBulkheadRejecting
+  type: alert
+  author: generated
+  query: OrderReadBulkheadRejecting
+  relevant:
+    - source: docs/runbooks/order-read-busy.md
+- id: a-OrderSubmitDeadLettered
+  type: alert
+  author: generated
+  query: OrderSubmitDeadLettered
+  relevant:
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: a-OtelCollectorExportFailing
+  type: alert
+  author: generated
+  query: OtelCollectorExportFailing
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: a-OtelCollectorExportQueueFull
+  type: alert
+  author: generated
+  query: OtelCollectorExportQueueFull
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: a-OtelCollectorRefusing
+  type: alert
+  author: generated
+  query: OtelCollectorRefusing
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: a-OtelGatewayDown
+  type: alert
+  author: generated
+  query: OtelGatewayDown
+  relevant:
+    - source: docs/runbooks/otel-collector.md
+- id: a-OutboxRelaySlow
+  type: alert
+  author: generated
+  query: OutboxRelaySlow
+  relevant:
+    - source: docs/runbooks/outbox.md
+- id: a-PaidOrdersNotLanding
+  type: alert
+  author: generated
+  query: PaidOrdersNotLanding
+  relevant:
+    - source: docs/runbooks/outbox.md
+- id: a-PaymentReplyOverdue
+  type: alert
+  author: generated
+  query: PaymentReplyOverdue
+  relevant:
+    - source: docs/runbooks/payment-totals.md
+- id: a-PaymentResultSlow
+  type: alert
+  author: generated
+  query: PaymentResultSlow
+  relevant:
+    - source: docs/runbooks/payment-backlog.md
+- id: a-PaymentTotalsCheckStalled
+  type: alert
+  author: generated
+  query: PaymentTotalsCheckStalled
+  relevant:
+    - source: docs/runbooks/payment-totals.md
+- id: a-PaymentTotalsMismatch
+  type: alert
+  author: generated
+  query: PaymentTotalsMismatch
+  relevant:
+    - source: docs/runbooks/payment-totals.md
+- id: a-ProbeFailing
+  type: alert
+  author: generated
+  query: ProbeFailing
+  relevant:
+    - source: docs/runbooks/probe.md
+- id: a-ProbeIncomplete
+  type: alert
+  author: generated
+  query: ProbeIncomplete
+  relevant:
+    - source: docs/runbooks/probe.md
+- id: a-ProbeNoData
+  type: alert
+  author: generated
+  query: ProbeNoData
+  relevant:
+    - source: docs/runbooks/probe.md
+- id: a-RateLimitFallingBack
+  type: alert
+  author: generated
+  query: RateLimitFallingBack
+  relevant:
+    - source: docs/runbooks/ratelimit-fallback.md
+- id: a-ReconDailySlow
+  type: alert
+  author: generated
+  query: ReconDailySlow
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: a-ReconFoundDifferences
+  type: alert
+  author: generated
+  query: ReconFoundDifferences
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: a-ReconNotRunning
+  type: alert
+  author: generated
+  query: ReconNotRunning
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: a-ReconRunFailed
+  type: alert
+  author: generated
+  query: ReconRunFailed
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: a-RedisClusterUnhealthy
+  type: alert
+  author: generated
+  query: RedisClusterUnhealthy
+  relevant:
+    - source: docs/runbooks/redis-cluster.md
+- id: a-RedisDown
+  type: alert
+  author: generated
+  query: RedisDown
+  relevant:
+    - source: docs/runbooks/redis-down.md
+- id: a-RedisGateMemoryCritical
+  type: alert
+  author: generated
+  query: RedisGateMemoryCritical
+  relevant:
+    - source: docs/runbooks/redis-gate-memory.md
+- id: a-RedisGateMemoryHigh
+  type: alert
+  author: generated
+  query: RedisGateMemoryHigh
+  relevant:
+    - source: docs/runbooks/redis-gate-memory.md
+- id: a-RedisReplicaLinkDown
+  type: alert
+  author: generated
+  query: RedisReplicaLinkDown
+  relevant:
+    - source: docs/runbooks/redis-replication.md
+- id: a-RedisSentinelBelowQuorum
+  type: alert
+  author: generated
+  query: RedisSentinelBelowQuorum
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+- id: a-RedisSentinelDown
+  type: alert
+  author: generated
+  query: RedisSentinelDown
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+- id: a-SLOOrderCreateAvailabilityBurnFast
+  type: alert
+  author: generated
+  query: SLOOrderCreateAvailabilityBurnFast
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+- id: a-SLOOrderCreateAvailabilityBurnMedium
+  type: alert
+  author: generated
+  query: SLOOrderCreateAvailabilityBurnMedium
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+- id: a-SLOOrderCreateAvailabilityBurnSlow
+  type: alert
+  author: generated
+  query: SLOOrderCreateAvailabilityBurnSlow
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+- id: a-SLOOrderCreateLatencyBurnFast
+  type: alert
+  author: generated
+  query: SLOOrderCreateLatencyBurnFast
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+- id: a-SLOOrderCreateLatencyBurnMedium
+  type: alert
+  author: generated
+  query: SLOOrderCreateLatencyBurnMedium
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+- id: a-SLOOrderCreateLatencyBurnSlow
+  type: alert
+  author: generated
+  query: SLOOrderCreateLatencyBurnSlow
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+- id: a-SLOOrderPayAvailabilityBurnFast
+  type: alert
+  author: generated
+  query: SLOOrderPayAvailabilityBurnFast
+  relevant:
+    - source: docs/runbooks/slo-order-pay-availability.md
+- id: a-SLOOrderPayAvailabilityBurnMedium
+  type: alert
+  author: generated
+  query: SLOOrderPayAvailabilityBurnMedium
+  relevant:
+    - source: docs/runbooks/slo-order-pay-availability.md
+- id: a-SLOOrderPayAvailabilityBurnSlow
+  type: alert
+  author: generated
+  query: SLOOrderPayAvailabilityBurnSlow
+  relevant:
+    - source: docs/runbooks/slo-order-pay-availability.md
+- id: a-SLOOrderPaymentDelayBurnFast
+  type: alert
+  author: generated
+  query: SLOOrderPaymentDelayBurnFast
+  relevant:
+    - source: docs/runbooks/slo-order-payment-delay.md
+- id: a-SLOOrderPaymentDelayBurnMedium
+  type: alert
+  author: generated
+  query: SLOOrderPaymentDelayBurnMedium
+  relevant:
+    - source: docs/runbooks/slo-order-payment-delay.md
+- id: a-SLOOrderPaymentDelayBurnSlow
+  type: alert
+  author: generated
+  query: SLOOrderPaymentDelayBurnSlow
+  relevant:
+    - source: docs/runbooks/slo-order-payment-delay.md
+- id: a-SLOOrderPersistDelayBurnFast
+  type: alert
+  author: generated
+  query: SLOOrderPersistDelayBurnFast
+  relevant:
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: a-SLOOrderPersistDelayBurnMedium
+  type: alert
+  author: generated
+  query: SLOOrderPersistDelayBurnMedium
+  relevant:
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: a-SLOOrderPersistDelayBurnSlow
+  type: alert
+  author: generated
+  query: SLOOrderPersistDelayBurnSlow
+  relevant:
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: a-ServerDiskCritical
+  type: alert
+  author: generated
+  query: ServerDiskCritical
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: a-ServerDiskLow
+  type: alert
+  author: generated
+  query: ServerDiskLow
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: a-ServiceMetricsMissing
+  type: alert
+  author: generated
+  query: ServiceMetricsMissing
+  relevant:
+    - source: docs/runbooks/service-metrics-missing.md
+- id: a-StockCheckStalled
+  type: alert
+  author: generated
+  query: StockCheckStalled
+  relevant:
+    - source: docs/runbooks/recon-stock.md
+- id: a-StockLedgerMismatch
+  type: alert
+  author: generated
+  query: StockLedgerMismatch
+  relevant:
+    - source: docs/runbooks/recon-stock.md
+- id: a-StockReservationsStuck
+  type: alert
+  author: generated
+  query: StockReservationsStuck
+  relevant:
+    - source: docs/runbooks/recon-stock.md

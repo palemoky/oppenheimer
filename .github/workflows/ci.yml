@@ -56,10 +56,13 @@ jobs:
     needs: detect
     if: needs.detect.outputs.modules != '[]'
     runs-on: ubuntu-latest
-    # 集成测试依赖 MySQL、Redis、Kafka，用和本机相同的 compose 文件启动（make up），
+    # 集成测试依赖 MySQL、Postgres、Redis、Kafka，用和本机相同的 compose 文件启动（make up），
     # 版本只在 deploy/compose 一处维护。每个测试自建临时库、随机 key 前缀和临时 topic。
     env:
       OPPENHEIMER_TEST_MYSQL_DSN: root:oppenheimer@tcp(127.0.0.1:3306)/
+      # Postgres（检索和 location 的 PostGIS 对比实现用）。这里的测试是直接 go test 跑的，不经过 Makefile，
+      # 所以 Makefile 导出的那个变量在这里要再写一遍；宿主机端口是 compose 里的 5433。
+      OPPENHEIMER_TEST_POSTGRES_DSN: postgres://postgres:oppenheimer@127.0.0.1:5433/
       OPPENHEIMER_TEST_REDIS_ADDR: 127.0.0.1:6379
       OPPENHEIMER_TEST_KAFKA_BROKERS: 127.0.0.1:9092
     strategy:
