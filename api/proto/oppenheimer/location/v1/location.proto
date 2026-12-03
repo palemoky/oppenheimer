@@ -1,0 +1,129 @@
+syntax = "proto3";
+
+package oppenheimer.location.v1;
+
+// LocationService 回答和位置有关的三类问题：附近有哪些门店、收货地址在不在门店的配送范围里、
+// 附近有哪些在线的骑手（设计文档 10a）。
+//
+// 所有接口共同的约定：
+//   - 坐标是 WGS84 的度。纬度不在 [-90, 90]、经度不在 [-180, 180] 以内，或者是 NaN、无穷，
+//     答 INVALID_ARGUMENT reason=INVALID_ARGUMENT。
+//   - 距离是球面直线距离（haversine），单位米，不是路网距离。
+//   - 半径查询的 radius_m 在 (0, 10000] 以内，limit 在 [1, 100] 以内，超出的答 INVALID_ARGUMENT。
+//     没有上限的半径查询等于全表扫描。
+service LocationService {
+  // NearbyStores 返回以给定坐标为圆心、radius_m 以内的门店，按距离升序，距离相同的按门店号升序。
+  // 恰好在半径上的门店算在内。
+  rpc NearbyStores(NearbyStoresRequest) returns (NearbyStoresResponse);
+
+  // CheckDelivery 判断一个坐标在不在门店的配送范围（一个多边形）里。落在边上算在范围内。
+  //
+  // 配送范围变更后最多 5 秒内，不同的副本可能给出不同的答案（设计文档 10a 第 5 节）。
+  //
+  // 错误：
+  //   NOT_FOUND  reason=STORE_NOT_FOUND  门店不存在，或者没有配送范围
+  rpc CheckDelivery(CheckDeliveryRequest) returns (CheckDeliveryResponse);
+
+  // ReportRiderLocation 上报骑手的位置。只保留最新的一个：reported_at 不比已有的新就丢掉，
+  // 所以重复和乱序的上报都是安全的，accepted 说明这一次有没有生效。
+  //
+  // 错误：
+  //   NOT_FOUND            reason=CITY_NOT_FOUND                city_id 不是已知的城市
+  //   FAILED_PRECONDITION  reason=RIDER_LOCATION_UNAVAILABLE    位置索引（Redis）不可用，降级
+  rpc ReportRiderLocation(ReportRiderLocationRequest) returns (ReportRiderLocationResponse);
+
+  // SetRiderOffline 让骑手下线，立刻从位置索引里去掉。骑手本来就不在线时也成功。
+  //
+  // 错误：
+  //   FAILED_PRECONDITION  reason=RIDER_LOCATION_UNAVAILABLE    位置索引（Redis）不可用，降级
+  rpc SetRiderOffline(SetRiderOfflineRequest) returns (SetRiderOfflineResponse);
+
+  // NearbyRiders 返回 radius_m 以内在线的骑手，按距离升序。超过 30 秒没有上报的骑手不算在线。
+  //
+  // 错误：
+  //   NOT_FOUND            reason=CITY_NOT_FOUND
+  //   FAILED_PRECONDITION  reason=RIDER_LOCATION_UNAVAILABLE    位置索引（Redis）不可用，降级
+  rpc NearbyRiders(NearbyRidersRequest) returns (NearbyRidersResponse);
+}
+
+// Point 是 WGS84 坐标，单位度。
+message Point {
+  double lat = 1;
+  double lng = 2;
+}
+
+message NearbyStoresRequest {
+  Point center = 1;
+  // 半径，米。(0, 10000]。
+  double radius_m = 2;
+  // 最多返回多少家。[1, 100]。
+  int32 limit = 3;
+}
+
+message StoreHit {
+  int64 store_id = 1;
+  int64 merchant_id = 2;
+  Point position = 3;
+  // 到查询点的球面距离，米。
+  double distance_m = 4;
+}
+
+message NearbyStoresResponse {
+  repeated StoreHit stores = 1;
+}
+
+message CheckDeliveryRequest {
+  int64 store_id = 1;
+  // 收货地址。
+  Point destination = 2;
+}
+
+message CheckDeliveryResponse {
+  bool deliverable = 1;
+  // 作出判断时用的配送范围的版本。排查“为什么这一单被接了”时对得上是哪一版范围。
+  int64 zone_version = 2;
+}
+
+message ReportRiderLocationRequest {
+  int64 rider_id = 1;
+  // 骑手所在的城市。位置索引按城市分键，调用方（骑手端的接入层）从骑手的资料里带上它，
+  // 上报这条每秒上万次的路径不为了它去查数据库。
+  int32 city_id = 2;
+  Point position = 3;
+  // 骑手端采到这个位置的时间，Unix 毫秒。用来丢掉乱序和重复的上报，也是判断在线的依据。
+  int64 reported_at_ms = 4;
+}
+
+message ReportRiderLocationResponse {
+  // false：已有一个时间戳不比这次旧的位置，这次上报被丢掉了。
+  bool accepted = 1;
+}
+
+message SetRiderOfflineRequest {
+  int64 rider_id = 1;
+  int32 city_id = 2;
+}
+
+message SetRiderOfflineResponse {}
+
+message NearbyRidersRequest {
+  int32 city_id = 1;
+  Point center = 2;
+  // 半径，米。(0, 10000]。
+  double radius_m = 3;
+  // 最多返回多少名。[1, 100]。
+  int32 limit = 4;
+}
+
+message RiderHit {
+  int64 rider_id = 1;
+  Point position = 2;
+  // 到查询点的球面距离，米。
+  double distance_m = 3;
+  // 这个位置的上报时间，Unix 毫秒。
+  int64 reported_at_ms = 4;
+}
+
+message NearbyRidersResponse {
+  repeated RiderHit riders = 1;
+}

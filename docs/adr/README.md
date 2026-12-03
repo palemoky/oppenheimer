@@ -72,7 +72,8 @@
 | [0043](0043-shard-read-degrade.md) | 一个订单库的主库不通时，它上面的查询答降级错误而不是 5xx：读的时限比调用方边车的路由超时短、失败答 `ORDER_SHARD_UNAVAILABLE`、每个库一个熔断器；否则流量低时调用方会把整个 order 摘掉 | 已采纳 |
 | [0044](0044-submit-partitions-follow-shards.md) | 落库消息的分区跟着订单库走（`分区 = slot % 分区数`）：一个订单库不可用时，原地重试的消息只卡住它自己的分区，另一个库的落库和受理不受牵连；2026-11-30 起支付结果、延迟关单两个 topic 也这样分 | 已采纳 |
 | [0045](0045-app-account-connection-cap.md) | 应用账号 `app` 的连接数设上限（`max_connections − 20`）：应用把连接顶满时撞到的是账号的上限（1226），exporter、复制和人还连得上，`MySQLConnectionsHigh` 才看得见；没选每个服务一个账号 | 已采纳 |
-| [0047](0047-inventory-db-unavailable-is-degraded.md) | inventory 唯一的库连不上时答降级错误 `INVENTORY_UNAVAILABLE` 而不是 `INTERNAL`：两个副本一样坏时摘除没有地方可挪流量，只会在库恢复后多挡 30 秒（实测库停 12 秒、业务失败 50 秒）；光改错误码不够（连着旧 Pod 的连接是挂住的，边车先超时），要自己设比边车短的时限加熔断器，改完实测不再被摘除；0046 在分支 `phase-10a` 上 | 已采纳 |
+| [0046](0046-spatial-index.md) | 附近的门店用 GeoHash 前缀查 MySQL（中心格加周围 8 格，再按距离过滤），骑手的位置用单独的不持久化 Redis 上的 GEO 加一个记上报时间的有序集合；MySQL 空间索引、H3、门店放 Redis GEO 只做对比，S2 不做 | 已采纳 |
+| [0047](0047-inventory-db-unavailable-is-degraded.md) | inventory 唯一的库连不上时答降级错误 `INVENTORY_UNAVAILABLE` 而不是 `INTERNAL`：两个副本一样坏时摘除没有地方可挪流量，只会在库恢复后多挡 30 秒（实测库停 12 秒、业务失败 50 秒）；光改错误码不够（连着旧 Pod 的连接是挂住的，边车先超时），要自己设比边车短的时限加熔断器，改完实测不再被摘除 | 已采纳 |
 | [0048](0048-semi-sync-replication.md) | 两个订单库开半同步复制（`AFTER_SYNC`），从库 1 秒不应答退回异步并告警：只有一个从库，不退回等于把可用性砍半；开关跟着角色走；从库落盘放松、两处同时出事不管 | 已采纳，没有上线 |
 | [0049](0049-check-payment-before-closing.md) | 超时关单前先问支付服务：有成功的支付就按它走一遍处理支付结果的逻辑（幂等），订单变成已支付；问不到就不关。起因是切换演练里“已支付”的事务丢了、订单被超时关单 | 已采纳，没有上线 |
 | [0050](0050-staggered-auto-increment.md) | 一主一从的 MySQL 按序号错开自增步长（步长 2，序号 0 发奇数、序号 1 发偶数）：主库换人之后新主库发的号不和旧主库没复制出去的撞；没选把 outbox 主键换成发号器的号 | 已采纳，没有上线 |
