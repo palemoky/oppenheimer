@@ -21,21 +21,22 @@
 
 ## 上次做到哪
 
-**写于 2026-12-03 约 01:05 UTC。** 这次只动了文档，没有动集群，没有跑测试。
+**写于 2026-12-03 约 01:35 UTC。**
 
-- **故障速查手册写了第一版**：[runbooks/symptoms.md](runbooks/symptoms.md)，按现象查（错误码、几条告警的组合、落库停住、恢复时碰到的、会被骗的信号、多久才有通知）。只用了 T1 到 T6、K1 到 K9、V1 到 V8 的结果，没有读 `chaos/scenarios/`，主人盲测前可以读。留给盲测的 24 类在最后一节是空的，盲测复盘之后补。
-  - 做法：两个 Sonnet 子 Agent 按行号把计划文件的结果提炼成摘要，主会话写。**摘要没有逐条对回计划文件**，只抽查了二十来个日志原文和名字（都对得上）；手册里的数字用之前以计划文件为准。
-- **计划里另外三项没勾的旧项读过了，都没有动**：3c 的告警验证剩下的几条要新的注入；闸门 Redis 卡顿的 b 部分没有新数据；阶段 6 的评测属于阶段 6。
-- 改了三个文件（`runbooks/symptoms.md` 新增，`runbooks/README.md`、`plan/phase-4-chaos.md` 各加一处链接），加上本文件和 `progress/phase-4.md`，**都没有提交**。`phase-4d` 上之前的提交仍然没有推送。
+- **故障速查手册第一版**：[runbooks/symptoms.md](runbooks/symptoms.md)，只用了 T1 到 T6、K1 到 K9、V1 到 V8 的结果（子 Agent 提炼的摘要没有逐条对回计划文件，数字以计划文件为准），盲测前可以读；留给盲测的 24 类是空的。已提交并推送（`02db003`），PR #27 的 CI 全过。
+- **3c 留下的告警验证盘点了一遍**（从 Prometheus 查的，表在[计划文件](plan/phase-4-chaos.md)“3c 留下的告警验证”的“2026-12-03 盘点”）：大部分在 B5、B6 里真实响过了，剩三件，登记成 A1、A2、A3。
+- **A1 做了：在 `oppenheimer-e2e` 里造了一次真的超卖**，`InventoryOversellDetected` 的规则副本响了（“从无到有”那一半是通的）。碰到的坑：e2e 的服务不把指标发给集群的 Collector，要先改导出地址。卡住的 SKU 在 e2e 里会自己解开（5 秒关单），长期运行那一套不会。做法写进了 [inventory-anomaly.md](runbooks/inventory-anomaly.md)。e2e 那一套删了，规则副本删了，静默 `env=e2e` 03:20 UTC 前后自己到期。
+- 都提交并推送了（`phase-4d`，PR #27）。
 
 ## 等主人定的
 
-- **这次的文档改动要不要提交；`phase-4d` 上的提交要不要推送**（PR #27）。
-- **3c 留下的告警验证**（`DerivedDataCheckStalled`、超卖、`RateLimitFallingBack` 等没有真实触发过的几条）：要不要专门做注入来验，还是留到盲测时顺带看。
-- **`s028` 现在症状很轻**（前 15 分钟几乎没有 5xx）：还留不留在盲测的候选里、要不要把上限调得更小，等盲测之前再定。
+现在没有。
 
 主人已经定了的（2026-12-02、12-03）：
 
+- **3c 留下的 A2（`recon-changes` 的从库目标）不做；A3（量常驻核对的开销）等下一次本来就要发压时顺带量**（12-03）。
+- **K1、K3、K4 之后新写的四条告警（`KubeAPIDown`、`NodeMemoryAvailable*`、`CrossNodeLinksDown`）这次不重验**（12-03）。
+- **`s028` 不留在盲测的候选里**（12-03）。它的 `scenario.yaml` 本来就没有 `blind: yes`，抽不到，不用改文件。
 - **首选 leader 选举那两三秒不处理**（12-03），每次 broker 重启后约 20 到 30 个可重试的 503 是已知行为。
 - **DNS 的假地址在路由器上改**（12-03），不动 CoreDNS。
 - **盲测暂时先不做**；清单里剩下的 24 项类别**留给盲测**，不由主会话写掉（[plan-changes](progress/plan-changes.md)）。
@@ -45,6 +46,7 @@
 
 ## 下一步
 
+0. 下一次发压时顺带量 A3：三个常驻核对开着和缩到 0 各一段，中间手工起一次全量对账，比数据库 CPU 和延迟（做法在计划文件“3c 留下的告警验证”的 A3）。
 1. 下一次有秒杀的压测时看应用者（`inventory_applier_duration_seconds`、`inventory_stock_pending_backlog`、日志里的 `apply pending`），这是 `ApplyPending` 的修改没验的那一半。
 2. 看订单库和 `mysql-main` 内存的基线：六个 MySQL 实例 2026-12-02 23:42 到 23:45 UTC 又重启了一次（V7 上线），基线从那之后重新算。
 3. 下一次删 broker 的 Pod 时顺带看别的 broker 的日志里还有没有连 `198.18.x.x`（DNS 那一条没验的一半）。
