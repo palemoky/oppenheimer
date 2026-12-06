@@ -13,7 +13,7 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 之前的代码都写完了，**R1 正在跑**（12-06 05:52 UTC 起，一口气，无人值守，预计 16:00 到 19:00 UTC 结束）。设计（主人 12-06 确认）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 之前的代码都写完了，**R1 正在跑**（12-06，无人值守；07:10 UTC 停电打断过一次，09:19 UTC 续跑，预计 16:00 到 18:00 UTC 结束）。设计（主人 12-06 确认）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
 | 分支 | `phase-6b` 推上去了，PR #31（基于 `main`），12-06 的四个提交到 `599b982`，之后还有记录 R1 准备情况的文档提交；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
 | 没做的 | R1 的判分和汇总（等它跑完）；R1 之后的工具（Tempo 等）没有动；6a 留下的主人抽查判分器推后到跑留出集之前 |
@@ -27,8 +27,9 @@
 - **评测这边的四处写完了**：注入前的闸（`residual.json`）、Loki 的并发排队、pending 的告警多等、成对的置换检验；另有“没有故障”的对照场景（`c001`、`c002`，答案在 `chaos/eval/controls/`）和按残留分层的汇总表。
 - **Agent 这边的四样写完了**，都做成变体清单里的开关，线上的行为没有变：运维备注（`ops_notes`）、开场的概况（`brief`，`internal/brief`）、轮数提示（`turn_notice`）、提示词 v2（`chaos/eval/variants/system-v2.md`）。R1 的变体清单是 `chaos/eval/variants/r1-v1.json`。
 - **验证**：`make lint test MODULES=$PWD/services/agent` 通过（0 问题，17 个包）。在空闲的集群上用 `c001` 只读地走通了编排、判分、汇总（`chaos/eval/runs/smoke-6b-3/`，两个参赛者，约 5 美分）；走通时修了一处（脚本没有把清单引用的提示词文件复制到这一轮的目录）。实现时定下的、和设计不一样的、**没有在真集群上验过的路径**都在设计 5.1。
-- **R1 正在跑**（主人 12-06 同意，并提出趁周末的低谷价当天一口气跑完）：05:52 UTC 起的后台进程（04:16 那一次在对照场景之后自己停了，见下一条），不依赖会话，`tmp/agent-eval/r1-launch.sh all`，进程号 `tmp/agent-eval/r1-all-launch.pid`，日志 `tmp/agent-eval/r1-nightall-launch.log`。14 小时稳态压测、40 个 SKU（14066 到 14105），22 项（两个对照加 20 个场景），预计 16:00 到 19:00 UTC 结束，跑完自己停压测。**跑的期间本机不跑测试、lint、构建。** 做法、顺序、怎么放弃在计划文件 6b“R1”那一项最后一段。
+- **R1 正在跑**（主人 12-06 同意，并提出趁周末的低谷价当天一口气跑完）：09:19 UTC 起的后台进程（第三次起：04:16 那一次被 Loki 的 OOM 打断，05:52 那一次做完三项后被停电打断，见下两条），不依赖会话，`tmp/agent-eval/r1-launch.sh all`，进程号 `tmp/agent-eval/r1-all-launch.pid`，日志 `tmp/agent-eval/r1-nightall-launch.log`。14 小时稳态压测、40 个 SKU（14106 到 14145），22 项里前三项（`c001`、`s030`、`s022`）停电前已做完，预计 16:00 到 18:00 UTC 结束，跑完自己停压测。**跑的期间本机不跑测试、lint、构建。** 做法、顺序、怎么放弃在计划文件 6b“R1”那一项最后一段。
 - **R1 第一次开跑时 Loki 被 Agent 的日志查询撑到 OOM**（基线那天也有过两次，当时没发现）。改了三处：Loki 单次查询最多读 1 GB、时限 30 秒、内存 3Gi（主人定的）；`loki_query` 拒绝不带分组的 `unwrap`（重放时发现只改 Loki 不够）。原因和量出来的数在[设计 6b 的 5.2](design/6b-agent-iteration.md)。被污染的那一轮在 `chaos/eval/runs/r1-v1-aborted-loki-oom`，不进统计。
+- **12-06 07:10 UTC 停电**（集群三台和发压机一起，非正常关机，08:24 开机）。处理完了：三个 MySQL 从库重建（主人同意）、cdc 两条管道重做全量、`redis-gate-0` 的坏 AOF 挪开后重新同步、全量对账差异 0。经过在 [node-reboot.md 的“历史”](runbooks/node-reboot.md)。
 - **三个 MySQL 备份的 CronJob 在 R1 期间是暂停的**（启动脚本做的，退出时自己恢复）。那个进程要是被强杀或者机器重启了，要手工恢复，命令在计划文件同一段。
 - 开跑前手工补了三份 MySQL 备份、手工跑了一次全量对账（差异 0，12-06 的从库重建和 cdc 全量重做到这里核对完了），停机留下的告警都消了。
 - 怎么分的工：评测侧的 Go 改动和概况包各一个 Opus 子 Agent，脚本和清单一个 Sonnet 子 Agent，都直接在这个工作区里做（改动没有提交，开不了 worktree），目录不重叠；循环、变体清单、命令行的接线、提示词是主会话写的。三份都读过 diff 验收了。
@@ -59,7 +60,7 @@
 1. **R1 跑完之后先核对（新会话从这里开始）**：
    - `grep launch: tmp/agent-eval/r1-nightall-launch.log | tail`（最后应该是 `done rc=0`）、`scripts/cluster/agent-eval.sh status --pass r1-v1`（22 项都是 `recovered`、没有 `problems`）、`scripts/cluster/chaos-run.sh status`（没有进行中的运行）、压测停了（`pgrep -x k6` 没有）。
    - **备份的 CronJob 恢复了没有**：`kubectl -n mysql get cronjob`，三个的 SUSPEND 都应该是 False；运维备注删了没有：`kubectl -n monitoring get cm agent-ops-notes -o yaml`（`data` 里没有 `steady-load`）。
-   - 还在跑的话不要在本机构建和跑测试；日志里 `c001` 之后有一行 Loki 的超时率和闸的用时；另看 Loki 有没有再重启（`kubectl -n monitoring get pod loki-0`，05:42 UTC 之后应该没有新的）。中途停了的（`abort`）看原因，剩下的场景可以用同一个轮名续跑：`scripts/cluster/agent-eval.sh run --pass r1-v1 --variants chaos/eval/variants/r1-v1.json <剩下的场景>`（压测要在跑并且预热够）。
+   - 还在跑的话不要在本机构建和跑测试；日志里 `c001` 之后有一行 Loki 的超时率和闸的用时；另看 Loki 有没有再重启（`kubectl -n monitoring get pod loki-0`，停电重启之后它的重启次数是 2，不应该再涨）。中途停了的（`abort`）看原因，剩下的场景可以用同一个轮名续跑：`scripts/cluster/agent-eval.sh run --pass r1-v1 --variants chaos/eval/variants/r1-v1.json <剩下的场景>`（压测要在跑并且预热够）。
    - 12-06 晚上的定时任务（备份 19:00 到 20:00 UTC、`recon-daily` 21:30）照常；12-07 看一眼 `scripts/cluster/monitoring.sh alerts` 应该只剩 Watchdog（SLO 的慢档可能还要几小时）。
 2. **R1 的判分和汇总**：`agent eval judge -pass-dir chaos/eval/runs/r1-v1`、`agent eval report`（低谷价：周一到周五 UTC 01:00 到 04:00、06:00 到 10:00 是高峰），结果写在计划文件 R1 那一项下面；按设计第 3 节“读结果的规矩”读，主要看 K 对 A 的成对检验，不看了数再改口径。同时看设计 5.1 最后一条列的那几条第一次在真集群上走的路径（闸等到干净、pending 多等、soak）有没有出岔子、`residual.json` 里有多少个不干净的。之后照设计第 2 节第三步核对补工具的次序。阶段 4 留下的四件这一轮没有顺带做。
 3. 阶段 4 留下、要等发压顺带做的四件（量 A3 等，见 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)）基线时没有顺带做；Prometheus 里那 6 小时的数据还在不在要先看（保留期），能回看的回看，其余等下一次发压。R1 没有顺带做，等下一次发压。
@@ -68,16 +69,16 @@
 
 ## 集群现在
 
-**2026-12-06 约 05:55 UTC 看的。R1 正在跑：稳态压测 05:52 UTC 起（最长 14 小时），会有 20 次故障注入，三个备份的 CronJob 暂停着。下面写的是 R1 之外的状态。**
+**2026-12-06 约 09:20 UTC 看的（停电恢复之后）。R1 正在跑：稳态压测 09:19 UTC 起（最长 14 小时），会有 20 次故障注入，三个备份的 CronJob 暂停着。下面写的是 R1 之外的状态。**
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：04:16 UTC 只剩 Watchdog（停机留下的那几条在手工补了备份和全量对账之后都恢复了）。R1 期间会有注入带来的告警，SLO 的慢档可能在 R1 结束后再响几小时。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON（12-06 手工恢复的）。`mysql-order-0-1` 的盘是 12-06 新 CLONE 的。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-06 04:08 到 04:11 UTC 手工补的三份。
-- **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-06 04:08 到 04:11 UTC 手工补的三份。
+- **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **SKU 下次从 14106 起**（13986 到 14105 是 R1 的三次起压测用的）。
+- **SKU 下次从 14146 起**（13986 到 14145 是 R1 的四次起压测用的）。
 - `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
 - Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
