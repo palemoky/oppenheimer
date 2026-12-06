@@ -527,3 +527,122 @@ func TestRunGivesToolsScopeStepAndTimeout(t *testing.T) {
 		t.Errorf("raw files = %v, want s1.pb.gz", rec.raw)
 	}
 }
+
+func TestRunBriefSectionsAreCitableSteps(t *testing.T) {
+	s := &scripted{replies: []func(llm.Turn) (*llm.Reply, error){
+		// 第一轮就引用概况的一节交报告；引用没查到的那一节要被打回。
+		calls(call("t1", report.ToolName, reportInput("b1", "b2"))),
+		calls(call("t2", report.ToolName, reportInput("b1"))),
+	}}
+	r := newRunner(t, s)
+	r.Brief = func(context.Context) []BriefSection {
+		return []BriefSection{
+			{Title: "Alerts", Text: "none firing", Raw: []byte("raw-alerts")},
+			{Title: "Pods", Text: "prometheus did not answer", Failed: true},
+		}
+	}
+	rec := &memRecorder{}
+	res := r.Run(t.Context(), "why", rec)
+
+	if res.Outcome != OutcomeReported || res.Unverified {
+		t.Fatalf("outcome = %s, unverified = %v", res.Outcome, res.Unverified)
+	}
+	first := s.turns[0].Text
+	for _, want := range []string{"why\n\nSystem overview", "[b1] Alerts\nnone firing", "[b2] Pods\nprometheus did not answer", "not complete"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first turn lacks %q:\n%s", want, first)
+		}
+	}
+	if !strings.Contains(s.turns[1].Results[0].Content, `cites step "b2", which returned an error`) {
+		t.Errorf("rejection = %q", s.turns[1].Results[0].Content)
+	}
+	if got := res.Steps["b1"]; got.Tool != BriefTool || got.Failed || got.Text != "none firing" {
+		t.Errorf("step b1 = %+v", got)
+	}
+	if res.Calls[BriefTool][CallOK] != 1 || res.Calls[BriefTool][CallError] != 1 {
+		t.Errorf("calls = %v", res.Calls)
+	}
+	if string(rec.raw["b1.txt"]) != "raw-alerts" || rec.count("tool_call") != 2 {
+		t.Errorf("raw = %q, events = %v", rec.raw["b1.txt"], rec.kinds)
+	}
+}
+
+func TestRunBriefWithNoSectionsLeavesQuestionAlone(t *testing.T) {
+	s := &scripted{replies: []func(llm.Turn) (*llm.Reply, error){
+		calls(call("t1", "a", `{}`), call("t2", report.ToolName, reportInput("s1"))),
+	}}
+	r := newRunner(t, s, &fakeTool{name: "a"})
+	r.Brief = func(context.Context) []BriefSection { return nil }
+	if res := r.Run(t.Context(), "q", &memRecorder{}); res.Outcome != OutcomeReported {
+		t.Fatalf("outcome = %s", res.Outcome)
+	}
+	if s.turns[0].Text != "q" {
+		t.Errorf("first turn = %q", s.turns[0].Text)
+	}
+}
+
+func TestRunTurnNotice(t *testing.T) {
+	a := &fakeTool{name: "a"}
+	s := &scripted{replies: []func(llm.Turn) (*llm.Reply, error){
+		calls(call("t1", "a", `{}`)),
+		calls(call("t2", "a", `{}`)),
+		calls(call("t3", "a", `{}`)),
+		calls(call("t4", report.ToolName, reportInput("s1"))),
+	}}
+	r := newRunner(t, s, a)
+	r.Limits.MaxTurns = 5
+	r.TurnNotice = true
+	if res := r.Run(t.Context(), "q", &memRecorder{}); res.Outcome != OutcomeReported {
+		t.Fatalf("outcome = %s", res.Outcome)
+	}
+	// 问题那一轮不带；之后每一轮的工具结果后面带一行，剩 3 轮以内时多一句收尾的提醒。
+	if s.turns[0].Text != "q" {
+		t.Errorf("first turn = %q", s.turns[0].Text)
+	}
+	if got := s.turns[1].Text; got != "[Turn budget: 1 of 5 turns used, 4 left.]" {
+		t.Errorf("turn 2 notice = %q", got)
+	}
+	if got := s.turns[2].Text; !strings.HasPrefix(got, "[Turn budget: 2 of 5 turns used, 3 left.] Do not open new lines") {
+		t.Errorf("turn 3 notice = %q", got)
+	}
+	if len(s.turns[3].Results) != 1 {
+		t.Errorf("turn 4 = %+v", s.turns[3])
+	}
+}
+
+func TestRunTurnNoticeGivesWayToWrapUp(t *testing.T) {
+	s := &scripted{replies: []func(llm.Turn) (*llm.Reply, error){
+		calls(call("t1", "a", `{}`)),
+		calls(call("t2", report.ToolName, reportInput("s1"))),
+	}}
+	r := newRunner(t, s, &fakeTool{name: "a"})
+	r.Limits.MaxTurns = 1
+	r.TurnNotice = true
+	res := r.Run(t.Context(), "q", &memRecorder{})
+	if res.Outcome != OutcomeReportedTruncated {
+		t.Fatalf("outcome = %s", res.Outcome)
+	}
+	// 撞到上限的那一轮：两段都在，收尾的说明在后。
+	got := s.turns[1].Text
+	if !strings.Contains(got, "0 left") || !strings.HasSuffix(got, wrapUpNotice(LimitTurns)) {
+		t.Errorf("wrap-up turn = %q", got)
+	}
+}
+
+func TestRunToolReportsItsOwnTimeout(t *testing.T) {
+	slow := &fakeTool{name: "a", fn: func(context.Context, jsontext.Value) (tool.Result, error) {
+		return tool.Result{}, fmt.Errorf("loki: %w", &tool.TimeoutError{After: 15 * time.Second})
+	}}
+	s := &scripted{replies: []func(llm.Turn) (*llm.Reply, error){
+		calls(call("t1", "a", `{}`)),
+		calls(call("t2", report.ToolName, reportInput("s1"))),
+		calls(call("t3", report.ToolName, reportInput("s1"))),
+	}}
+	res := newRunner(t, s, slow).Run(t.Context(), "q", &memRecorder{})
+	if res.Calls["a"][CallTimeout] != 1 {
+		t.Errorf("calls = %v", res.Calls)
+	}
+	if got := s.turns[1].Results[0].Content; !strings.Contains(got, "Timed out after 15s") {
+		t.Errorf("result = %q", got)
+	}
+}

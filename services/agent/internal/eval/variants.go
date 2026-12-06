@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -30,7 +31,13 @@ type Variant struct {
 	SystemFile string `json:"system_file"`
 	// QuestionSuffix 不为空时空一行接在问题后面。
 	QuestionSuffix string `json:"question_suffix"`
-	Repeats        int    `json:"repeats"`
+	// OpsNotes 为真时把运维备注（DiagnoseConfig.OpsNotes）接在问题后面；备注是空的时候什么都不加。
+	OpsNotes bool `json:"ops_notes,omitzero"`
+	// Brief 为真时第一轮之前由程序查一遍概况（loop.Runner.Brief）。
+	Brief bool `json:"brief,omitzero"`
+	// TurnNotice 为真时每轮告诉模型用了几轮（loop.Runner.TurnNotice）。
+	TurnNotice bool `json:"turn_notice,omitzero"`
+	Repeats    int  `json:"repeats"`
 }
 
 // Manifest 是变体清单文件。
@@ -87,6 +94,8 @@ type PrepareConfig struct {
 	Tools *tool.Registry
 	// Getenv 取密钥用，nil 时用 os.Getenv。
 	Getenv func(string) string
+	// Brief 查概况，给清单里 brief 为真的变体用；有这样的变体而它是 nil 时 Prepare 报错。
+	Brief func(ctx context.Context) []loop.BriefSection
 	// NewClient 建模型的客户端，nil 时用 llm.New。测试里换成按脚本回放的假实现。
 	NewClient func(llm.Options) (llm.Client, error)
 }
@@ -139,9 +148,15 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 		if v.MaxTurns > 0 {
 			limits.MaxTurns = v.MaxTurns
 		}
+		runner := &loop.Runner{LLM: client, Tools: cfg.Tools, System: system, Limits: limits, Price: price, TurnNotice: v.TurnNotice}
+		if v.Brief {
+			if cfg.Brief == nil {
+				return nil, fmt.Errorf("variant %s: brief is on but no overview source is configured (it needs -prometheus-url)", v.Name)
+			}
+			runner.Brief = cfg.Brief
+		}
 		out = append(out, Contestant{
-			Variant: v, Model: opts.Model, SystemSHA256: digest([]byte(system)), Price: price,
-			Runner: &loop.Runner{LLM: client, Tools: cfg.Tools, System: system, Limits: limits, Price: price},
+			Variant: v, Model: opts.Model, SystemSHA256: digest([]byte(system)), Price: price, Runner: runner,
 		})
 	}
 	return out, nil

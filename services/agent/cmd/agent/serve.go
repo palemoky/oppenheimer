@@ -29,6 +29,7 @@ import (
 
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/services/agent/internal/brief"
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
@@ -92,6 +93,9 @@ type serveConfig struct {
 	pprofPort      int
 	// pprofCPUWait 是同一个 Pod 的 CPU 剖析排队等多久，见 pprof.Config.CPUWait。只有 agent eval diagnose 设它。
 	pprofCPUWait time.Duration
+	// lokiMaxInFlight、lokiQueueWait 见 loki.Config。只有 agent eval diagnose 设它们。
+	lokiMaxInFlight int
+	lokiQueueWait   time.Duration
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -271,7 +275,10 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		tools = append(tools, prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: client, Hidden: hidden})...)
 	}
 	if cfg.lokiURL != "" {
-		tools = append(tools, loki.New(loki.Config{BaseURL: cfg.lokiURL, HTTP: client, Hidden: hidden})...)
+		tools = append(tools, loki.New(loki.Config{
+			BaseURL: cfg.lokiURL, HTTP: client, Hidden: hidden,
+			MaxInFlight: cfg.lokiMaxInFlight, QueueWait: cfg.lokiQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
+		})...)
 	}
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
@@ -293,6 +300,30 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		}))
 	}
 	return tool.NewRegistry(tools...)
+}
+
+// buildBrief 返回查概况的函数（loop.Runner.Brief）；没有给 Prometheus 的地址时返回 nil。
+// 没有给 Kubernetes 的连接方式时概况里少“最近的变更”那一节。
+func buildBrief(cfg serveConfig) (func(context.Context) []loop.BriefSection, error) {
+	if cfg.prometheusURL == "" {
+		return nil, nil
+	}
+	bc := brief.Config{
+		Prom:      prom.Config{BaseURL: cfg.prometheusURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)},
+		Namespace: cfg.pprofNamespace,
+	}
+	kubeCfg, err := kubeConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if kubeCfg != nil {
+		cs, err := kubernetes.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		bc.Kube = cs
+	}
+	return brief.New(bc), nil
 }
 
 // kubeConfig 返回连 apiserver 的配置；两种方式都没有给时返回 nil（不登记 kube_* 工具）。

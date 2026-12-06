@@ -18,6 +18,7 @@ import (
 
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
+	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
 )
@@ -68,13 +69,15 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 func evalQuestionCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		promURL, since, report, out, hidden string
-		wait, poll                          time.Duration
+		wait, poll, pendingWait             time.Duration
 	)
 	fs := flag.NewFlagSet("eval question", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&promURL, "prometheus-url", os.Getenv("PROMETHEUS_URL"), "Prometheus base URL (default $PROMETHEUS_URL)")
 	fs.StringVar(&since, "since", "", "when the fault was injected (RFC3339); alerts active before it are ignored")
 	fs.DurationVar(&wait, "wait", 4*time.Minute, "how long to wait for an alert before falling back to -report or the routine check")
+	fs.DurationVar(&pendingWait, "pending-wait", 6*time.Minute,
+		"after -wait, keep waiting this much longer while an alert that appeared after -since is still pending; 0 turns it off")
 	fs.DurationVar(&poll, "poll", 15*time.Second, "how often to read the Prometheus alerts")
 	fs.StringVar(&report, "report", "", "one-sentence report to ask about when no alert fires (empty: the routine check question)")
 	fs.StringVar(&out, "out", "trigger.json", "where to write trigger.json")
@@ -97,7 +100,7 @@ func evalQuestionCmd(args []string, stdout, stderr io.Writer) int {
 
 	promCfg := prom.Config{BaseURL: promURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(hidden, "")}
 	tr, err := eval.DecideQuestion(ctx, eval.QuestionConfig{
-		Since: sinceAt, Wait: wait, Poll: poll, Report: report, Logger: logger,
+		Since: sinceAt, Wait: wait, PendingWait: pendingWait, Poll: poll, Report: report, Logger: logger,
 		Alerts: func(ctx context.Context) ([]prom.Alert, error) { return prom.Alerts(ctx, promCfg) },
 	})
 	if err != nil {
@@ -116,6 +119,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		cfg                                      serveConfig
 		variantsPath, questionPath, out, faultAt string
+		opsNotesPath                             string
 		concurrency                              int
 		maxTotal                                 float64
 		force                                    bool
@@ -129,6 +133,11 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	fs.Float64Var(&maxTotal, "max-total-cost", 10, "USD: stop starting runs once the finished ones cost this much in total")
 	fs.StringVar(&faultAt, "fault-ends-at", "", "when the fault ends (RFC3339); records per run whether it ended before that")
 	fs.BoolVar(&force, "force", false, "run even during a model's peak pricing hours")
+	fs.StringVar(&opsNotesPath, "ops-notes-file", "",
+		"file with the operator notes (planned activity such as a running load test); appended to the question of variants with ops_notes")
+	fs.IntVar(&cfg.lokiMaxInFlight, "loki-max-inflight", 4, "how many Loki requests all contestants together may have in flight; 0 means no limit")
+	fs.DurationVar(&cfg.lokiQueueWait, "loki-queue-wait", 2*time.Minute, "how long a Loki request may wait in that queue")
+	cfg.limits = loop.DefaultLimits()
 	toolFlags(fs, &cfg)
 	fs.DurationVar(&cfg.pprofCPUWait, "pprof-cpu-wait", 2*time.Minute,
 		"how long a contestant's CPU profile waits for another contestant's CPU profile of the same pod to finish")
@@ -174,8 +183,20 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Errorf("tools: %w", err))
 	}
+	briefFn, err := buildBrief(cfg)
+	if err != nil {
+		return fail(fmt.Errorf("overview: %w", err))
+	}
+	var opsNotes string
+	if opsNotesPath != "" {
+		b, err := os.ReadFile(opsNotesPath)
+		if err != nil {
+			return fail(fmt.Errorf("operator notes: %w", err))
+		}
+		opsNotes = string(b)
+	}
 	contestants, err := eval.Prepare(m, eval.PrepareConfig{
-		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools,
+		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools, Brief: briefFn,
 	})
 	if err != nil {
 		return fail(err)
@@ -185,7 +206,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sum, err := eval.Diagnose(ctx, eval.DiagnoseConfig{
-		Out: out, Question: tr.Question, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
+		Out: out, Question: tr.Question, OpsNotes: opsNotes, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
 		Concurrency: concurrency, MaxTotalCost: maxTotal, FaultEndsAt: faultEnds, Force: force,
 		Version: version(), Logger: logger,
 	})
