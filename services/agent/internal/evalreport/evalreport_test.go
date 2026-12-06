@@ -96,6 +96,88 @@ func TestLoadAndWrite(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
+	// 没有对照场景、没有 residual.json 时不出那两节。
+	for _, absent := range []string{"Controls", "residual", "control scenarios"} {
+		if strings.Contains(out, absent) {
+			t.Errorf("output has %q:\n%s", absent, out)
+		}
+	}
+}
+
+func TestControlsReportedSeparately(t *testing.T) {
+	passDir, scenariosDir := pass(t, map[string]map[string]string{
+		"s001": {"A-1": judge.Hit, "A-2": judge.Hit, "B-1": judge.Miss, "B-2": judge.Miss},
+		"c001": {"A-1": judge.Hit, "A-2": judge.Miss, "B-1": judge.Hit, "B-2": ""},
+	})
+	// 对照场景没有 scenario.yaml。
+	if err := os.RemoveAll(filepath.Join(scenariosDir, "c001")); err != nil {
+		t.Fatal(err)
+	}
+	rows, warnings, err := Load(passDir, scenariosDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 8 || len(warnings) != 0 {
+		t.Fatalf("rows = %d (want 8), warnings = %v", len(rows), warnings)
+	}
+	var b bytes.Buffer
+	if err := Write(&b, rows, warnings); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		// 对照场景不改变故障场景的口径。
+		"1 scenarios, 4 runs, 2 variants (plus 1 control scenarios, 4 runs, reported separately)",
+		"| A | 2 | 2/2 (100%) |",
+		"| B | 2 | 0/2 (0%) |",
+		"| A vs B | 1 | 0 | 0 | 1.000 (no difference shown) | +2 | 1.000 (no difference shown) |",
+		"## Controls (no fault injected)",
+		"| variant | runs | hit | partial | miss | no_answer |",
+		"| A | 2 | 1/2 (50%) | 0 | 1 | 0 |",
+		"| B | 2 | 1/2 (50%) | 0 | 0 | 1 |",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	// 按档、按类别的表里没有对照场景的空档。
+	if strings.Contains(out, "|  |") {
+		t.Errorf("a control leaked into a table:\n%s", out)
+	}
+}
+
+func TestResidualTable(t *testing.T) {
+	scen := map[string]map[string]string{}
+	for _, id := range []string{"s001", "s002", "s003", "s004", "s005"} {
+		scen[id] = map[string]string{"A-1": judge.Hit, "A-2": judge.Hit, "B-1": judge.Miss, "B-2": judge.Miss}
+	}
+	passDir, scenariosDir := pass(t, scen)
+	write(t, filepath.Join(passDir, "s001", "residual.json"), `{"checked_at":"2026-12-03T00:00:00Z","waited_seconds":0,"clean":true,"alerts":[]}`)
+	write(t, filepath.Join(passDir, "s002", "residual.json"), `{"checked_at":"2026-12-03T00:00:00Z","waited_seconds":120,"clean":false,"alerts":[{"name":"X","state":"firing","burn":"slow"},{"name":"Y","state":"pending","burn":"slow"}]}`)
+	write(t, filepath.Join(passDir, "s003", "residual.json"), `{"checked_at":"2026-12-03T00:00:00Z","waited_seconds":300,"clean":false,"alerts":[{"name":"X","state":"firing","burn":"slow"},{"name":"Z","state":"firing"}]}`)
+	write(t, filepath.Join(passDir, "s004", "residual.json"), `{"checked_at":"2026-12-03T00:00:00Z","waited_seconds":300,"clean":false,"alerts":[{"name":"F","state":"firing","burn":"fast"}]}`)
+	rows, warnings, err := Load(passDir, scenariosDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := Write(&b, rows, warnings); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"## Hit rate by residual alerts at injection",
+		"| none | 2/2 (100%) | 0/2 (0%) |",
+		"| slow burn only | 2/2 (100%) | 0/2 (0%) |",
+		"| other | 4/4 (100%) | 0/4 (0%) |",
+		"| unknown | 2/2 (100%) | 0/2 (0%) |",
+		// 5 个场景的差值都是 +2：精确枚举 32 种，|和| ≥ 10 的只有全正全负，p = 2/32，和 5 比 0 的符号检验一样。
+		"| A vs B | 5 | 0 | 0 | 0.062 (no difference shown) | +10 | 0.062 (no difference shown) |",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
 }
 
 func TestQuantile(t *testing.T) {
