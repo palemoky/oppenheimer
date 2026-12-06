@@ -46,7 +46,7 @@
 3. **从库复制断了，备份脚本拒绝执行。** `backup.sh` 里 `SHOW REPLICA STATUS` 为空或两个线程不是 `Yes` 就直接失败，宁可没有备份也不要一份假的新备份（2b 笔记 11.2）。先修复制，再手工补一份。从节点非正常关机之后没重建的从库备出来的备份不可信（[ADR-0032](../adr/0032-replica-relaxed-durability.md)）。
 4. **NAS 掉线或 NFS 写不进去。** 备份写在 NFS 的 PV 上（`deploy/cluster/mysql/backup-pv.yaml`），先写 `.tmp-*` 再改名，半截的不会被当成备份。Job 的日志里会是写文件或挂载失败；`describe pod` 的 Events 里有挂载错误。NAS 本身的恢复不在这里。
 5. **CronJob 被暂停但忘了恢复**（推断，没有遇到过）：被暂停的不报警，所以这条不会提醒；第 1 步的第二个查询是 1 就是它。
-6. **备份成功了但告警没消**（推断，没有验证过）：手工触发的 Job（`create job --from=cronjob/...`，`middleware.sh mysql-backup` 就是这么做的）会刷新 `kube_cronjob_status_last_successful_time`：2026-12-06 实测，三份手工备份成功后几分钟内三条 `MySQLBackupStale` 都恢复了。恢复之后如果指标没动，等下一次 19:00 的定时备份，或者检查那个 Job 是否带了 CronJob 的 ownerReference。
+6. **备份成功了但告警没消**：手工触发的 Job（`create job --from=cronjob/...`，`middleware.sh mysql-backup` 就是这么做的）会刷新 `kube_cronjob_status_last_successful_time`：2026-12-06 实测，三份手工备份成功后几分钟内三条 `MySQLBackupStale` 都恢复了。恢复之后如果指标没动，等下一次 19:00 的定时备份，或者检查那个 Job 是否带了 CronJob 的 ownerReference。
 
 ## 怎么确认恢复了
 
