@@ -13,33 +13,34 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 之前的代码都写完了，等主人同意跑 R1**。设计（主人 12-06 确认）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | PR #28 在 2026-12-06 合进 `main` 了（`01946dc`）。12-06 的文档改动提交在从 `main` 新开的 `phase-6b` 上，没有推；提交时只 add 自己的文件 |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 之前的代码都写完了，主人同意跑 R1，第一晚挂了定时（12-07 09:25 UTC 起压测）**。设计（主人 12-06 确认）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 分支 | `phase-6b` 推上去了，PR #31（基于 `main`），12-06 的四个提交到 `599b982`，之后还有记录 R1 准备情况的文档提交；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
-| 没做的 | R1 没有跑（动集群，等主人同意）；运维备注的 ConfigMap 没有部署；R1 之后的工具（Tempo 等）没有动；6a 留下的主人抽查判分器推后到跑留出集之前 |
+| 没做的 | R1 还没有跑（定时在等）；R1 之后的工具（Tempo 等）没有动；6a 留下的主人抽查判分器推后到跑留出集之前 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063，原来在分支上叫 0047）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-06 约 04:10 UTC。** 这次会话写了 6b 的设计、主人确认后把 R1 之前的四步都做了。没有动集群（只读地查过告警和指标，用一个不注入的对照场景走通过一遍）。**全部没有提交。**
+**写于 2026-12-06 约 04:10 UTC。** 这次会话写了 6b 的设计、主人确认后把 R1 之前的四步都做了。没有动集群（只读地查过告警和指标，用一个不注入的对照场景走通过一遍）。主人同意后提交、推送、开了 PR #31，部署了空的运维备注 ConfigMap，挂了 R1 第一晚的定时。
 
 - **设计 6b 主人确认了**（第 7 节的八件事都按建议）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划文件的 6b 各项照它重排了，记了计划变更。按场景的依据在 `chaos/eval/notes/6b-evidence.md`（盲测前不读）。
 - **评测这边的四处写完了**：注入前的闸（`residual.json`）、Loki 的并发排队、pending 的告警多等、成对的置换检验；另有“没有故障”的对照场景（`c001`、`c002`，答案在 `chaos/eval/controls/`）和按残留分层的汇总表。
 - **Agent 这边的四样写完了**，都做成变体清单里的开关，线上的行为没有变：运维备注（`ops_notes`）、开场的概况（`brief`，`internal/brief`）、轮数提示（`turn_notice`）、提示词 v2（`chaos/eval/variants/system-v2.md`）。R1 的变体清单是 `chaos/eval/variants/r1-v1.json`。
 - **验证**：`make lint test MODULES=$PWD/services/agent` 通过（0 问题，17 个包）。在空闲的集群上用 `c001` 只读地走通了编排、判分、汇总（`chaos/eval/runs/smoke-6b-3/`，两个参赛者，约 5 美分）；走通时修了一处（脚本没有把清单引用的提示词文件复制到这一轮的目录）。实现时定下的、和设计不一样的、**没有在真集群上验过的路径**都在设计 5.1。
-- **R1 的做法登记了，等主人同意**：计划文件 6b“R1”那一项下面。分两晚、各约 6 小时，最早 12-07 10:00 UTC。
+- **R1 主人同意了，第一晚挂了定时**（12-06 04:02 UTC 起的后台进程，不依赖会话）：`tmp/agent-eval/r1-launch.sh`，进程号 `tmp/agent-eval/r1-night1-launch.pid`，日志 `tmp/agent-eval/r1-night1-launch.log`。12-07 09:25 UTC 先做检查（除 Watchdog 和慢档外还有告警在响就退出、不动集群），再备 SKU 13986 到 14005、起 8 小时稳态压测，10:00 UTC 起跑 `c001` 和 10 个场景，跑完停压测。做法、检查和怎么放弃在计划文件 6b“R1”那一项下面。**12-07 09:25 UTC 之后本机不跑测试、lint、构建。** 第二晚没有挂。
 - 怎么分的工：评测侧的 Go 改动和概况包各一个 Opus 子 Agent，脚本和清单一个 Sonnet 子 Agent，都直接在这个工作区里做（改动没有提交，开不了 worktree），目录不重叠；循环、变体清单、命令行的接线、提示词是主会话写的。三份都读过 diff 验收了。
-- **没有提交的**：`services/agent/` 下的改动（`internal/brief` 是新包）、`scripts/cluster/{agent-eval,chaos-steady,monitoring}.sh`、`Makefile`、`deploy/cluster/monitoring/agent-ops-notes.yaml`、`chaos/eval/{controls,notes,variants}/` 下新增的、`docs/design/6b-agent-iteration.md`、`docs/plan/phase-6-agent.md`、`docs/progress/`、本文件。之前的在 `phase-6b` 的 `2f38abb`，没有推。提交时只 add 这些文件。
+- 提交在 `phase-6b` 上（PR #31）；`tmp/` 下的启动脚本不入库。
 - `tmp/agent-eval/agent` 是 12-06 03:49 UTC 用现在的代码重新构建的；`chaos/eval/runs/smoke-6b-{1,2,3}/` 是走通留下的（不入库，前两个是失败的尝试，可以删）。
 - 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
 - 不入库的数据 12-03 16:39 UTC 备份在 NAS 的 `~/oppenheimer-backup/2026-12-03/`（`ssh nas`，tar 经 ssh；之后产生的第二批判分输出约 224K 不在里面）。
 
 ## 等主人定的
 
-- **同不同意跑 R1，照计划文件登记的做法**（分两晚、各约 6 小时压测加 10 次注入，最早 12-07 10:00 UTC；包括先往集群加一个空的 ConfigMap `monitoring/agent-ops-notes`）。
-- 这次的改动要不要提交、推送、开 PR。
+- 没有在等的。PR #31 合不合由主人定（CI 的结果看 PR）。
 
 主人已经定了的：
+
+- 同意跑 R1，照计划文件登记的做法；改动提交并开 PR（12-06）。
 
 - 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
 
@@ -53,11 +54,11 @@
 ## 下一步
 
 1. **确认今晚的定时任务把剩下的告警带走**：`recon-hourly`（每小时 07 分）、`recon-daily`（21:30 UTC）、三个 MySQL 备份（19:00 到 20:00 UTC）。`ReconNotRunning`、`MySQLBackupStale` 在它们成功之后才恢复；SLO 的慢档燃烧告警要等窗口滑过去。12-07 看一眼 `scripts/cluster/monitoring.sh alerts` 应该只剩 Watchdog。`recon-daily` 是全量，它没有差异才算这次重建和全量重做核对完。
-2. **主人同意之后跑 R1（新会话从这里开始）**，照计划文件 6b“R1”那一项下面登记的做法：
-   - 先看集群里是不是只剩 Watchdog（第 1 条）；不是的话闸会让每个场景白等 30 分钟，先弄清楚再开始。
-   - `scripts/cluster/monitoring.sh opsnotes`（第一次用，先 `kubectl apply --dry-run=server` 看一眼）；`agent-eval.sh build`；备 SKU；09:25 UTC 起压测，起来之后 `kubectl -n monitoring get cm agent-ops-notes -o yaml` 看备注写进去没有（这条路径没有在真集群上验过）。
-   - 头一个场景（`c001`）跑完先看 `loki_query` 的超时率和闸用了多久，再让它无人值守地往下跑。
-   - 两晚都跑完：`agent eval judge`、`agent eval report`（低谷价），结果写在计划文件那一项下面；按设计第 3 节“读结果的规矩”读，主要看 K 对 A 的成对检验，不看了数再改口径。之后照设计第 2 节第三步核对补工具的次序。
+2. **R1 第一晚（新会话从这里开始）**：
+   - 12-07 09:25 UTC 之前：照第 1 条看告警。还有停机留下的告警在响的话启动脚本会自己退出（日志里写 `alerts still active`），那就弄清楚原因，改个时刻重新挂。
+   - 跑的时候和跑完：看 `tmp/agent-eval/r1-night1-launch.log`、`scripts/cluster/agent-eval.sh status --pass r1-v1`、`scripts/cluster/chaos-run.sh status`。日志里 `c001` 之后有一行 Loki 的超时率和闸用了多久；超过一成它会停下不注入。这是闸等到干净、压测脚本写备注、pending 多等这几条路径第一次在真集群上走，出了岔子先看设计 5.1 最后一条列的那些。
+   - 第一晚没问题再挂第二晚：`nohup tmp/agent-eval/r1-launch.sh 2 2026-12-08T09:25:00Z 2026-12-08T10:00:30Z 14006 &`（带 60 分钟 soak 的 s009 在最后）。
+   - 两晚都跑完：`agent eval judge`、`agent eval report`（低谷价），结果写在计划文件那一项下面；按设计第 3 节“读结果的规矩”读，主要看 K 对 A 的成对检验，不看了数再改口径。之后照设计第 2 节第三步核对补工具的次序。阶段 4 留下的四件没有写进启动脚本，要顺带做的话在压测跑着的时候手工做。
 3. 阶段 4 留下、要等发压顺带做的四件（量 A3 等，见 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)）基线时没有顺带做；Prometheus 里那 6 小时的数据还在不在要先看（保留期），能回看的回看，其余等下一次发压。放在 R1 里顺带做。
 4. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，把报告原文单独抽出来给他，附判分器的结果和参照标注），定下判分器两遍不一致（约一成）怎么处理。
 5. 盲测（推后）。
@@ -73,7 +74,8 @@
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **SKU 下次从 13986 起。**
+- **SKU**：13986 到 14005 留给 R1 第一晚（12-07 才备），第二晚从 14006 起，之后从 14026 起。
+- `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
 - Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
