@@ -142,6 +142,12 @@ Agent 的开发分散在三个阶段：
     - 和登记的做法不一样的一处：“超时率高就把名额调到 3 再继续”做不到无人值守（编排脚本没有透传这个参数），改成了超过一成就停。
     - **第二晚没有挂**：看过第一晚的结果再挂（同一个脚本，参数 `2 2026-12-08T09:25:00Z 2026-12-08T10:00:30Z 14006`）。
     - 要放弃：杀掉那个进程（`agent-eval.sh` 的 trap 会恢复进行中的注入），再 `make chaos-steady ARGS=stop`。
+  - **改成 12-06 当天一口气跑（主人 12-06 提出：周末全天是低谷价，不用等到周一；备份可以先暂停）。04:16 UTC 开始，上面“分两晚”和“第一晚挂了定时”作废（那个定时进程杀掉了，没有动过集群）。**
+    - 停机留下的告警没有等它们自己消：04:08 到 04:11 UTC 手工补了三份 MySQL 备份（`middleware.sh mysql-backup`，都成功、都在 NAS 上），04:12 手工跑了一次 `recon-daily`（`create job --from=cronjob`，**差异 0**，2154 万行两边的根一致；这也把 12-06 的从库重建和 cdc 全量重做核对完了）。04:16 只剩 Watchdog，慢档的 SLO 告警也消了。手工触发的备份 Job 会让 `MySQLBackupStale` 恢复，这次实测了（`runbooks/mysql-backup.md` 常见原因 6 原来写的是没有验证过）。
+    - 启动：`tmp/agent-eval/r1-launch.sh all <现在> <现在> 13986`，进程号 `tmp/agent-eval/r1-all-launch.pid`，日志 `tmp/agent-eval/r1-nightall-launch.log`。40 个 SKU（13986 到 14025，各 8 万），稳态压测 14 小时（04:16:47 UTC 起），04:47:47 预热够。
+    - 顺序（一轮 `r1-v1`）：`c001 s030 s022 s016 s002 s031 s006 s020 s025 s021 s005 s008 s001 s004 s024 s007 c002 s019 s017 s011 s003 s009`。估 9 到 12 小时，约 14:00 到 17:00 UTC 结束。
+    - **三个 MySQL 备份的 CronJob 在跑的期间是暂停的**（04:16:48 UTC，`spec.suspend: true`，启动脚本做的）；脚本退出时（不管怎么退出）恢复，退出时已过 18:55 UTC 就再手工补一份。**如果那个进程被 `kill -9` 或者机器重启，要手工恢复**：`kubectl -n mysql patch cronjob <名> --type merge -p '{"spec":{"suspend":false}}'`（三个：`mysql-order-0-backup`、`mysql-order-1-backup`、`mysql-main-backup`）。暂停期间 `MySQLBackupStale` 不响（规则里排除了暂停的）。`recon-daily`（21:30 UTC）没有暂停，预计那时已经结束。
+    - 运维备注写进去了（524 字节，发压机地址 192.168.50.19）：压测脚本写备注这条路径第一次在真集群上走通。
 - [ ] 按 R1 之后还缺什么证据补工具（阶段 4 中已按需加过的，在这里整理和补测试；次序在 R1 的结果出来后再核对一次）
   - [ ] Tempo：按 trace id 取链路、搜慢的和出错的链路
   - [ ] Kubernetes 的类型白名单加 Istio 的几种（VirtualService、DestinationRule、EnvoyFilter 等）
