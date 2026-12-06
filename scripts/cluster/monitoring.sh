@@ -24,6 +24,8 @@
 #                                   Secret agent-llm（.env 里的 ANTHROPIC_API_KEY、DEEPSEEK_API_KEY 等，
 #                                   一个都没有就不建，Agent 照常起来但每次诊断都以 api_error 结束）；模型的后端由 .env 的 AGENT_PROVIDER、AGENT_MODEL 选。
 #                                   不在 up 里。Alertmanager 的第二个 webhook 地址要另外打开：.env 里写 AGENT_WEBHOOK=1，再 monitoring.sh alertmanager
+#   monitoring.sh opsnotes          ConfigMap agent-ops-notes（给诊断 Agent 的“计划内的事”的备注）：只声明它存在，不带 data。
+#                                   服务端 apply、不加 --force-conflicts，不会冲掉脚本和人写进去的 data（agent 和 up 里也会调）
 #   monitoring.sh alerts            只读：Alertmanager 里现在的告警（含被抑制、被静默的）
 #   monitoring.sh silence '<匹配>' <时长> '<原因>'
 #                                   加一条静默，例如 silence 'alertname=ProbeNoData' 2h '正式压测，探针停了'；多个匹配用空格分开。
@@ -179,6 +181,15 @@ cmd_alertsink() {
   kubectl -n "$NS" rollout status deployment/alertsink --timeout=3m
 }
 
+# 运维备注的 ConfigMap（清单见 agent-ops-notes.yaml）：只声明存在，不带 data。服务端 apply，字段管理者名同别的清单，
+# 不加 --force-conflicts：data 里的键是 chaos-steady.sh 和人用 kubectl patch 写的（别的字段管理者），清单里没有 data，
+# apply 不会动它们；真有字段冲突时宁可报错也不抢。
+cmd_opsnotes() {
+  ensure_ns
+  kubectl apply --server-side --field-manager=monitoring-sh -f "$DEPLOY/agent-ops-notes.yaml" >/dev/null
+  echo "    configmap agent-ops-notes (no data in the manifest; runtime notes are kept)"
+}
+
 # 诊断 Agent（设计文档 3d、ADR-0038）。镜像是 deploy/docker/Dockerfile 的 SERVICE=agent，tag 按当前工作区算，
 # 仓库里没有才构建并推送。不在 up 里：要显式运行，而且 Alertmanager 的第二个 webhook 地址默认不下发（见 cmd_alertmanager）。
 # 模型的后端：.env 的 AGENT_PROVIDER（anthropic、deepseek、openai、openai-compatible，不写就是 anthropic）、
@@ -189,6 +200,7 @@ cmd_alertsink() {
 AGENT_KEY_VARS=(ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY LLM_API_KEY)
 cmd_agent() {
   ensure_ns
+  cmd_opsnotes
   local tag="${AGENT_IMAGE_TAG:-}" image dir var val rc=0
   local -a from=() found=()
   [[ -n "$tag" ]] || tag="$("$HERE/images.sh" tag)"
@@ -630,6 +642,7 @@ rules) cmd_rules ;;
 alertmanager) cmd_alertmanager ;;
 alertsink) cmd_alertsink ;;
 agent) cmd_agent ;;
+opsnotes) cmd_opsnotes ;;
 alerts) cmd_alerts ;;
 silence) cmd_silence "$@" ;;
 inhibit-test) cmd_inhibit_test ;;
@@ -644,13 +657,14 @@ up)
   cmd_dashboards
   cmd_rules
   cmd_alertsink
+  cmd_opsnotes
   ;;
 status) cmd_status ;;
 password) cmd_password ;;
 forward) cmd_forward "$@" ;;
 promql) cmd_promql "$@" ;;
 *)
-  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
+  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | opsnotes | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
   exit 2
   ;;
 esac

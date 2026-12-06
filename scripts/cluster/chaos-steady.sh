@@ -6,7 +6,9 @@
 #                                       起成功后把启动时刻（Unix 秒）写进 tmp/chaos-steady/started_at：
 #                                       chaos-run.sh 的 blind 和 inject 要压测先跑够 CHAOS_STEADY_MIN_AGE 秒（默认 1800）才肯注入，
 #                                       不然诊断的一方会把“流量刚上来”当成故障的原因（上一次走通时 13 分钟就注入了）
-#   chaos-steady.sh stop  [--dry-run]   让它收尾退出（k6.sh 收到 TERM 会让发压机上的 k6 写出 summary 再退），同时删掉 started_at
+#                                       同时往 monitoring 命名空间的 ConfigMap agent-ops-notes 的键 steady-load 写一段给诊断 Agent 的备注
+#                                       （计划内的合成流量、开始时刻、发压机地址、速率、429 是常态）；写失败只警告，不影响起压测
+#   chaos-steady.sh stop  [--dry-run]   让它收尾退出（k6.sh 收到 TERM 会让发压机上的 k6 写出 summary 再退），同时删掉 started_at，并把 ConfigMap 里的 steady-load 键删掉（别的键不动；失败只警告）
 #   chaos-steady.sh check [--dry-run]   四项检查，全过退出 0：
 #       alerts  没有 warning 或 critical 的告警在响（Prometheus 的 ALERTS，firing；被静默的也算：静默只管通知，不代表故障不在）
 #               SLO 的中档、慢档燃烧告警（burn=medium|slow）不算：它们在上一个实验结束后还要响很久，见 QUERY_ALERTS 的注释
@@ -63,6 +65,53 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+MON_NS=monitoring
+NOTES_CM=agent-ops-notes
+NOTES_KEY=steady-load
+LOAD_SSH="${LOAD_SSH:-mini}"
+
+# 发压机在集群网段上的地址：经 ssh 到发压机（k6.sh 也是固定经它跑 k6），取去 LB_GATEWAY_IP 的路由出口网卡的地址；
+# 取不到就用本机的（本机在 Mac mini 上时就是发压机，hardware.md）；都取不到打印 unknown。
+loadgen_addr() {
+  # shellcheck disable=SC2016 # 有意不展开：脚本文本交给发压机的 bash
+  local script='iface="$(route -n get "$1" 2>/dev/null | awk "/interface:/{print \$2}")"; [ -n "$iface" ] && ipconfig getifaddr "$iface"'
+  local a=""
+  a="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$LOAD_SSH" bash -s "$LB_GATEWAY_IP" <<<"$script" 2>/dev/null)" || a=""
+  [[ -n "$a" ]] || a="$(bash -c "$script" _ "$LB_GATEWAY_IP" 2>/dev/null)" || a=""
+  printf '%s' "${a:-unknown}"
+}
+
+steady_note() { # 开始时刻 发压机地址
+  printf 'Planned synthetic load, not a fault: a steady k6 "mixed" load of %s requests/s was started at %s from the load generator at %s, and it is the current baseline. ' "$RATE" "$1" "$2"
+  printf 'The request rate has been flat since then; a symptom that appears while the rate is unchanged is not explained by this load. '
+  printf 'The gateway rate-limits per source address, so about 30%% of the requests from %s return 429; this is the expected normal state, not an incident. ' "$2"
+  printf 'This note is removed when the steady load is stopped.'
+}
+
+# 往 ConfigMap 写或删 steady-load 键。失败只警告，不让压测的起停失败；别的键不动。
+notes_set() {
+  local note patch
+  note="$(steady_note "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(loadgen_addr)")"
+  patch="$(python3 -I -c 'import json, sys; print(json.dumps({"data": {sys.argv[1]: sys.argv[2]}}))' "$NOTES_KEY" "$note")" || { echo "warning: could not build the ops note patch" >&2; return 0; }
+  if ! kubectl -n "$MON_NS" get configmap "$NOTES_CM" >/dev/null 2>&1; then
+    kubectl -n "$MON_NS" create configmap "$NOTES_CM" >/dev/null 2>&1 ||
+      kubectl -n "$MON_NS" get configmap "$NOTES_CM" >/dev/null 2>&1 || { echo "warning: could not create configmap $MON_NS/$NOTES_CM; ops note not written" >&2; return 0; }
+  fi
+  if kubectl -n "$MON_NS" patch configmap "$NOTES_CM" --type merge -p "$patch" >/dev/null 2>&1; then
+    echo "ops note written to configmap $MON_NS/$NOTES_CM key $NOTES_KEY"
+  else
+    echo "warning: could not write the ops note to configmap $MON_NS/$NOTES_CM" >&2
+  fi
+}
+notes_clear() {
+  kubectl -n "$MON_NS" get configmap "$NOTES_CM" >/dev/null 2>&1 || return 0 # 没有就没有要删的
+  if kubectl -n "$MON_NS" patch configmap "$NOTES_CM" --type merge -p "{\"data\":{\"$NOTES_KEY\":null}}" >/dev/null 2>&1; then
+    echo "ops note removed from configmap $MON_NS/$NOTES_CM key $NOTES_KEY"
+  else
+    echo "warning: could not remove key $NOTES_KEY from configmap $MON_NS/$NOTES_CM" >&2
+  fi
+}
+
 skipped() { [[ "$SKIP" == *" $1 "* ]]; }
 
 pid_alive() {
@@ -78,6 +127,7 @@ cmd_start() {
   echo "k6 mixed at RATE=$RATE for $DURATION against SKUS=$skus (30% of the 1907 req/s knee, docs/notes/3b-capacity.md section 1)"
   if [[ $DRY -eq 1 ]]; then
     echo "dry-run: would run: RATE=$RATE DURATION=$DURATION SKUS=$skus scripts/cluster/k6.sh mixed  (background, log $LOGFILE), then write the start time to $STARTED_AT"
+    echo "dry-run: then would write key $NOTES_KEY of configmap $MON_NS/$NOTES_CM (created if missing) with: $(steady_note '<start time, RFC3339 UTC>' "<address of the load generator, found via ssh $LOAD_SSH>")"
     return 0
   fi
   if pid_alive; then
@@ -97,17 +147,19 @@ cmd_start() {
   fi
   # 启动时刻：k6.sh 活过了 5 秒才算起成功；chaos-run.sh 用它判断压测跑了多久。
   date +%s >"$STARTED_AT"
+  notes_set
   echo "started (pid $(cat "$PIDFILE")); log $LOGFILE. Metrics reach Prometheus about 3 minutes later; run check after that."
 }
 
 cmd_stop() {
   if [[ $DRY -eq 1 ]]; then
-    echo "dry-run: would send TERM to the pid in $PIDFILE and wait for it to exit, then remove $STARTED_AT"
+    echo "dry-run: would send TERM to the pid in $PIDFILE and wait for it to exit, then remove $STARTED_AT and key $NOTES_KEY of configmap $MON_NS/$NOTES_CM (other keys untouched)"
     return 0
   fi
   if ! pid_alive; then
     echo "not running (no live pid in $PIDFILE)"
     rm -f "$PIDFILE" "$STARTED_AT"
+    notes_clear
     return 0
   fi
   local pid i
@@ -123,6 +175,7 @@ cmd_stop() {
     exit 1
   fi
   rm -f "$PIDFILE" "$STARTED_AT"
+  notes_clear
   echo "stopped"
 }
 
