@@ -40,7 +40,7 @@ cdc 服务（Deployment `cdc`，命名空间 `oppenheimer`，1 个副本）从�
 - **从库复制停了或落后。** cdc 读从库的 binlog，从库没追上，cdc 也追不上。看 [3a 笔记](../notes/3a-observability.md) 的复制三条告警。
 - **位点在源库上已被清掉。** `gtid_purged` 里有位点之后的事务时这条管道拒绝启动并报错（`binlog after checkpoint ... has been purged`），由人决定怎么办（1c 设计 4.7；自动重做会把“binlog 保留期配短了”这种问题盖住）。最常见的来由是源库（订单库的从库）被重建了：新从库是 CLONE 出来的，它的 binlog 从 CLONE 那一刻开始。两种办法：
   - **临时换源（先试这个）。** 缺的那一段事务多半还在这个分片另一个实例（主库）的 binlog 里。把 `deploy/cluster/services/cdc.yaml` 里这条管道的地址临时改成主库的 Pod，`IMAGE_TAG=<现在的 tag> scripts/cluster/services.sh deploy cdc`，看日志里这条管道 `loaded checkpoint` 之后 `capture lag` 的 `max` 回到几秒以内，再把地址改回去、再部署一次。位点是 GTID 集合，换实例照样续读；行版本号在行自己身上，不跟着源走。先核对主库的 `gtid_purged` 包含在位点里（报错信息里有位点），不包含就只能重做全量。2026-12-02 的 K5 这样做过：两次部署各约 10 秒，追平约 10 秒，对账的索引一项差异 0。
-  - **重做全量。** `-reset-checkpoint=<管道名>`（给位点写墓碑后退出，下次启动时重做全量，`services/cdc/cmd/cdc/main.go`），下游不用清，重复的映像会被版本号挡掉。全量读要在 binlog 保留期（1 天）内读完；一个订单库约一千万行。命令在集群里怎么执行没有做过。
+  - **重做全量。** `-reset-checkpoint=<管道名>`（给位点写墓碑后退出，下次启动时重做全量，`services/cdc/cmd/cdc/main.go`），下游不用清，重复的映像会被版本号挡掉。全量读要在 binlog 保留期（1 天）内读完；一个订单库约一千万行，实测 8 分多钟（见“历史”）。在集群里这样执行（2026-12-06 做过）：`kubectl -n oppenheimer exec deploy/cdc -- /app/entrypoint -reset-checkpoint=<管道名>`。它是在现有 Pod 里另起一个进程，用的是同一套环境变量，写完墓碑就退出，不监听端口，不影响别的管道；出错的那条管道本来就在退避重试，每次重试都重新读位点，最多 30 秒后读到墓碑、自己开始全量，不用重启 Pod。镜像里没有 shell，命令要写全路径。临时换源之前先算一下够不够：主库的 `gtid_purged` 不包含在位点里就直接走这条。
 - **一条管道一直起不来，另一条是好的。** ADR-0055 之后一条管道失败不再让进程退出：Pod 是 Running 的，日志里每隔最多 30 秒一条 `pipeline failed, restarting after backoff`（带 `pipeline` 和 `error`），`cdc.pipeline.failures` 在涨（`CDCPipelineFailing` 约两分钟后响），这条管道的 `cdc_lag_ms` 没有值（`CDCPipelineMissing` 约 15 分钟后响）。按 `error` 的内容对照本节其他几条处理；修好之后它在下一轮自己起来，不用重启 Pod。
 - **cdc 的 Pod 不在。** `CDCPipelineMissing`，看 Pod 的事件和上次终止的原因。cdc 只有 1 个副本，没有高可用（ADR-0014），挂掉期间索引不更新，重启后从位点追上。
 - **指标送不出去。** Collector 的问题时 `ServiceMetricsMissing` 也会响，见 [service-metrics-missing.md](service-metrics-missing.md)。
@@ -60,4 +60,4 @@ cdc 服务（Deployment `cdc`，命名空间 `oppenheimer`，1 个副本）从�
 
 ## 历史
 
-（还没有真的响过）
+- **2026-12-06，`order-0` 管道重做全量。** 起因是搬家停机 2 天 9 小时，超过 binlog 保留期，经过见 [node-reboot.md](node-reboot.md) 的“历史”。位点停在 `0555877a-…:1-21403298`，缺的 `…:21403299` 在从库（重建过）和主库（开机时清掉）上都没有了，临时换源不可用。02:38:47 UTC 执行 `-reset-checkpoint=order-0`，02:38:48 管道报 `no checkpoint, starting snapshot`，四张表 1107 万行，02:47:02 `snapshot finished` 并转入增量：**8 分 14 秒，约 2.2 万行/秒**（集群上只有探针流量，源是刚 CLONE 完的从库）。期间 `orderindex.cdc-orders` 的积压采样四次都在 400 条以内，跟得上；`recon-changes` 02:42 才起来（之前连不上从库在 CrashLoop），`recon.cdc-orders` 积压到 355 万条，02:50 归零。之后 `scripts/cluster/recon-check.sh --from 2026-12-03T16:00:00Z --to 2026-12-06T02:50:00Z` 通过：钱、库存、变更三样的指标没有不一致，逐行对账（主库对从库、订单对商家索引，窗口内 27798 单）差异 0。`order-1` 管道全程没有受影响。`CDCPipelineFailing` 在重做前响着，之后自己恢复。
