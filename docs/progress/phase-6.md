@@ -4,6 +4,17 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:10 UTC 被改写之前的那一版；它自己写的“约 02:30”是估错的，实际约 01:50）
+
+**写于 2026-12-07 约 02:30 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号（到这里都已提交并推送，最后是 `3dbdaa0`）；提示词 v3 和 R2 的设计（没有提交）。
+
+- **三组工具都在评测里可以单独打开**：`tempo`、`istio`、`mysql`（变体清单的 `tool_groups`）。取舍和各自知道的缺口在设计 6b 的 5.4、5.5、5.6。`mysql` 和 `tempo` 两组在评测脚本里只做过 dry-run，没有真跑过一轮。
+- **提示词 v3**：`chaos/eval/variants/system-v3.md`，v2 加三处，出处在 `chaos/eval/notes/v3-rules.md`。
+- **R1 的记录里更正了两处**（`chaos/eval/notes/r1-results.md`）：原来记成“用法的事”的两个场景，一个是提问时故障还没有症状（评测流程的事，R2 里给它加 soak），一个是堆的对比间隔太短。汇总的数没有变。
+- **R2 的做法登记了**（计划里 R2 那一项的七条、设计 6b 的 5.7、`docs/progress/plan-changes.md`）：四个变体 K、F、P、FP，清单 `chaos/eval/variants/r2-v1.json`（dry-run 过）。和原来计划的“每样工具一个变体”不一样，等主人定。
+- 造锁的注入在 `mysql_inspect` 里长什么样核对过了：是数据库 Pod 里本机的 root 会话、普通的 SQL，没有注入工具的记号；外来的会话拿着锁就是要找的原因本身，不算泄露。
+- **没有提交的改动**：`chaos/eval/variants/{system-v3.md,r2-v1.json}`、`chaos/eval/notes/{v3-rules.md,r1-results.md}`、`docs/` 下的计划、设计、进度、计划变更。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:30 UTC 被改写之前的那一版）
 
 **写于 2026-12-07 约 01:40 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Kubernetes 工具加 Istio 的六种资源并下发 ClusterRole（到这里都已提交，最后是 `190c026`，CI 全过）；MySQL 只读工具和它的账号（没有提交）。

@@ -13,32 +13,30 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了，R2 的做法登记了，**等主人同意再跑**。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交是 `3dbdaa0`；**之后的改动没有提交**（提示词 v3、R2 的变体清单、文档，清单见“上次做到哪”）；提交时只 add 自己的文件 |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 主人同意了，12-07 UTC 09:30 起压测、10:00 起注入，无人值守，约 19:30 跑完**。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交见 `git log`（R2 改成四个 flash 变体那一个；`3dbdaa0` 的 CI 49 项全过）；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1 |
 | 没做的 | （工具三样都做了）、两条“用法”的规则（提示词 v3）；R2；6a 留下的主人抽查判分器推后到跑留出集之前 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-07 约 02:30 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号（到这里都已提交并推送，最后是 `3dbdaa0`）；提示词 v3 和 R2 的设计（没有提交）。
+**写于 2026-12-07 约 02:10 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号；提示词 v3；R2 的设计和启动（都已提交并推送）。
 
 - **三组工具都在评测里可以单独打开**：`tempo`、`istio`、`mysql`（变体清单的 `tool_groups`）。取舍和各自知道的缺口在设计 6b 的 5.4、5.5、5.6。`mysql` 和 `tempo` 两组在评测脚本里只做过 dry-run，没有真跑过一轮。
 - **提示词 v3**：`chaos/eval/variants/system-v3.md`，v2 加三处，出处在 `chaos/eval/notes/v3-rules.md`。
 - **R1 的记录里更正了两处**（`chaos/eval/notes/r1-results.md`）：原来记成“用法的事”的两个场景，一个是提问时故障还没有症状（评测流程的事，R2 里给它加 soak），一个是堆的对比间隔太短。汇总的数没有变。
-- **R2 的做法登记了**（计划里 R2 那一项的七条、设计 6b 的 5.7、`docs/progress/plan-changes.md`）：四个变体 K、F、P、FP，清单 `chaos/eval/variants/r2-v1.json`（dry-run 过）。和原来计划的“每样工具一个变体”不一样，等主人定。
+- **R2 定了并且挂起来了**（计划里 R2 那一项的八条、设计 6b 的 5.7）：四个变体 K、V（只换 v3）、T（只加三组工具）、F（都加），都是 `deepseek-flash`，清单 `chaos/eval/variants/r2-v1.json`，轮次名 `r2-v1`。模型这一维这一轮不放（`deepseek-v4-pro` 被官方路由到 `deepseek-flash`，主人没有 Anthropic 的 key）。`s008` 加了 `soak: 30m`、duration 改成 60m。
+- **R2 的启动脚本在后台等着**：`tmp/agent-eval/r2-launch.sh`（不入库），进程号在 `tmp/agent-eval/r2-launch.pid`，日志 `tmp/agent-eval/r2-launch.log`。09:30 UTC 检查、备 SKU（14146 起 40 个）、起 14 小时稳态压测、暂停三个备份的 CronJob；10:00 之后先跑 `c001`，12 份报告不齐、端口转发出错或 Loki 超时率过一成就不往下注入；跑完停压测、恢复 CronJob 并补备份。评测的二进制 `tmp/agent-eval/agent` 是 12-07 重新构建的（带三组工具）。**压测在跑的时候不在本机跑测试、lint、构建。**
 - 造锁的注入在 `mysql_inspect` 里长什么样核对过了：是数据库 Pod 里本机的 root 会话、普通的 SQL，没有注入工具的记号；外来的会话拿着锁就是要找的原因本身，不算泄露。
-- **没有提交的改动**：`chaos/eval/variants/{system-v3.md,r2-v1.json}`、`chaos/eval/notes/{v3-rules.md,r1-results.md}`、`docs/` 下的计划、设计、进度、计划变更。
 
 ## 等主人定的
 
-1. **R2 按登记的做法跑不跑**（计划里 R2 那一项）：四个变体、`s008` 加 soak、先冒烟、暂停备份的 CronJob、约 9 小时、约 $20、只在低谷价时段。
-2. **提示词 v3 和 R2 设计这一批没有提交的改动提交不提交**。
-3. PR #31 合不合。
+1. PR #31 合不合。
 
 主人已经定了的：
 
-- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计。
+- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计；R2 的强模型三个选项里选了“这一轮不放模型这一维”，提交并推送后按计划跑 R2。
 - NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
 - 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
 - 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
@@ -51,8 +49,8 @@
 
 ## 下一步
 
-1. **等主人对 R2 的答复。** 同意之后按计划里 R2 那一项的第 3 到 6 条做：`s008` 的 `scenario.yaml` 加 `soak: 25m`；`scripts/cluster/agent-eval.sh build`；冒烟（`c001`，F 和 FP 各 1 遍）；暂停三个备份的 CronJob；低谷价时段起 R2（照 `tmp/agent-eval/r1-launch.sh` 的写法，换清单和轮次名 `r2-v1`）。
-2. R2 跑完：判分（要 `.env` 里的 `DEEPSEEK_API_KEY`）、出报告、按计划第 7 条读；按场景的那一半写进 `chaos/eval/notes/`。
+1. **看 R2 跑得怎么样**：`tail tmp/agent-eval/r2-launch.log`、`scripts/cluster/agent-eval.sh status --pass r2-v1`。中途停了的话先 `scripts/cluster/chaos-run.sh status` 看有没有没恢复的注入，再看压测（`pgrep -x k6`）和三个备份的 CronJob 是不是还暂停着（`kubectl -n mysql get cronjob`）。
+2. R2 跑完：核对 22 个场景都是 recovered、压测停了、CronJob 恢复了、有没有 Pod 被 OOM 杀（Loki、Tempo）；判分（要 `.env` 里的 `DEEPSEEK_API_KEY`，只在低谷价：工作日 UTC 10:00 到次日 01:00）、出报告、按计划 R2 第 8 条读；按场景的那一半写进 `chaos/eval/notes/`，记录备份到 NAS。
 3. 跑留出集之前按场景的设计查一遍有没有和 `s008` 一样“提问时还没有症状”的（只看场景的定义，不读留出集的运行记录）。
 4. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
 5. 盲测（推后）。
