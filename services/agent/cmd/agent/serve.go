@@ -38,6 +38,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/loki"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/pprof"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/tempo"
 	"github.com/palemoky/oppenheimer/services/agent/internal/trigger"
 )
 
@@ -84,6 +85,7 @@ type serveConfig struct {
 
 	prometheusURL string
 	lokiURL       string
+	tempoURL      string
 	kubeconfig    string
 	inCluster     bool
 	// impersonate 不为空时以这个身份访问 apiserver（本机用 kubeconfig 时，让权限和集群里的 Agent 一样）。
@@ -96,6 +98,9 @@ type serveConfig struct {
 	// lokiMaxInFlight、lokiQueueWait 见 loki.Config。只有 agent eval diagnose 设它们。
 	lokiMaxInFlight int
 	lokiQueueWait   time.Duration
+	// tempoMaxInFlight、tempoQueueWait 见 tempo.Config。只有 agent eval diagnose 设它们。
+	tempoMaxInFlight int
+	tempoQueueWait   time.Duration
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -280,6 +285,7 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 			MaxInFlight: cfg.lokiMaxInFlight, QueueWait: cfg.lokiQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
 		})...)
 	}
+	tools = append(tools, tempoTools(cfg, client, hidden)...)
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -300,6 +306,18 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		}))
 	}
 	return tool.NewRegistry(tools...)
+}
+
+// tempoTools 返回 tempo_* 两个工具，没有给地址时返回 nil。线上（serve、agent tool）跟着别的工具一起登记；
+// 评测里它们是可选的工具组（eval.PrepareConfig.Groups），不在基础工具里，见 evalTools。
+func tempoTools(cfg serveConfig, client *http.Client, hidden *tool.Hidden) []tool.Tool {
+	if cfg.tempoURL == "" {
+		return nil
+	}
+	return tempo.New(tempo.Config{
+		BaseURL: cfg.tempoURL, HTTP: client, Hidden: hidden,
+		MaxInFlight: cfg.tempoMaxInFlight, QueueWait: cfg.tempoQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
+	})
 }
 
 // buildBrief 返回查概况的函数（loop.Runner.Brief）；没有给 Prometheus 的地址时返回 nil。

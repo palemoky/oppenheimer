@@ -1,13 +1,18 @@
 package eval
 
 import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 )
 
 func TestParseManifestRejects(t *testing.T) {
@@ -76,5 +81,82 @@ func TestPrepareFailsAtStartup(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("Prepare(%s) = %v, want an error about %q", tc.body, err, tc.want)
 		}
+	}
+}
+
+// namedTool 是只有名字的工具，用来核对每个变体拿到的工具列表。
+type namedTool string
+
+func (n namedTool) Def() llm.ToolDef { return llm.ToolDef{Name: string(n), Schema: map[string]any{}} }
+
+func (namedTool) Call(context.Context, jsontext.Value) (tool.Result, error) {
+	return tool.Result{}, nil
+}
+
+func defNames(r *tool.Registry) []string {
+	var names []string
+	for _, d := range r.Defs() {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+func TestPrepareToolGroups(t *testing.T) {
+	base, err := tool.NewRegistry(namedTool("prom_query"), namedTool("loki_query"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseManifest([]byte(`{"variants":[
+{"name":"A","provider":"deepseek","repeats":1},
+{"name":"T","provider":"deepseek","tool_groups":["tempo"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := PrepareConfig{
+		DefaultSystem: "s", NewClient: fakeClient, Getenv: func(string) string { return "k" }, Tools: base,
+		Groups: map[string][]tool.Tool{"tempo": {namedTool("tempo_trace"), namedTool("tempo_search")}},
+	}
+	cs, err := Prepare(m, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 没有 tool_groups 的变体拿到的就是共用的那个注册表：工具定义的列表和顺序一个字节都不变。
+	if cs[0].Runner.Tools != base {
+		t.Errorf("A: got another registry %v, want the shared base one", defNames(cs[0].Runner.Tools))
+	}
+	if got, want := defNames(cs[1].Runner.Tools), []string{"loki_query", "prom_query", "tempo_search", "tempo_trace"}; !slices.Equal(got, want) {
+		t.Errorf("T: tools = %v, want %v", got, want)
+	}
+	// 组里的工具和基础工具是同一个实例（排队这类状态在参赛者之间共用）。
+	if tl, _ := cs[1].Runner.Tools.Get("prom_query"); tl != tool.Tool(namedTool("prom_query")) {
+		t.Errorf("prom_query is not the base tool: %v", tl)
+	}
+
+	for _, tc := range []struct{ body, want string }{
+		{`{"variants":[{"name":"T","provider":"deepseek","tool_groups":["tempo"],"repeats":1}]}`, `variant T: tool group "tempo" is not provided (provided: []); the "tempo" group needs -tempo-url`},
+		{`{"variants":[{"name":"T","provider":"deepseek","tool_groups":["tempo","tempo"],"repeats":1}]}`, `listed twice`},
+	} {
+		m, err := ParseManifest([]byte(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := cfg
+		if strings.Contains(tc.want, "not provided") {
+			cfg.Groups, cfg.GroupHint = nil, `the "tempo" group needs -tempo-url`
+		}
+		if _, err := Prepare(m, cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Prepare(%s) = %v, want %q", tc.body, err, tc.want)
+		}
+	}
+}
+
+func TestToolGroupsOmittedFromJSON(t *testing.T) {
+	// 变体会原样写进运行记录：没有 tool_groups 时序列化的结果里不能多出这个字段。
+	b, err := json.Marshal(Variant{Name: "A", Provider: "deepseek", Repeats: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "tool_groups") {
+		t.Errorf("tool_groups is not omitted: %s", b)
 	}
 }

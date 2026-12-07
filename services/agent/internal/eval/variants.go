@@ -7,9 +7,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
@@ -37,7 +39,10 @@ type Variant struct {
 	Brief bool `json:"brief,omitzero"`
 	// TurnNotice 为真时每轮告诉模型用了几轮（loop.Runner.TurnNotice）。
 	TurnNotice bool `json:"turn_notice,omitzero"`
-	Repeats    int  `json:"repeats"`
+	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"。
+	// 为空时工具和以前完全一样（同一个注册表），旧的清单能原样重跑。
+	ToolGroups []string `json:"tool_groups,omitzero"`
+	Repeats    int      `json:"repeats"`
 }
 
 // Manifest 是变体清单文件。
@@ -90,8 +95,13 @@ type PrepareConfig struct {
 	Dir string
 	// DefaultSystem 是编译进去的系统提示。
 	DefaultSystem string
-	// Tools 是所有参赛者共用的工具注册表（建好之后只读，工具可以并发调用）。
+	// Tools 是所有参赛者共用的基础工具注册表（建好之后只读，工具可以并发调用）。
 	Tools *tool.Registry
+	// Groups 是可选的工具组：组名 → 工具。变体在 tool_groups 里点名的组接在基础工具后面，
+	// 没点名的不给。同一个组的工具在所有点了它的变体之间共用（排队之类的状态也共用）。
+	Groups map[string][]tool.Tool
+	// GroupHint 是变体点了一个没有提供的组时，接在错误信息后面的一句提示（例如哪个组要哪个参数）。
+	GroupHint string
 	// Getenv 取密钥用，nil 时用 os.Getenv。
 	Getenv func(string) string
 	// Brief 查概况，给清单里 brief 为真的变体用；有这样的变体而它是 nil 时 Prepare 报错。
@@ -148,7 +158,11 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 		if v.MaxTurns > 0 {
 			limits.MaxTurns = v.MaxTurns
 		}
-		runner := &loop.Runner{LLM: client, Tools: cfg.Tools, System: system, Limits: limits, Price: price, TurnNotice: v.TurnNotice}
+		tools, err := variantTools(v, cfg)
+		if err != nil {
+			return nil, err
+		}
+		runner := &loop.Runner{LLM: client, Tools: tools, System: system, Limits: limits, Price: price, TurnNotice: v.TurnNotice}
 		if v.Brief {
 			if cfg.Brief == nil {
 				return nil, fmt.Errorf("variant %s: brief is on but no overview source is configured (it needs -prometheus-url)", v.Name)
@@ -160,6 +174,43 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 		})
 	}
 	return out, nil
+}
+
+// variantTools 返回变体 v 的工具注册表：没有 tool_groups 时就是共用的那个（工具定义的列表和顺序一个字节都不变），
+// 否则是基础工具加上它点名的组。点了没有提供的组、或者同一个组点了两次是错误。
+func variantTools(v Variant, cfg PrepareConfig) (*tool.Registry, error) {
+	if len(v.ToolGroups) == 0 {
+		return cfg.Tools, nil
+	}
+	var tools []tool.Tool
+	if cfg.Tools != nil {
+		for _, d := range cfg.Tools.Defs() {
+			t, _ := cfg.Tools.Get(d.Name)
+			tools = append(tools, t)
+		}
+	}
+	seen := make(map[string]bool, len(v.ToolGroups))
+	for _, g := range v.ToolGroups {
+		group, ok := cfg.Groups[g]
+		switch {
+		case seen[g]:
+			return nil, fmt.Errorf("variant %s: tool group %q is listed twice", v.Name, g)
+		case !ok:
+			available := slices.Sorted(maps.Keys(cfg.Groups))
+			msg := fmt.Sprintf("variant %s: tool group %q is not provided (provided: %v)", v.Name, g, available)
+			if cfg.GroupHint != "" {
+				msg += "; " + cfg.GroupHint
+			}
+			return nil, errors.New(msg)
+		}
+		seen[g] = true
+		tools = append(tools, group...)
+	}
+	reg, err := tool.NewRegistry(tools...)
+	if err != nil {
+		return nil, fmt.Errorf("variant %s: tools: %w", v.Name, err)
+	}
+	return reg, nil
 }
 
 func digest(b []byte) string {

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -137,6 +138,9 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 		"file with the operator notes (planned activity such as a running load test); appended to the question of variants with ops_notes")
 	fs.IntVar(&cfg.lokiMaxInFlight, "loki-max-inflight", 4, "how many Loki requests all contestants together may have in flight; 0 means no limit")
 	fs.DurationVar(&cfg.lokiQueueWait, "loki-queue-wait", 2*time.Minute, "how long a Loki request may wait in that queue")
+	fs.IntVar(&cfg.tempoMaxInFlight, "tempo-max-inflight", 4,
+		"how many Tempo requests all contestants together may have in flight (the tempo tool group, only with -tempo-url); 0 means no limit")
+	fs.DurationVar(&cfg.tempoQueueWait, "tempo-queue-wait", 2*time.Minute, "how long a Tempo request may wait in that queue")
 	cfg.limits = loop.DefaultLimits()
 	toolFlags(fs, &cfg)
 	fs.DurationVar(&cfg.pprofCPUWait, "pprof-cpu-wait", 2*time.Minute,
@@ -179,7 +183,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	// 客户端各建一份、所有参赛者共用：注册表建好之后只读，每次运行的状态在 loop 给的 tool.Scope 里。
-	tools, err := buildTools(cfg, logger)
+	tools, groups, err := evalTools(cfg, logger)
 	if err != nil {
 		return fail(fmt.Errorf("tools: %w", err))
 	}
@@ -197,6 +201,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	contestants, err := eval.Prepare(m, eval.PrepareConfig{
 		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools, Brief: briefFn,
+		Groups: groups, GroupHint: `the "` + tempoGroup + `" group needs -tempo-url`,
 	})
 	if err != nil {
 		return fail(err)
@@ -224,4 +229,23 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// tempoGroup 是评测里 tempo_* 两个工具的组名（变体清单的 tool_groups）。
+const tempoGroup = "tempo"
+
+// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*：没有 tool_groups 的变体
+// 看到的工具定义一个字节都不变，旧的清单能原样重跑。给了 -tempo-url 才提供 "tempo" 组。
+func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
+	base := cfg
+	base.tempoURL = ""
+	reg, err := buildTools(base, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	groups := map[string][]tool.Tool{}
+	if t := tempoTools(cfg, &http.Client{}, tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)); len(t) > 0 {
+		groups[tempoGroup] = t
+	}
+	return reg, groups, nil
 }
