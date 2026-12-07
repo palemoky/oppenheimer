@@ -191,7 +191,21 @@ Agent 的开发分散在三个阶段：
     - 线上的 Agent 没有换镜像、没有开 `KUBE_MESH_KINDS`，所以线上的行为没有变，只是权限先到了。
     - 没有在真的注入下看过（集群里现在没有 EnvoyFilter）；带运行标签的对象不泄露这一点只有单元测试。
     - R1 的依据：不是那 7 个没解决的场景里缺的东西（K 在网格那一类是 2/3），做它是因为改动原计划就排在这里、并且超时和摘除的配置现在完全看不到。
-  - [ ] MySQL 的只读工具：最近一次死锁、锁等待、当前的会话（要只读账号和 Secret，动集群；**主人 2026-12-07 同意加只读账号**，动手前把具体做法登记在这里：账号的权限、Secret 的键名加进 `middleware.sh` 的 `MYSQL_SECRET_KEYS`、本机的参赛者怎么连到三组 MySQL）
+  - [x] MySQL 的只读工具：最近一次死锁、锁等待、当前的会话（主人 2026-12-07 同意加只读账号；同一天写完并验收，`internal/tool/mysql/`，工具名 `mysql_inspect`；取舍在[设计 6b 的 5.6](../design/6b-agent-iteration.md)）
+    - **做法（2026-12-07 登记，动集群之前写的）**
+      - 账号照 exporter 的那一套做（`monitoring.sh exporters` 里的 `mysql_exporter_account`），不动 MySQL 的 chart、不 `helm upgrade`、不重启任何 MySQL 的 Pod：新子命令 `scripts/cluster/monitoring.sh agentmysql`，在 `monitoring` 里建 Secret `agent-mysql-auth`（一个随机密码，已存在就不动），再到三组 MySQL 的主库上各执行一次 `CREATE USER IF NOT EXISTS 'agent'@'%'` 加 `ALTER USER` 对齐密码；账号靠复制到从库。可以重复执行。
+      - 权限：`PROCESS`（看所有会话、`SHOW ENGINE INNODB STATUS`、`information_schema.INNODB_TRX`）、`REPLICATION CLIENT`（复制状态）、`SELECT ON performance_schema.*`（锁、锁等待、事务、语句摘要）。**没有任何业务库的权限**，读不到订单、库存、支付的数据；没有写权限。`MAX_USER_CONNECTIONS 5`。
+      - 知道的一处：`PROCESS` 能看到别的会话正在执行的 SQL 原文（里面有字面值）。工具给模型的是语句摘要（`DIGEST_TEXT`，字面值换成 `?`）；`SHOW ENGINE INNODB STATUS` 的死锁一节会带原文和行的值，裁剪时留结构、截短值。
+      - 工具不接受任意 SQL：固定的几种视图（会话、锁等待、长事务、最近一次死锁、复制状态），语句写死在代码里；每次查询带 `max_execution_time`，连接池每组最多 2 个连接。
+      - 本机的参赛者怎么连：评测脚本对三组的 `<组>-primary` Service 各起一个端口转发（只在变体点了工具组 `mysql` 时），密码由脚本用操作端的 `kubectl` 从 Secret 读出来、经环境变量交给评测进程（和模型的 API key 一样，不进命令行、不落盘）。线上的 Agent 以后要用时把这个 Secret 挂进去（同一个命名空间），这次不做。
+      - 影响：三个主库上各多一个账号和（评测时）最多 5 个连接；`app` 账号的连接上限是 `max_connections` 减预留，预留里本来就算了排查的人，放得下。
+    - **结果（2026-12-07）**
+      - 账号建了（`monitoring.sh agentmysql`）：三个主库上各一个 `agent`@`%`，已复制到从库。用它实测：查业务表被拒（1142）、建库被拒（1044）；会话、事务、锁等待、InnoDB 状态、从库的复制状态都读得到。
+      - 工具五种视图：`sessions`、`transactions`、`lock_waits`、`deadlock`、`replication`。`make lint test MODULES=$PWD/services/agent` 通过；集成测试在本机的 MySQL 9.7.4（和集群同版本）上用一个权限相同的临时账号真的造出了空闲不提交的事务、锁等待和死锁再读出来，CI 上也会跑（不是跳过）。
+      - 对着集群只读地试过 `mysql-main`：五种视图和三种错误（实例名写错、连不上、缺密码）的说法都对。主库上留着的那一节死锁原始约 21 KB，给模型约 2.1 KB。
+      - 验收时改了一处：落盘的原始结果里原来留着死锁那一节的整段，包括行内容的十六进制转储（业务表里行的原值），改成和给模型的一样去掉，有测试钉着。
+      - 评测脚本接好了（工具组 `mysql`，三组主库的端口转发，密码经环境变量），只做了 dry-run，没有真跑过一轮。
+      - 没做的、留给 R2 设计时定的：见设计 5.6 的“知道的缺口”。
   - [ ] Kafka、Redis 的工具（排在最后，做之前看它们的场景还中不中）
 - [ ] 接入 runbook 和历史复盘检索（**2026-11-30 起检索这一层提前做，和 4b 并行**，任务在下面“6b 检索”一节；这一项等接进 Agent 之后再勾）
   - 检索这一层（生成向量、召回一批再重排的接口、离线评测）按“可以给别的内容用”来设计，放在公共的位置：阶段 7 的推荐召回会接着用，只换索引（2026-11-18 加，见阶段 7 计划的“和诊断 Agent 复用的部分”）。文档只有几十到几百篇，先比较关键词检索、逐个算向量相似度和两者混合，不为了复用提前上近似最近邻索引
