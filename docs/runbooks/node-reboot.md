@@ -83,6 +83,7 @@
   - 三个 MySQL 从库的 binlog 都丢了掉电前的尾巴：`gtid_purged` 里各有一个缺口（`mysql-order-0-1` 是 `…:1-21405493:21973696-21975314`），复制线程照常在跑、不报错，正是 ADR-0032 说的那种。看得见的症状只有 cdc：两条管道都报 `binlog after checkpoint ... has been purged`（位点落在缺口里）。主人同意后三个都重建（08:39 到 08:42，每个不到一分钟），`middleware.sh mysql` 无 `ANOMALY`。这次节点是三台一起回来的，来不及先 cordon，从库带着旧盘跑了 15 分钟才重建。
   - cdc 两条管道 `-reset-checkpoint` 重做全量（08:42 起，约半小时内做完并消费完）；之后手工跑 `recon-daily`，**差异 0**。
   - `redis-gate-0` 的 AOF 尾部损坏、CrashLoopBackOff（[redis-down.md](redis-down.md) 常见原因 1）：坏文件挪到卷里的 `broken-20261206/`，重建 Pod 后从 `redis-gate-1` 全量同步；再 `sentinel failover` 把主库切回 `redis-gate-0`。它掉电时是主库，没同步出去的写入丢了，`InventoryGateDrift` 响了一阵后自己恢复（inventory 的核对按库存账修的）。
+  - **当时没有发现的第四件：Tempo。** 掉电时正在写的一个块留下空的 `meta.json`，开机后块列表的轮询一直失败，落盘的链路全都搜不到、压缩和过期清理停着，约 15.5 小时后（12-06 23:50 UTC）才在摸 Tempo 的接口时发现；把空块挪走后恢复，并补了告警 `TempoBlocklistPollFailing`。见 [tempo.md](tempo.md) 的“历史”。开机后的检查要加上它：`scripts/cluster/monitoring.sh promql 'tempodb_blocklist_length'` 有值。
   - 另外：一个 07:13 启动的 `recon-check` Job 被打断后超时失败，删掉了；R1 暂停着的三个备份 CronJob 要手工恢复（启动脚本跟着发压机一起断电了）。发压机（Mac mini）同样断电重启。
 - **2026-12-06，搬家（计划内整机停机 2 天 9 小时）。** 12-03 16:50 UTC 关机，12-06 02:20 UTC 开机。三台虚拟机和宿主机都是正常关机（宿主机日志里 `libvirt-guests` 等到了三台 `Shutdown of guest ... complete`，剩 195 秒）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、Redis（闸门主库回到了 `redis-gate-0`，缓存的主库变成 2、4、5）、五个服务。**没有自己恢复的三件**：
   - `mysql-order-0-1` 报 1236（常见原因 7）。它在 `k3s-agent-2`（16:50:55 关），主库在 `k3s-agent-1`（16:51:00 关），关机时少收了 1 个事务 `0555877a-…:21403299`；另外两组的主库都在先关的那个节点上，没有这个问题。主人同意后重建，从删 PVC 到就绪不到 100 秒。
