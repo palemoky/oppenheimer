@@ -4,6 +4,23 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 01:40 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Kubernetes 工具加 Istio 的六种资源并下发 ClusterRole（到这里都已提交，最后是 `190c026`，CI 全过）；MySQL 只读工具和它的账号（没有提交）。
+
+- **R1 的结果**在[计划文件 R1 的最后一段](plan/phase-6-agent.md)：K 对 A 命中 34/60 对 21/60，按场景 10 胜 1 负 9 平（符号检验 p=0.012，置换检验 p=0.058）；涨的那一块几乎都是概况带来的；还没解决的场景 7 个，各差什么在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
+- **Tempo 的两个工具写完了**（`services/agent/internal/tool/tempo`：`tempo_search`、`tempo_trace`），Opus 子 Agent 写、主会话读过并验收：`make lint test MODULES=$PWD/services/agent` 通过。评测里是可选的工具组（变体清单写 `"tool_groups": ["tempo"]`），不写的变体行为不变；`scripts/cluster/agent-eval.sh` 在有变体点了它时才起 Tempo 的端口转发（主会话改的，dry-run 看过，没有真跑过）。取舍在[设计 6b 的 5.4](design/6b-agent-iteration.md)。
+- **在真的故障数据上看过**：R1 里 `s019` 时段的链路，`tempo_trace` 直接标出调用方 3000 毫秒、被调方 5.7 毫秒的那一对。证据拿得到；模型用不用得上要 R2 量。
+- **Tempo 在集群上的故障修了（主人 12-07 同意）**：停电时写到一半的一个空块让块列表的轮询一直失败，落盘的链路约 15.5 小时搜不到、压缩和过期清理停着。空块挪到卷里的 `broken-20261206/`，00:04 UTC 恢复。补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发到集群）和 [runbooks/tempo.md](runbooks/tempo.md)，[node-reboot.md](runbooks/node-reboot.md) 的停电记录里加了这一件。
+- **备份到 NAS 了**：`~/oppenheimer-backup/2026-12-06/`（`ssh nas`），30944 个文件：`chaos/eval/runs/`（含 R1 和判分）、`chaos/eval/agree/`、`chaos/runs/`、`tmp/agent-eval/` 的日志；R1 的 16292 个文件逐个校验和一致。`.env` 不在里面。
+- **Kubernetes 的工具加了 Istio 的六种资源**（已提交）：线上默认关（`-kube-mesh-kinds`），评测里是工具组 `istio`；ClusterRole 已下发并核对。取舍在[设计 6b 的 5.5](design/6b-agent-iteration.md)。
+- **MySQL 只读工具 `mysql_inspect` 写完并验收了**（`services/agent/internal/tool/mysql/`，Opus 子 Agent 写，主会话读过语句、调用路径和死锁的裁剪）：五种固定的视图（会话、打开的事务、锁等待、最近一次死锁、复制状态），不接受 SQL。`make lint test MODULES=$PWD/services/agent` 通过，集成测试在本机 MySQL 9.7.4 上真的造锁和死锁。评测里是工具组 `mysql`。取舍和知道的缺口在[设计 6b 的 5.6](design/6b-agent-iteration.md)。
+- **MySQL 的只读账号建了（主人 12-07 同意）**：`scripts/cluster/monitoring.sh agentmysql`，三个主库上各一个 `agent`@`%`，密码在 Secret `monitoring/agent-mysql-auth`。没有业务库的权限（实测被拒）。没有动 MySQL 的 chart，没有重启 Pod。
+- **评测脚本接了 `mysql` 组**（`agent-eval.sh`：三组主库的端口转发 13306 到 13308，密码经环境变量 `MYSQL_AGENT_PASSWORD`），只做了 dry-run。
+- **没有提交的改动**：`services/agent/internal/tool/mysql/`（新建）、`services/agent/cmd/agent/{eval,eval_test,serve,tool}.go`、`services/agent/internal/eval/variants{,_test}.go`、`services/agent/go.{mod,sum}`、`scripts/cluster/{monitoring,agent-eval}.sh`、`docs/` 下的计划、设计、进度。
+- `tmp/agent-eval/agent` 还是 R1 用的那个二进制（不带 Tempo 工具）；跑带 Tempo 的轮次之前要 `agent-eval.sh build`（压测起来之前做）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 01:40 UTC 被改写之前的那一版）
 
 **写于 2026-12-07 约 01:30 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；写 Tempo 工具；修了 Tempo 在集群上的一个故障并补了告警（到这里都已提交，最后是 `d567b2c`，CI 全过）；给 Kubernetes 的工具加了 Istio 的六种资源并下发了 ClusterRole（没有提交）。
