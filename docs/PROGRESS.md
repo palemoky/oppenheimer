@@ -13,33 +13,35 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具写完并验收了（12-07），下一样是 Istio 的类型和 MySQL 只读工具。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交是 `5268dce`（CI 47 项全过）；**之后的改动没有提交**（Tempo 工具、评测脚本、告警和 runbook、文档，清单见“上次做到哪”）；提交时只 add 自己的文件 |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源都写完并验收了（12-07），下一样是 MySQL 只读工具。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交是 `d567b2c`（CI 37 项全过）；**之后的改动没有提交**（Istio 的六种资源、RBAC 清单、文档，清单见“上次做到哪”）；提交时只 add 自己的文件 |
 | 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1 |
-| 没做的 | Istio 的类型白名单、MySQL 只读工具、两条“用法”的规则（提示词 v3）；R2；6a 留下的主人抽查判分器推后到跑留出集之前 |
+| 没做的 | MySQL 只读工具、两条“用法”的规则（提示词 v3）；R2；6a 留下的主人抽查判分器推后到跑留出集之前 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-07 约 00:45 UTC。** 这次会话：R1 的核对、判分、读结果（已提交 `5268dce`）；备份到 NAS；写 Tempo 工具；修了 Tempo 在集群上的一个故障并补了告警。
+**写于 2026-12-07 约 01:30 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；写 Tempo 工具；修了 Tempo 在集群上的一个故障并补了告警（到这里都已提交，最后是 `d567b2c`，CI 全过）；给 Kubernetes 的工具加了 Istio 的六种资源并下发了 ClusterRole（没有提交）。
 
 - **R1 的结果**在[计划文件 R1 的最后一段](plan/phase-6-agent.md)：K 对 A 命中 34/60 对 21/60，按场景 10 胜 1 负 9 平（符号检验 p=0.012，置换检验 p=0.058）；涨的那一块几乎都是概况带来的；还没解决的场景 7 个，各差什么在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
 - **Tempo 的两个工具写完了**（`services/agent/internal/tool/tempo`：`tempo_search`、`tempo_trace`），Opus 子 Agent 写、主会话读过并验收：`make lint test MODULES=$PWD/services/agent` 通过。评测里是可选的工具组（变体清单写 `"tool_groups": ["tempo"]`），不写的变体行为不变；`scripts/cluster/agent-eval.sh` 在有变体点了它时才起 Tempo 的端口转发（主会话改的，dry-run 看过，没有真跑过）。取舍在[设计 6b 的 5.4](design/6b-agent-iteration.md)。
 - **在真的故障数据上看过**：R1 里 `s019` 时段的链路，`tempo_trace` 直接标出调用方 3000 毫秒、被调方 5.7 毫秒的那一对。证据拿得到；模型用不用得上要 R2 量。
 - **Tempo 在集群上的故障修了（主人 12-07 同意）**：停电时写到一半的一个空块让块列表的轮询一直失败，落盘的链路约 15.5 小时搜不到、压缩和过期清理停着。空块挪到卷里的 `broken-20261206/`，00:04 UTC 恢复。补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发到集群）和 [runbooks/tempo.md](runbooks/tempo.md)，[node-reboot.md](runbooks/node-reboot.md) 的停电记录里加了这一件。
 - **备份到 NAS 了**：`~/oppenheimer-backup/2026-12-06/`（`ssh nas`），30944 个文件：`chaos/eval/runs/`（含 R1 和判分）、`chaos/eval/agree/`、`chaos/runs/`、`tmp/agent-eval/` 的日志；R1 的 16292 个文件逐个校验和一致。`.env` 不在里面。
-- **没有提交的改动**：`services/agent/`（`internal/tool/tempo/` 新建，`cmd/agent/{eval,eval_test,serve,tool}.go`，`internal/eval/variants{,_test}.go`）、`scripts/cluster/agent-eval.sh`、`deploy/cluster/monitoring/rules/middleware.yaml` 和它的测试、`docs/runbooks/{tempo,README,node-reboot}.md`、`docs/` 下的计划、设计、进度、`chaos/eval/notes/r1-results.md`。
+- **Kubernetes 的工具加了 Istio 的六种资源**（VirtualService、DestinationRule、Sidecar、EnvoyFilter、PeerAuthentication、AuthorizationPolicy；`internal/tool/kube/mesh.go`），Opus 子 Agent 写、主会话读过接线和脱敏的部分并验收，`make lint test MODULES=$PWD/services/agent` 通过。线上默认关（`-kube-mesh-kinds`）；评测里是工具组 `istio`（变体清单写 `"tool_groups": ["istio"]`），替换同名的 `kube_*`。这几种对象不给模型看 labels 和 annotations。取舍在[设计 6b 的 5.5](design/6b-agent-iteration.md)。
+- **Agent 的 ClusterRole 下发了（主人 12-07 同意）**：多了这六种的只读，只 apply 了那一个 ClusterRole；用 Agent 的身份核对过读得到、写不了、secrets 和 configmaps 仍然读不了。线上的 Agent 没有换镜像，行为没有变。
+- **没有提交的改动**：`services/agent/internal/tool/kube/`（`mesh.go`、`mesh_test.go` 新建，另改了七个文件）、`services/agent/cmd/agent/{eval,eval_test,serve,tool}.go`、`services/agent/internal/eval/variants{,_test}.go`、`deploy/cluster/monitoring/agent.yaml`、`docs/` 下的计划、设计、进度。
 - `tmp/agent-eval/agent` 还是 R1 用的那个二进制（不带 Tempo 工具）；跑带 Tempo 的轮次之前要 `agent-eval.sh build`（压测起来之前做）。
 - 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
 
 ## 等主人定的
 
-1. **这次没有提交的改动提交不提交**（上面那一条的清单，推到 `phase-6b`、PR #31）。
+1. **Istio 这一批没有提交的改动提交不提交**（“上次做到哪”里的清单，推到 `phase-6b`、PR #31）。
 2. PR #31 合不合。
 
 主人已经定了的：
 
-- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警。
+- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole。
 - NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
 - 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
 - 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
@@ -52,13 +54,12 @@
 
 ## 下一步
 
-1. **Kubernetes 类型白名单加 Istio 的几种**（VirtualService、DestinationRule、EnvoyFilter 等；`services/agent/internal/tool/kube/kinds.go`）。评测里要能按变体开关：白名单在 `kube.Config` 里，可以照 Tempo 的做法做成一个工具组（同名工具的另一个实例要先想清楚怎么换，`variantTools` 现在只会加、不会换）。Agent 的 ServiceAccount 有没有读这几种的权限先查（没有就要加 RBAC，动集群，先问）。
-2. **MySQL 只读工具**（主人同意加账号了）：先在计划文件里登记做法（账号权限、Secret 的键、本机参赛者怎么连三组 MySQL），再动集群。对着 `r1-results.md` 里的两个场景。
-3. 两条“用法的事”（见 `r1-results.md`）归成一般的规则放进提示词 v3 或工具说明，出处记在 `chaos/eval/notes/`；不写场景里的名字和数。
-4. **R2 的设计**（登记做法后问主人，动集群）：参照是 K；K 加 Tempo、K 加 MySQL 工具各一个变体，加一个主模型换成 `deepseek-v4-pro` 的。发压时顺带：重放 Loki 的那条查询（设计 5.3）、阶段 4 留下的四件（[plan/phase-4-chaos.md](plan/phase-4-chaos.md)）。跑之前 `agent-eval.sh build`，并先用一个场景看 12 个并发下 Tempo 撑不撑得住（它的内存上限 3Gi，3b 里被 OOM 杀过）。
-5. 12-07 白天看一眼：`tempodb_blocklist_length` 从 1694 往平时的约 120 降了没有（积压的压缩和过期清理），`TempoBlocklistPollFailing` 没有响。
-6. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
-7. 盲测（推后）。
+1. **MySQL 只读工具**（主人同意加账号了）：先在计划文件里登记做法（账号权限、Secret 的键、本机参赛者怎么连三组 MySQL），再动集群。对着 `r1-results.md` 里的两个场景。
+2. 两条“用法的事”（见 `r1-results.md`）归成一般的规则放进提示词 v3 或工具说明，出处记在 `chaos/eval/notes/`；不写场景里的名字和数。
+3. **R2 的设计**（登记做法后问主人，动集群）：参照是 K；K 加 Tempo、K 加 Istio 的类型、K 加 MySQL 工具各一个变体（并发会到十几个以上，届时看要不要减遍数或分两轮），加一个主模型换成 `deepseek-v4-pro` 的。发压时顺带：重放 Loki 的那条查询（设计 5.3）、阶段 4 留下的四件（[plan/phase-4-chaos.md](plan/phase-4-chaos.md)）。跑之前 `agent-eval.sh build`，并先用一个场景看 12 个并发下 Tempo 撑不撑得住（它的内存上限 3Gi，3b 里被 OOM 杀过）。
+4. 12-07 白天看一眼：`tempodb_blocklist_length` 从 1694 往平时的约 120 降了没有（积压的压缩和过期清理），`TempoBlocklistPollFailing` 没有响。
+5. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
+6. 盲测（推后）。
 
 ## 集群现在
 
@@ -75,6 +76,7 @@
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
 - `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
+- Agent 的 ClusterRole `oppenheimer-agent-readonly` 12-07 多了 Istio 六种资源的只读（清单在工作区里，还没有提交）。
 - Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 

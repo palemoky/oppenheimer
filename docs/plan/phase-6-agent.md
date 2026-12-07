@@ -183,7 +183,14 @@ Agent 的开发分散在三个阶段：
     - **在真的故障数据上看过**（12-07，只读）：R1 里 `s019` 那段时间的链路，`tempo_search` 用“慢的客户端调用”搜得到，`tempo_trace` 的总览第一条就是调用方 3000 毫秒、被调方 5.7 毫秒的那一对。这是 R1 里四个变体都没有拿到的证据；模型会不会去用、用了能不能中，要 R2 量。
     - 线上的 Agent（镜像 `2ad4fab`）没有换，没有配 `TEMPO_URL`；系统提示词没有改（工具自己的说明里有 TraceQL 的速查）。
     - **顺带发现并修了集群上的一件事（主人 12-07 同意）**：停电之后 Tempo 的块列表一直读不出来，落盘的链路全都搜不到。空块挪走后恢复，补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发）和 [runbooks/tempo.md](../runbooks/tempo.md)。R1 没有变体用 Tempo，不受影响。
-  - [ ] Kubernetes 的类型白名单加 Istio 的几种（VirtualService、DestinationRule、EnvoyFilter 等）
+  - [x] Kubernetes 的类型白名单加 Istio 的几种（VirtualService、DestinationRule、EnvoyFilter 等）（2026-12-07 写完并验收，`internal/tool/kube/mesh.go`；`make lint test MODULES=$PWD/services/agent` 通过；取舍在[设计 6b 的 5.5](../design/6b-agent-iteration.md)）
+    - **做法（2026-12-07 定，动手前登记）**：六种，名单写死：VirtualService、DestinationRule、Sidecar（`networking.istio.io/v1`）、EnvoyFilter（`v1alpha3`）、PeerAuthentication、AuthorizationPolicy（`security.istio.io/v1`）；版本在集群上核对过（Istio 1.32）。走 client-go 的 dynamic 客户端，不引入 Istio 的客户端库；“没有通用读取路径”的边界不变。`kube_describe` 给名字、创建时间、generation 和 spec 的 YAML。
+    - **不给模型看这几种对象的 labels 和 annotations**（落盘的原始结果里也去掉）：注入工具建的对象带运行标签，last-applied 注解是一整份副本。对象本身是正当的证据（设计里这一类场景对应的就是“有人下发了一条错的流量治理配置”）。
+    - 线上默认关（`-kube-mesh-kinds`）；评测里是工具组 `istio`，替换同名的 `kube_*`（`variantTools` 从“只加”改成“同名替换”）。
+    - **ClusterRole 下发了（主人 12-07 同意）**：`oppenheimer-agent-readonly` 多了两条规则（这六种的 `get, list, watch`）。只 apply 了清单里的这一个 ClusterRole（`bin/yq 'select(.kind == "ClusterRole")' deploy/cluster/monitoring/agent.yaml | kubectl apply -f -`，先 `kubectl diff` 看过只多这两条），没有跑 `monitoring.sh agent`（它会连镜像一起换）。下发后用 Agent 的身份核对：六种都能 list，create、delete 都是 no，secrets、configmaps 仍然是 no；用这个身份跑 `kube_get`、`kube_describe` 读到了 DestinationRule。
+    - 线上的 Agent 没有换镜像、没有开 `KUBE_MESH_KINDS`，所以线上的行为没有变，只是权限先到了。
+    - 没有在真的注入下看过（集群里现在没有 EnvoyFilter）；带运行标签的对象不泄露这一点只有单元测试。
+    - R1 的依据：不是那 7 个没解决的场景里缺的东西（K 在网格那一类是 2/3），做它是因为改动原计划就排在这里、并且超时和摘除的配置现在完全看不到。
   - [ ] MySQL 的只读工具：最近一次死锁、锁等待、当前的会话（要只读账号和 Secret，动集群；**主人 2026-12-07 同意加只读账号**，动手前把具体做法登记在这里：账号的权限、Secret 的键名加进 `middleware.sh` 的 `MYSQL_SECRET_KEYS`、本机的参赛者怎么连到三组 MySQL）
   - [ ] Kafka、Redis 的工具（排在最后，做之前看它们的场景还中不中）
 - [ ] 接入 runbook 和历史复盘检索（**2026-11-30 起检索这一层提前做，和 4b 并行**，任务在下面“6b 检索”一节；这一项等接进 Agent 之后再勾）
