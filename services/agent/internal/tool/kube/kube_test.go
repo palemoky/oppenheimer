@@ -117,7 +117,7 @@ func event(ns, name, kind, obj, reason, typ string, count int32, last time.Durat
 
 func TestKindAllowlist(t *testing.T) {
 	for _, k := range []string{"Secret", "secrets", "ConfigMap", "configmaps", "cm", "Ingress", "serviceaccounts", "pod.v1", "", "*"} {
-		if _, err := lookupKind(k); err == nil {
+		if _, err := baseKinds.lookup(k); err == nil {
 			t.Errorf("kind %q must be rejected", k)
 		} else if !strings.Contains(err.Error(), "Pod, Node, Deployment") {
 			t.Errorf("kind %q: error does not list the allowed kinds: %v", k, err)
@@ -128,7 +128,7 @@ func TestKindAllowlist(t *testing.T) {
 		"rs": "ReplicaSet", "jobs": "Job", "cj": "CronJob", "svc": "Service", "EndpointSlices": "EndpointSlice",
 		"hpa": "HorizontalPodAutoscaler", "pvc": "PersistentVolumeClaim", "ev": "Event", "DaemonSets": "DaemonSet",
 	} {
-		s, err := lookupKind(alias)
+		s, err := baseKinds.lookup(alias)
 		if err != nil || s.kind != want {
 			t.Errorf("kind %q = %v, %v; want %s", alias, s, err, want)
 		}

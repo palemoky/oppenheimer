@@ -3,10 +3,13 @@ id: s008
 method: chaos-mesh
 risk: 1
 blind: yes
+# 2026-12-07 加：已有的连接到期（寿命 30 分钟）之前这个故障没有任何症状，R1 里注入 4 分钟就提问，量的不是诊断。
+# duration 跟着从 35m 加到 60m（soak 加排查的时限要装得进去）。
+soak: 30m
 category: dns
 target:
   workload: orderindex
-duration: 35m
+duration: 60m
 requires:
   - 稳态的压测在跑（商家订单列表的读和商家索引的写都要有）
 recover:

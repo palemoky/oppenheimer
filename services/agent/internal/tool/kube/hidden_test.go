@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
@@ -114,5 +115,65 @@ func TestHiddenEventByName(t *testing.T) {
 	}
 	if _, err := hiddenCall(t, hiddenFixture(), "kube_get", `{"kind":"event","namespace":"shop","name":"plain"}`); err != nil {
 		t.Fatalf("a plain event must still be readable: %v", err)
+	}
+}
+
+// Istio 的资源也一样：隐藏的命名空间里的对象不出现在列表里，指名去读和一个不存在的命名空间一字不差。
+func TestHiddenMesh(t *testing.T) {
+	hidden := tool.NewHidden("chaos-mesh", "chaos-mesh.org")
+	fixture := func() *dynamicfake.FakeDynamicClient {
+		return meshFake(
+			meshObj(gvrVirtualService, "shop", "order", time.Hour, map[string]any{"hosts": []any{"order"}}),
+			meshObj(gvrVirtualService, "chaos-mesh", "injector", time.Hour, map[string]any{"hosts": []any{"injector"}}),
+		)
+	}
+	call := func(d *dynamicfake.FakeDynamicClient, name, input string) (tool.Result, error) {
+		return meshTools(t, d, hidden)[name].Call(t.Context(), jsontext.Value(input))
+	}
+	for _, c := range []struct{ name, input string }{
+		{"kube_get", `{"kind":"vs"}`},
+		{"kube_get", `{"kind":"vs","selector":"app=order"}`},
+		{"kube_describe", `{"kind":"vs","name":"order"}`},
+	} {
+		res, err := call(fixture(), c.name, c.input)
+		if err != nil {
+			t.Errorf("%s %s: %v", c.name, c.input, err)
+			continue
+		}
+		for _, out := range []string{res.Text, string(res.Raw)} {
+			if strings.Contains(out, "injector") || strings.Contains(strings.ToLower(out), "chaos") {
+				t.Errorf("%s %s leaks the hidden part:\n%s", c.name, c.input, out)
+			}
+		}
+		if !strings.Contains(res.Text, "order") {
+			t.Errorf("%s %s lost the visible object:\n%s", c.name, c.input, res.Text)
+		}
+	}
+	if text := mustMeshCall(t, fixture(), "kube_get", `{"kind":"vs"}`).Text; !strings.Contains(text, "injector") {
+		t.Fatalf("without a hidden list the fixture's object should show:\n%s", text)
+	}
+
+	for _, c := range []struct{ name, input string }{
+		{"kube_get", `{"kind":"vs","namespace":"NS"}`},
+		{"kube_get", `{"kind":"vs","namespace":"NS","name":"injector"}`},
+		{"kube_get", `{"kind":"vs","name":"injector"}`},
+		{"kube_describe", `{"kind":"vs","namespace":"NS","name":"injector"}`},
+		{"kube_describe", `{"kind":"vs","name":"injector"}`},
+	} {
+		answer := func(ns string) string {
+			d := fixture()
+			if ns != "chaos-mesh" {
+				d = meshFake(meshObj(gvrVirtualService, "shop", "order", time.Hour, map[string]any{"hosts": []any{"order"}}))
+			}
+			res, err := call(d, c.name, strings.ReplaceAll(c.input, "NS", ns))
+			out := res.Text
+			if err != nil {
+				out = "error: " + err.Error()
+			}
+			return strings.ReplaceAll(out, ns, "NS")
+		}
+		if got, want := answer("chaos-mesh"), answer("nowhere"); got != want {
+			t.Errorf("%s %s:\nhidden:      %s\nnonexistent: %s", c.name, c.input, got, want)
+		}
 	}
 }

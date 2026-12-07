@@ -13,57 +13,67 @@
 
 | | |
 |---|---|
-| 阶段 | **6a（诊断 Agent 的评测）**。计划：[plan/phase-6-agent.md](plan/phase-6-agent.md)，设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6a`，PR #28，推到了 `2985525`（CI 全过）。之后的文档改动没有提交；提交时只 add 自己的文件 |
-| 做完的 | 评测的设计（主人确认）、分集、历史运行存档、参赛者（`agent eval question`、`diagnose`）、编排脚本、判分器（`judge`、`agree`）、汇总（`report`）、28 份参照标注。`make lint test MODULES=$PWD/services/agent` 通过 |
-| 没做的 | 6a 只差主人抽查判分器（已经知道答案的场景）和合 PR #28；然后写 6b 先改什么的提议 |
-| 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063，原来在分支上叫 0047）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 设计好了但没有跑：12-07 主人要离开几天，整机关机，回来后重新定时间**。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交见 `git log`（R2 改成四个 flash 变体那一个；`3dbdaa0` 的 CI 49 项全过）；提交时只 add 自己的文件 |
+| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1 |
+| 没做的 | （工具三样都做了）、两条“用法”的规则（提示词 v3）；R2；6a 留下的主人抽查判分器推后到跑留出集之前 |
+| 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-03 约 16:35 UTC。**
+**写于 2026-12-07 约 07:00 UTC，整机关机之前。** 主人要离开好几天，集群、NAS、Mac mini 都关机。**R2 没有跑**。
 
-- **基线跑完了**（10:00 到 16:12 UTC，一口气，无人值守）：开发集 20 个场景全部 `recovered`，180 份报告都交了，对账全是 0，压测停了。`judge` 和 `report` 也跑了（判分器 v1）。**初步的数**：A（基线）按运行命中 32%，B 35%，C 33%，按场景成对比三者分不出高下；A 有三分之二的报告撞 25 轮上限截断。表和几条观察在[计划文件](plan/phase-6-agent.md) 6a 基线那一项下面，明细在 `chaos/eval/runs/baseline-v1/`（不入库，主人盲测前不读）。
-- **判分器的第二批校验过了，刚好九成**（16:45 UTC）：从基线里抽 40 份由主会话标注（`chaos/eval/labels/baseline-v1.jsonl`），“命中 / 不是命中”36/40；两批 68 份里判分器只偏严、一次没有偏松，所以表里的命中率是下界（按参照的口径约四成）。计划里“基线”那一项勾了；“判分器先被评测”还差主人抽查。
-- **标注时看到两件影响基线怎么读的事**（细节在计划文件基线那一项下面）：场景连着做，前面场景的残留（还在响的 SLO 告警、日志）进了后面的诊断，至少 5/40 因此没中；把稳态压测当成故障仍是最常见的没中（至少 8/16），带了背景那句话的 B 也一样。
-- **不入库的数据 16:39 UTC 备份到了 NAS**：`~/oppenheimer-backup/2026-12-03/`（`ssh nas`，用户 `me` 的个人目录），内容是 `tmp/`、`chaos/eval/{runs,history,agree}`、`chaos/runs`，两边 22900 个文件、字节数一致。之后新产生的（第二批的判分输出，224K 左右）不在里面。`.env` 和 kubeconfig 没有备。NAS 上 rsync 用不了（权限被拒），用的是 tar 经 ssh。
-- **主人说约 12-04 02:30 UTC 要搬家、全部设备关机。** 关机顺序、搬的时候和开机后要核对的在 `docs/runbooks/node-reboot.md`；要点：宿主机先正常关机并等它断电，再关 NAS；PCIe 网卡不要换槽；网段保持 192.168.50.0/24；开机后看三台虚拟机是不是正常关机的、`middleware.sh mysql`、Kafka 资源是不是 Ready、`loadtest.sh preflight`。
-- 之前做完的：判分器一致率第一批 93%；流水线在 e2e 里走通；三个 Dockerfile 漏新模块的修正合进了 `main`（PR #29）。
-- **没有提交的**：`chaos/eval/labels/baseline-v1.jsonl`（新增）、`docs/plan/phase-6-agent.md`、本文件。`phase-6a` 推到了 `6ac45d7`（PR #28），还没有合 `main`。
-- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
-- 可能有另一个会话在做阶段 10（主人 12-03 问过）：它应该在单独的 worktree 或 MacBook 上，不改本文件。
+- **R2 的启动脚本 06:25 UTC 停掉了**，当时还在等 09:30，没有碰过集群（没有起压测、没有备 SKU、没有暂停 CronJob、没有 `r2-v1` 的运行目录）。R2 的设计、清单、提示词 v3、三组工具都在，回来后重新定时间就能跑：`tmp/agent-eval/r2-launch.sh`（不入库，NAS 上有备份），参数是“起压测的时刻、开始注入的时刻、SKU 起点”，上次是 `all 2026-12-07T09:30:00Z 2026-12-07T10:00:30Z 14146`。评测的二进制 `tmp/agent-eval/agent` 是 12-07 构建的（带三组工具）。
+- **照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 做了关机前的第 1 到 4 步**（第一次照着做）：探针停了，五个服务缩到 0；三组 MySQL 主从的 `gtid_executed` 隔 40 秒两遍不变、主从相同；cdc 两条管道的位点和它读的从库相同；不入库的数据备份到 NAS。第 5 步（关机）主人自己做。
+- **手册里有一处不对，改了**：gateway 和 order 有 KEDA 的 ScaledObject（最少 2 个副本），直接 `kubectl scale` 到 0 会在一分钟内被拉回去（这次就是这样，订单库多写了几十个事务才发现）。要先给两个 ScaledObject 加注解 `autoscaling.keda.sh/paused-replicas=0`，开机后去掉。**这个注解现在在集群上，没有入库。**
+- **备份**：NAS 的 `~/oppenheimer-backup/2026-12-07/`（`ssh nas`），`tmp/`、`chaos/eval/{runs,history,agree}`、`chaos/runs`，40299 个文件、6791878917 字节，两边一致。`.env` 和 kubeconfig 不在里面。
+- 留出集的 8 个场景按定义查过有没有“提问时还没有症状”的：只有 `s013` 卡在边上（计划 R2 的第 4 条）。
+- 之前做完并推送的：三组工具（`tempo`、`istio`、`mysql`，设计 6b 的 5.4 到 5.6；`mysql` 和 `tempo` 在评测脚本里只做过 dry-run）、提示词 v3（出处在 `chaos/eval/notes/v3-rules.md`）、R1 记录的两处更正、R2 的设计（计划里 R2 那一项的八条、设计 6b 的 5.7）。
 
 ## 等主人定的
 
-没有在等的。基线之后要定的会是 6b 先改什么（轮数、巡检问题怎么查、把握怎么报），等第二批校验过了再提。
+1. PR #31 合不合。
 
 主人已经定了的：
 
+- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计；R2 的强模型三个选项里选了“这一轮不放模型这一维”，提交并推送后按计划跑 R2；**现在关机、停掉 R2、做手册的第 1 到 4 步、提交并推送**。
+- NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
+- 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
+- 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
+- 判分器的抽查推后到 6b 跑留出集之前，6b 先开始（12-06，记在计划变更里）。
+- 停机超过 binlog 保留期不改配置、不加告警，照手册手工处理（12-06）：[runbooks/planned-shutdown.md](runbooks/planned-shutdown.md)，还没有照着做过。
 - 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
-- 基线一口气跑完（12-03，已经做了）。
 - 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
 - 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
 - 拐点以上比原来差先记着；入口 Envoy 的替身差 5m 不专门去挤。
 
 ## 下一步
 
-1. **搬家之后先核对集群**（见“上次做到哪”最后一条和 `docs/runbooks/node-reboot.md`），再做别的。
-2. 主人抽查判分器：给他场景编号、判分器的四选一和参照标注的对照表（不带场景内容），他挑自己已经知道答案的看。然后勾掉“判分器先被评测”，6a 收尾（合 PR #28）。出正式的数之前定下判分器两遍不一致（约一成）怎么处理。
-3. 阶段 4 留下、要等发压顺带做的四件（量 A3 等，见 [plan/phase-4-chaos.md](plan/phase-4-chaos.md)）**这次基线没有顺带做**；这 6 小时的压测数据还在 Prometheus 里，能从指标回看的可以回看，其余的等下一次发压。
-4. 写 6b 先改什么的提议：从“什么是正常”的来源、告警是不是旧的、巡检问题怎么查、把握怎么报、轮数里排先后；评测再跑时场景之间怎么隔开也在这里定。
-5. 盲测（推后）。
+1. **开机**：照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”：先开 NAS 再开宿主机；核对 MySQL 主从、`Kafka` 资源；`scripts/cluster/middleware.sh mysql` 恢复半同步；去掉两个 ScaledObject 的暂停注解（`kubectl -n oppenheimer annotate scaledobject gateway order autoscaling.keda.sh/paused-replicas-`），把 inventory、payment、orderindex 改回 2 个副本，起探针，`scripts/cluster/loadtest.sh preflight`；看 Redis 主库的分布；把经过记到 node-reboot.md 的“历史”。错过的备份和对账不会补跑，`MySQLBackupStale`、`ReconNotRunning` 会响到下一次成功。
+2. **和主人重新定 R2 的时间**（故障注入和发压，要主人对具体时间点头），照计划 R2 那一项跑。跑的时候看 `tail tmp/agent-eval/r2-launch.log`、`scripts/cluster/agent-eval.sh status --pass r2-v1`；压测在跑的时候不在本机跑测试、lint、构建。
+3. R2 跑完：核对 22 个场景都是 recovered、压测停了、CronJob 恢复了、有没有 Pod 被 OOM 杀（Loki、Tempo）；判分（要 `.env` 里的 `DEEPSEEK_API_KEY`，只在低谷价：工作日 UTC 10:00 到次日 01:00）、出报告、按计划 R2 第 8 条读；按场景的那一半写进 `chaos/eval/notes/`，记录备份到 NAS。
+4. 跑留出集时看一眼 `s013`：它按设计要 2.5 到 5 分钟才把池占满，提问在第 4 分钟。
+5. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
+6. 盲测（推后）。
 
 ## 集群现在
 
-**2026-12-03 00:55 UTC 看的；16:27 UTC 基线结束后看过：三个节点 Ready，`oppenheimer` 里 16 个 Pod 在跑（order 有一个重启过一次，是 s004 的预期结果），只有 Watchdog 在响，没有进行中的实验，没有残留的 chaos 对象。基线的 20 次注入都恢复了；下面各条是基线之前的状态，被注入动过又恢复的部分（Pod 的年龄、可能的主从角色）没有逐条重新核对。**
+**2026-12-07 约 00:30 UTC 看的；07:00 UTC 关机前的改动：探针和五个服务都是 0 个副本，gateway、order 的 ScaledObject 带暂停注解，三组 MySQL 主从和 cdc 都追平了、没有写入。下面写“起着”“两个副本”的是关机前平时的样子，开机后照“下一步”第 1 条恢复。**
 
-- 三个节点 Ready（`k3s-agent-1` 15 GiB）。探针起着，压测停了，对账的两个 CronJob 恢复了，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有告警在响（SLO 的中档、慢档燃烧告警可能还要响一阵）。没有进行中的故障实验。`kafka-dual-0` 12-02 13:17 起是新的 Pod（V4 删过三次）。
-- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。告警规则、exporter、kps、入口的策略是仓库现在的样子。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON。六个实例 12-02 23:42 到 23:45 重启过（V7）：`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。`mysql-order-0-1` 的盘是 K9 里新 CLONE 的。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
-- **Redis**：闸门主库是 `redis-gate-1`（K6a 切过去的，没有回切）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/` 两份坏的 AOF（没有删）。缓存主库 3、4、5 分在三个节点（K6c 之后换过主）。
-- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0；`service-deferrable` 这个类删了。
-- `oppenheimer` 里留着两个空的 `PodNetworkChaos` 对象（K7 的痕迹）。
-- **SKU 下次从 13986 起。**
+- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
+- **在响的告警**：只剩 Watchdog（12-06 23:01 UTC 看的；00:10 新下发的 `TempoBlocklistPollFailing` 没有在响）。
+- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-06 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-06 21:30 成功。
+- **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
+- **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
+- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
+- **SKU 下次从 14146 起**（13986 到 14145 是 R1 的四次起压测用的）。
+- Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
+- Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
+- `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
+- Tempo 的块列表修好后恢复了（12-07 约 02:30 UTC 看的）：块数从 1694 降到 52，轮询没有再出错，除 Watchdog 外没有告警在响。
+- Agent 的 ClusterRole `oppenheimer-agent-readonly` 12-07 多了 Istio 六种资源的只读。
+- 三组 MySQL 12-07 各多了一个只读账号 `agent`（只有 `PROCESS`、`REPLICATION CLIENT`、`performance_schema` 的 `SELECT`），Secret `monitoring/agent-mysql-auth`。
 - Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
@@ -84,9 +94,9 @@
 | 设备 | 状态 |
 |---|---|
 | MacBook Pro | 备用；只用来远程连 Mac mini |
-| Ubuntu 3900X | 开机（2026-11-17），内存 48GB（虚拟机 14、15、14 GiB），k3s 三个节点 Ready，Ubuntu 26.04.1，有线经 PCIe 网卡 `enp41s0` 接在网桥 `br0` 上（千兆，192.168.50.7），Wi-Fi（.8，`ssh ubt`）和板载口（.6，插着一根线）是管理通道；三台虚拟机在运行并设了自启 |
-| Mac mini | 开机，k6 2.4.0，有线接入；2026-11-21 起是开发机和集群操作端（见 `docs/infra/hardware.md`） |
-| DS218+ | 开机（2026-11-17） |
+| Ubuntu 3900X | **2026-12-07 关机（主人离开几天）**；之前：开机（2026-12-06 搬家后），内存 48GB（虚拟机 14、15、14 GiB），k3s 三个节点 Ready，Ubuntu 26.04.1，有线经 PCIe 网卡 `enp41s0` 接在网桥 `br0` 上（千兆，192.168.50.7），Wi-Fi（.8，`ssh ubt`）和板载口（.6，插着一根线）是管理通道；三台虚拟机在运行并设了自启 |
+| Mac mini | **2026-12-07 关机**；k6 2.4.0，有线接入；2026-11-21 起是开发机和集群操作端（见 `docs/infra/hardware.md`） |
+| DS218+ | **2026-12-07 关机**（之前：2026-12-06 搬家后；备份的 NFS 没有单独核对，今晚的备份任务成功即说明它是好的） |
 
 ## 本机开发环境
 

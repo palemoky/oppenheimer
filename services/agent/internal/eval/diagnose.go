@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -54,6 +55,9 @@ type DiagnoseConfig struct {
 	Concurrency int
 	// MaxTotalCost 是总费用的上限（美元）：已结束的运行加起来到了它，就不再启动新的运行。
 	MaxTotalCost float64
+	// OpsNotes 是运维备注（计划内的事，例如正在跑的压测），接在 ops_notes 为真的变体的问题后面。
+	// 所有参赛者拿到的是同一份；空的表示没有备注。见设计 6b 第 2 节第 5 项。
+	OpsNotes string
 	// FaultEndsAt 是故障结束的时刻，零值表示不知道。
 	FaultEndsAt time.Time
 	// Force 为真时在模型的高峰时段也跑。
@@ -243,6 +247,9 @@ func runOne(ctx context.Context, cfg DiagnoseConfig, store *runlog.Store, now fu
 	id := j.id()
 	c := j.c
 	question := cfg.Question
+	if c.OpsNotes {
+		question += OpsNotesBlock(cfg.OpsNotes)
+	}
 	if c.QuestionSuffix != "" {
 		question += "\n\n" + c.QuestionSuffix
 	}
@@ -287,6 +294,17 @@ func runOne(ctx context.Context, cfg DiagnoseConfig, store *runlog.Store, now fu
 		rs.Error = res.Err.Error()
 	}
 	return rs
+}
+
+// OpsNotesBlock 把运维备注排成接在问题后面的一段；备注是空的时候返回空串。
+// 备注是人和压测脚本写的、关于计划内的事的说明，注入故障的脚本不写它。
+func OpsNotesBlock(notes string) string {
+	notes = strings.TrimSpace(notes)
+	if notes == "" {
+		return ""
+	}
+	return "\n\nOperator notes (planned activity and known background, written by the operators; " +
+		"what they describe is expected and is not by itself a fault):\n" + notes
 }
 
 // safeRun 跑一次循环，把 panic 变成结束原因 panic。panic 之前花掉的钱不知道，按 0 算。

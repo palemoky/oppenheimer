@@ -57,6 +57,15 @@ loki:
     per_stream_rate_limit_burst: 32MB
     # 单体模式下一次查询不要把自己撑爆。
     max_query_parallelism: 4
+    # 一次查询最多读多少字节。Loki 在执行之前按索引的统计估算，超了直接拒绝（HTTP 400，提示缩小时间范围或者把选择器写窄），
+    # 不是读到一半才失败。默认是 0（不限）：2026-12-06 评测时 12 个诊断 Agent 的查询把它撑到被 OOM 杀掉，
+    # 12-03 的基线里也被杀过两次。撑爆它的是“整个命名空间两小时的日志逐行解析 JSON”这一类：压测时（570 请求/秒）
+    # 整个 oppenheimer 命名空间约 37 MB/分钟、gateway 约 20 MB/分钟，两小时就是 4 GB 多，几条并发就过了内存上限。
+    # 1 GB 相当于整个命名空间约 27 分钟、gateway 约 50 分钟、别的单个服务约 2 小时。
+    max_query_bytes_read: 1GB
+    # 查询的时限，默认 5 分钟。诊断 Agent 的工具 15 秒就不等了，Grafana 里人看的也用不到这么久；
+    # 没人等的查询继续跑只是占内存。
+    query_timeout: 30s
 
   # 真正删数据的是 compactor。单体模式里它和其他组件在同一个进程里。
   compactor:
@@ -79,11 +88,12 @@ singleBinary:
   sidecar: false
   resources:
     requests: {cpu: 100m, memory: 512Mi}
-    limits: {memory: 1536Mi}
+    # 1536Mi 时被查询撑爆过（见上面 max_query_bytes_read 的注释），平时约 570 MiB。
+    limits: {memory: 3Gi}
   extraEnv:
     # Go 的内存上限设得比容器上限低一点，GC 会在撞上 cgroup 上限被 OOM 杀掉之前更勤地回收。
     - name: GOMEMLIMIT
-      value: 1400MiB
+      value: 2700MiB
   # 优先放到 k3s-server（和 kube-prometheus-stack.yaml 一样的理由：阶段 4 关的是 agent 节点，监控不能跟着被关）。
   # 用“优先”而不是“必须”。chart 默认的是“同节点互斥”的硬反亲和，只有一个副本，没有意义，一并替换掉。
   affinity:

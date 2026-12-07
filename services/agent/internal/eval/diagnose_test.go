@@ -380,3 +380,59 @@ func TestDiagnoseRefusesPeakHoursWithoutForce(t *testing.T) {
 		t.Errorf("fault_active_at_end set without -fault-ends-at: %+v", r)
 	}
 }
+
+func TestOpsNotesBlock(t *testing.T) {
+	if got := OpsNotesBlock(" \n"); got != "" {
+		t.Errorf("empty notes = %q", got)
+	}
+	got := OpsNotesBlock("load test since 09:25\n")
+	if !strings.HasPrefix(got, "\n\nOperator notes (") || !strings.HasSuffix(got, ":\nload test since 09:25") {
+		t.Errorf("block = %q", got)
+	}
+}
+
+func TestDiagnoseVariantSwitches(t *testing.T) {
+	const manifest = `{"variants":[
+{"name":"A","provider":"anthropic","model":"claude-haiku-5-5","repeats":1},
+{"name":"N","provider":"anthropic","model":"claude-haiku-5-5","ops_notes":true,"question_suffix":"Be brief.","repeats":1}]}`
+	f := prepare(t, manifest, nil)
+	cfg := baseConfig(t, f)
+	cfg.OpsNotes = "steady load since 09:25\n"
+	if _, err := Diagnose(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	// 备注只进打开了 ops_notes 的变体，排在问题和后缀之间；写进 meta.json 的就是模型拿到的问题。
+	var a, n runlog.Meta
+	readJSON(t, filepath.Join(cfg.Out, "A-1", "meta.json"), &a)
+	readJSON(t, filepath.Join(cfg.Out, "N-1", "meta.json"), &n)
+	if a.Question != "What is wrong?" {
+		t.Errorf("A question = %q", a.Question)
+	}
+	if want := "What is wrong?" + OpsNotesBlock(cfg.OpsNotes) + "\n\nBe brief."; n.Question != want {
+		t.Errorf("N question = %q, want %q", n.Question, want)
+	}
+}
+
+func TestPrepareBriefAndTurnNotice(t *testing.T) {
+	m, err := ParseManifest([]byte(`{"variants":[
+{"name":"A","provider":"deepseek","repeats":1},
+{"name":"K","provider":"deepseek","brief":true,"turn_notice":true,"ops_notes":true,"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := PrepareConfig{DefaultSystem: "s", NewClient: fakeClient, Getenv: func(string) string { return "k" }}
+	if _, err := Prepare(m, cfg); err == nil || !strings.Contains(err.Error(), "variant K: brief is on") {
+		t.Fatalf("Prepare without an overview source = %v", err)
+	}
+	cfg.Brief = func(context.Context) []loop.BriefSection { return nil }
+	cs, err := Prepare(m, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].Runner.Brief != nil || cs[0].Runner.TurnNotice {
+		t.Errorf("A has the switches on: %+v", cs[0].Runner)
+	}
+	if cs[1].Runner.Brief == nil || !cs[1].Runner.TurnNotice {
+		t.Errorf("K lacks the switches: %+v", cs[1].Runner)
+	}
+}

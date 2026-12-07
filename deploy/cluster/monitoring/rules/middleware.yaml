@@ -486,3 +486,19 @@ spec:
             summary: "Collector（{{ $labels.pod }}）导出 {{ $labels.data_type }} 到 {{ $labels.exporter }} 的队列占了 {{ $value | humanizePercentage }}"
             description: "导出的速度跟不上进来的速度，或者下一跳收不了。agent 上队列满了会堵住读日志（不丢，但日志到得晚、agent 的内存涨）；gateway 上队列满了之后新的数据被丢。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/otel-collector.md
+
+        # Tempo 读不出块列表：每 5 分钟轮询一次后端的块，失败时 tempodb_blocklist_tenant_index_errors_total 每次加 1。
+        # 读不出来时已经落盘的链路全都搜不到（只剩 live-store 里最近十几分钟的），压缩和过期清理也停，盘只涨不落；
+        # 写入不受影响，所以别的告警都不响。2026-12-06 停电后一个写到一半的空块让它失败了 17 小时没人发现，才加的这条。
+        # 窗口 15m（三次轮询）、for 15m：连着失败半小时才响，Tempo 重启时偶尔失败一次不响。
+        - alert: TempoBlocklistPollFailing
+          expr: |
+            max by (job, tenant) (increase(tempodb_blocklist_tenant_index_errors_total[15m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+            component: tempo
+          annotations:
+            summary: "Tempo 读不出块列表（租户 {{ $labels.tenant }}），15 分钟内失败 {{ $value | humanize }} 次"
+            description: "Tempo 轮询后端的块失败。已经落盘的链路搜不到（只剩最近十几分钟的），压缩和过期清理停了，盘会一直涨。写入不受影响。多半是一个损坏的块（非正常关机时写到一半）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/tempo.md

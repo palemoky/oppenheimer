@@ -4,6 +4,152 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 07:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 02:20 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号；提示词 v3；R2 的设计和启动（都已提交并推送）。
+
+- **三组工具都在评测里可以单独打开**：`tempo`、`istio`、`mysql`（变体清单的 `tool_groups`）。取舍和各自知道的缺口在设计 6b 的 5.4、5.5、5.6。`mysql` 和 `tempo` 两组在评测脚本里只做过 dry-run，没有真跑过一轮。
+- **提示词 v3**：`chaos/eval/variants/system-v3.md`，v2 加三处，出处在 `chaos/eval/notes/v3-rules.md`。
+- **R1 的记录里更正了两处**（`chaos/eval/notes/r1-results.md`）：原来记成“用法的事”的两个场景，一个是提问时故障还没有症状（评测流程的事，R2 里给它加 soak），一个是堆的对比间隔太短。汇总的数没有变。
+- **R2 定了并且挂起来了**（计划里 R2 那一项的八条、设计 6b 的 5.7）：四个变体 K、V（只换 v3）、T（只加三组工具）、F（都加），都是 `deepseek-flash`，清单 `chaos/eval/variants/r2-v1.json`，轮次名 `r2-v1`。模型这一维这一轮不放（`deepseek-v4-pro` 被官方路由到 `deepseek-flash`，主人没有 Anthropic 的 key）。`s008` 加了 `soak: 30m`、duration 改成 60m。
+- **R2 的启动脚本在后台等着**：`tmp/agent-eval/r2-launch.sh`（不入库），进程号在 `tmp/agent-eval/r2-launch.pid`，日志 `tmp/agent-eval/r2-launch.log`。09:30 UTC 检查、备 SKU（14146 起 40 个）、起 14 小时稳态压测、暂停三个备份的 CronJob；10:00 之后先跑 `c001`，12 份报告不齐、端口转发出错或 Loki 超时率过一成就不往下注入；跑完停压测、恢复 CronJob 并补备份。评测的二进制 `tmp/agent-eval/agent` 是 12-07 重新构建的（带三组工具）。**压测在跑的时候不在本机跑测试、lint、构建。**
+- 造锁的注入在 `mysql_inspect` 里长什么样核对过了：是数据库 Pod 里本机的 root 会话、普通的 SQL，没有注入工具的记号；外来的会话拿着锁就是要找的原因本身，不算泄露。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:10 UTC 被改写之前的那一版；它自己写的“约 02:30”是估错的，实际约 01:50）
+
+**写于 2026-12-07 约 02:30 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号（到这里都已提交并推送，最后是 `3dbdaa0`）；提示词 v3 和 R2 的设计（没有提交）。
+
+- **三组工具都在评测里可以单独打开**：`tempo`、`istio`、`mysql`（变体清单的 `tool_groups`）。取舍和各自知道的缺口在设计 6b 的 5.4、5.5、5.6。`mysql` 和 `tempo` 两组在评测脚本里只做过 dry-run，没有真跑过一轮。
+- **提示词 v3**：`chaos/eval/variants/system-v3.md`，v2 加三处，出处在 `chaos/eval/notes/v3-rules.md`。
+- **R1 的记录里更正了两处**（`chaos/eval/notes/r1-results.md`）：原来记成“用法的事”的两个场景，一个是提问时故障还没有症状（评测流程的事，R2 里给它加 soak），一个是堆的对比间隔太短。汇总的数没有变。
+- **R2 的做法登记了**（计划里 R2 那一项的七条、设计 6b 的 5.7、`docs/progress/plan-changes.md`）：四个变体 K、F、P、FP，清单 `chaos/eval/variants/r2-v1.json`（dry-run 过）。和原来计划的“每样工具一个变体”不一样，等主人定。
+- 造锁的注入在 `mysql_inspect` 里长什么样核对过了：是数据库 Pod 里本机的 root 会话、普通的 SQL，没有注入工具的记号；外来的会话拿着锁就是要找的原因本身，不算泄露。
+- **没有提交的改动**：`chaos/eval/variants/{system-v3.md,r2-v1.json}`、`chaos/eval/notes/{v3-rules.md,r1-results.md}`、`docs/` 下的计划、设计、进度、计划变更。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 01:40 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Kubernetes 工具加 Istio 的六种资源并下发 ClusterRole（到这里都已提交，最后是 `190c026`，CI 全过）；MySQL 只读工具和它的账号（没有提交）。
+
+- **R1 的结果**在[计划文件 R1 的最后一段](plan/phase-6-agent.md)：K 对 A 命中 34/60 对 21/60，按场景 10 胜 1 负 9 平（符号检验 p=0.012，置换检验 p=0.058）；涨的那一块几乎都是概况带来的；还没解决的场景 7 个，各差什么在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
+- **Tempo 的两个工具写完了**（`services/agent/internal/tool/tempo`：`tempo_search`、`tempo_trace`），Opus 子 Agent 写、主会话读过并验收：`make lint test MODULES=$PWD/services/agent` 通过。评测里是可选的工具组（变体清单写 `"tool_groups": ["tempo"]`），不写的变体行为不变；`scripts/cluster/agent-eval.sh` 在有变体点了它时才起 Tempo 的端口转发（主会话改的，dry-run 看过，没有真跑过）。取舍在[设计 6b 的 5.4](design/6b-agent-iteration.md)。
+- **在真的故障数据上看过**：R1 里 `s019` 时段的链路，`tempo_trace` 直接标出调用方 3000 毫秒、被调方 5.7 毫秒的那一对。证据拿得到；模型用不用得上要 R2 量。
+- **Tempo 在集群上的故障修了（主人 12-07 同意）**：停电时写到一半的一个空块让块列表的轮询一直失败，落盘的链路约 15.5 小时搜不到、压缩和过期清理停着。空块挪到卷里的 `broken-20261206/`，00:04 UTC 恢复。补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发到集群）和 [runbooks/tempo.md](runbooks/tempo.md)，[node-reboot.md](runbooks/node-reboot.md) 的停电记录里加了这一件。
+- **备份到 NAS 了**：`~/oppenheimer-backup/2026-12-06/`（`ssh nas`），30944 个文件：`chaos/eval/runs/`（含 R1 和判分）、`chaos/eval/agree/`、`chaos/runs/`、`tmp/agent-eval/` 的日志；R1 的 16292 个文件逐个校验和一致。`.env` 不在里面。
+- **Kubernetes 的工具加了 Istio 的六种资源**（已提交）：线上默认关（`-kube-mesh-kinds`），评测里是工具组 `istio`；ClusterRole 已下发并核对。取舍在[设计 6b 的 5.5](design/6b-agent-iteration.md)。
+- **MySQL 只读工具 `mysql_inspect` 写完并验收了**（`services/agent/internal/tool/mysql/`，Opus 子 Agent 写，主会话读过语句、调用路径和死锁的裁剪）：五种固定的视图（会话、打开的事务、锁等待、最近一次死锁、复制状态），不接受 SQL。`make lint test MODULES=$PWD/services/agent` 通过，集成测试在本机 MySQL 9.7.4 上真的造锁和死锁。评测里是工具组 `mysql`。取舍和知道的缺口在[设计 6b 的 5.6](design/6b-agent-iteration.md)。
+- **MySQL 的只读账号建了（主人 12-07 同意）**：`scripts/cluster/monitoring.sh agentmysql`，三个主库上各一个 `agent`@`%`，密码在 Secret `monitoring/agent-mysql-auth`。没有业务库的权限（实测被拒）。没有动 MySQL 的 chart，没有重启 Pod。
+- **评测脚本接了 `mysql` 组**（`agent-eval.sh`：三组主库的端口转发 13306 到 13308，密码经环境变量 `MYSQL_AGENT_PASSWORD`），只做了 dry-run。
+- **没有提交的改动**：`services/agent/internal/tool/mysql/`（新建）、`services/agent/cmd/agent/{eval,eval_test,serve,tool}.go`、`services/agent/internal/eval/variants{,_test}.go`、`services/agent/go.{mod,sum}`、`scripts/cluster/{monitoring,agent-eval}.sh`、`docs/` 下的计划、设计、进度。
+- `tmp/agent-eval/agent` 还是 R1 用的那个二进制（不带 Tempo 工具）；跑带 Tempo 的轮次之前要 `agent-eval.sh build`（压测起来之前做）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 01:40 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 01:30 UTC。** 这次会话：R1 的核对、判分、读结果；备份到 NAS；写 Tempo 工具；修了 Tempo 在集群上的一个故障并补了告警（到这里都已提交，最后是 `d567b2c`，CI 全过）；给 Kubernetes 的工具加了 Istio 的六种资源并下发了 ClusterRole（没有提交）。
+
+- **R1 的结果**在[计划文件 R1 的最后一段](plan/phase-6-agent.md)：K 对 A 命中 34/60 对 21/60，按场景 10 胜 1 负 9 平（符号检验 p=0.012，置换检验 p=0.058）；涨的那一块几乎都是概况带来的；还没解决的场景 7 个，各差什么在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
+- **Tempo 的两个工具写完了**（`services/agent/internal/tool/tempo`：`tempo_search`、`tempo_trace`），Opus 子 Agent 写、主会话读过并验收：`make lint test MODULES=$PWD/services/agent` 通过。评测里是可选的工具组（变体清单写 `"tool_groups": ["tempo"]`），不写的变体行为不变；`scripts/cluster/agent-eval.sh` 在有变体点了它时才起 Tempo 的端口转发（主会话改的，dry-run 看过，没有真跑过）。取舍在[设计 6b 的 5.4](design/6b-agent-iteration.md)。
+- **在真的故障数据上看过**：R1 里 `s019` 时段的链路，`tempo_trace` 直接标出调用方 3000 毫秒、被调方 5.7 毫秒的那一对。证据拿得到；模型用不用得上要 R2 量。
+- **Tempo 在集群上的故障修了（主人 12-07 同意）**：停电时写到一半的一个空块让块列表的轮询一直失败，落盘的链路约 15.5 小时搜不到、压缩和过期清理停着。空块挪到卷里的 `broken-20261206/`，00:04 UTC 恢复。补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发到集群）和 [runbooks/tempo.md](runbooks/tempo.md)，[node-reboot.md](runbooks/node-reboot.md) 的停电记录里加了这一件。
+- **备份到 NAS 了**：`~/oppenheimer-backup/2026-12-06/`（`ssh nas`），30944 个文件：`chaos/eval/runs/`（含 R1 和判分）、`chaos/eval/agree/`、`chaos/runs/`、`tmp/agent-eval/` 的日志；R1 的 16292 个文件逐个校验和一致。`.env` 不在里面。
+- **Kubernetes 的工具加了 Istio 的六种资源**（VirtualService、DestinationRule、Sidecar、EnvoyFilter、PeerAuthentication、AuthorizationPolicy；`internal/tool/kube/mesh.go`），Opus 子 Agent 写、主会话读过接线和脱敏的部分并验收，`make lint test MODULES=$PWD/services/agent` 通过。线上默认关（`-kube-mesh-kinds`）；评测里是工具组 `istio`（变体清单写 `"tool_groups": ["istio"]`），替换同名的 `kube_*`。这几种对象不给模型看 labels 和 annotations。取舍在[设计 6b 的 5.5](design/6b-agent-iteration.md)。
+- **Agent 的 ClusterRole 下发了（主人 12-07 同意）**：多了这六种的只读，只 apply 了那一个 ClusterRole；用 Agent 的身份核对过读得到、写不了、secrets 和 configmaps 仍然读不了。线上的 Agent 没有换镜像，行为没有变。
+- **没有提交的改动**：`services/agent/internal/tool/kube/`（`mesh.go`、`mesh_test.go` 新建，另改了七个文件）、`services/agent/cmd/agent/{eval,eval_test,serve,tool}.go`、`services/agent/internal/eval/variants{,_test}.go`、`deploy/cluster/monitoring/agent.yaml`、`docs/` 下的计划、设计、进度。
+- `tmp/agent-eval/agent` 还是 R1 用的那个二进制（不带 Tempo 工具）；跑带 Tempo 的轮次之前要 `agent-eval.sh build`（压测起来之前做）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 01:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 00:45 UTC。** 这次会话：R1 的核对、判分、读结果（已提交 `5268dce`）；备份到 NAS；写 Tempo 工具；修了 Tempo 在集群上的一个故障并补了告警。
+
+- **R1 的结果**在[计划文件 R1 的最后一段](plan/phase-6-agent.md)：K 对 A 命中 34/60 对 21/60，按场景 10 胜 1 负 9 平（符号检验 p=0.012，置换检验 p=0.058）；涨的那一块几乎都是概况带来的；还没解决的场景 7 个，各差什么在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
+- **Tempo 的两个工具写完了**（`services/agent/internal/tool/tempo`：`tempo_search`、`tempo_trace`），Opus 子 Agent 写、主会话读过并验收：`make lint test MODULES=$PWD/services/agent` 通过。评测里是可选的工具组（变体清单写 `"tool_groups": ["tempo"]`），不写的变体行为不变；`scripts/cluster/agent-eval.sh` 在有变体点了它时才起 Tempo 的端口转发（主会话改的，dry-run 看过，没有真跑过）。取舍在[设计 6b 的 5.4](design/6b-agent-iteration.md)。
+- **在真的故障数据上看过**：R1 里 `s019` 时段的链路，`tempo_trace` 直接标出调用方 3000 毫秒、被调方 5.7 毫秒的那一对。证据拿得到；模型用不用得上要 R2 量。
+- **Tempo 在集群上的故障修了（主人 12-07 同意）**：停电时写到一半的一个空块让块列表的轮询一直失败，落盘的链路约 15.5 小时搜不到、压缩和过期清理停着。空块挪到卷里的 `broken-20261206/`，00:04 UTC 恢复。补了告警 `TempoBlocklistPollFailing`（规则测试通过，已下发到集群）和 [runbooks/tempo.md](runbooks/tempo.md)，[node-reboot.md](runbooks/node-reboot.md) 的停电记录里加了这一件。
+- **备份到 NAS 了**：`~/oppenheimer-backup/2026-12-06/`（`ssh nas`），30944 个文件：`chaos/eval/runs/`（含 R1 和判分）、`chaos/eval/agree/`、`chaos/runs/`、`tmp/agent-eval/` 的日志；R1 的 16292 个文件逐个校验和一致。`.env` 不在里面。
+- **没有提交的改动**：`services/agent/`（`internal/tool/tempo/` 新建，`cmd/agent/{eval,eval_test,serve,tool}.go`，`internal/eval/variants{,_test}.go`）、`scripts/cluster/agent-eval.sh`、`deploy/cluster/monitoring/rules/middleware.yaml` 和它的测试、`docs/runbooks/{tempo,README,node-reboot}.md`、`docs/` 下的计划、设计、进度、`chaos/eval/notes/r1-results.md`。
+- `tmp/agent-eval/agent` 还是 R1 用的那个二进制（不带 Tempo 工具）；跑带 Tempo 的轮次之前要 `agent-eval.sh build`（压测起来之前做）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 00:40 UTC 被改写之前的那一版）
+
+**写于 2026-12-06 约 23:40 UTC。** 这次会话核对了 R1、判分、汇总、读结果、写文档。没有动集群（只读），没有改代码，没有提交。
+
+- **R1 正常跑完**（18:06 UTC，`done rc=0`）：22 项都是 `recovered`，264 次诊断都有报告；压测停了，备份的 CronJob 恢复了，运维备注删了，当晚三份备份和 `recon-daily` 都成功，告警只剩 Watchdog。
+- **判分和汇总做了**（23:15 UTC，低谷价，judge v1 没有改，0.51 美元；诊断 6.69 美元）。汇总在 `chaos/eval/runs/r1-v1/report.md`（不入库）。
+- **结果**（细的在[计划文件 R1 的最后一段](plan/phase-6-agent.md)）：
+  - K 对 A：命中 34/60 对 21/60，多数命中的场景 13 个对 7 个；按场景 K 赢 10、A 赢 1、平 9，符号检验 p=0.012，置换检验 p=0.058（一个过线、一个差一点，照实写的）。
+  - 三件不该变坏的都没有变坏：截断 72% → 0，“高”把握的命中 5/6 → 16/16，每次费用贵 15%。对照场景（没有故障）A 答对 2/6，K 是 6/6。
+  - 涨的那一块几乎都是概况带来的（K 对 K0 是 8 比 1；K0 和 A 的命中一样，只是不截断了）。单给运维备注（N）没有涨，方向是略差，没有到显著。
+  - 四个变体都没中的场景还有 6 个（`s006`、`s007`、`s008`、`s009`、`s019`、`s025`）；K 比 A 差的只有 `s022`。
+- **补工具的次序核对了**（计划文件“按 R1 之后还缺什么证据补工具”那一项）：7 个没解决的场景里 MySQL 只读工具对着 2 个、Tempo 对着 1 个、2 个是用法的事、2 个现有清单里的工具帮不上。按场景的在 `chaos/eval/notes/r1-results.md`（盲测前不读）。
+- **Loki 在 R1 里又被 OOM 杀了一次**（16:21 UTC，`s011` 的诊断阶段，约 20 秒恢复，只让一次查询超时，`s011` 留在统计里）。嫌疑是窗口远大于步长的 `count_over_time`，没有证实，要在发压时重放来量：[设计 6b 的 5.3](design/6b-agent-iteration.md)。
+- **第一次在真集群上走的路径都通了**：闸（22 个场景都等到干净）、pending 多等、soak、压测脚本写删备注。`loki_query` 的超时 2826 次里 2 次；另有 14% 被 1 GB 的字节上限拒绝。
+- **没有提交的改动**（都是文档）：`docs/PROGRESS.md`、`docs/progress/phase-6.md`、`docs/plan/phase-6-agent.md`、`docs/design/6b-agent-iteration.md`、`chaos/eval/notes/r1-results.md`。
+- 判分的日志和汇总的原始输出在 `tmp/agent-eval/r1-judge.log`、`tmp/agent-eval/r1-report.out`；`tmp/agent-eval/agent` 是 12-06 05:50 UTC 前后构建的（带 `loki_query` 的 unwrap 检查），和分支上的代码一致。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+- 不入库的数据 12-03 16:39 UTC 备份在 NAS 的 `~/oppenheimer-backup/2026-12-03/`（`ssh nas`）；**之后的都不在里面**：第二批判分输出、`chaos/eval/runs/r1-v1/`（R1 的全部记录和判分，重跑要一整天的压测）。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-06 约 23:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-06 约 04:10 UTC。** 这次会话写了 6b 的设计、主人确认后把 R1 之前的四步都做了。没有动集群（只读地查过告警和指标，用一个不注入的对照场景走通过一遍）。主人同意后提交、推送、开了 PR #31，部署了空的运维备注 ConfigMap，挂了 R1 第一晚的定时。
+
+- **设计 6b 主人确认了**（第 7 节的八件事都按建议）：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)。计划文件的 6b 各项照它重排了，记了计划变更。按场景的依据在 `chaos/eval/notes/6b-evidence.md`（盲测前不读）。
+- **评测这边的四处写完了**：注入前的闸（`residual.json`）、Loki 的并发排队、pending 的告警多等、成对的置换检验；另有“没有故障”的对照场景（`c001`、`c002`，答案在 `chaos/eval/controls/`）和按残留分层的汇总表。
+- **Agent 这边的四样写完了**，都做成变体清单里的开关，线上的行为没有变：运维备注（`ops_notes`）、开场的概况（`brief`，`internal/brief`）、轮数提示（`turn_notice`）、提示词 v2（`chaos/eval/variants/system-v2.md`）。R1 的变体清单是 `chaos/eval/variants/r1-v1.json`。
+- **验证**：`make lint test MODULES=$PWD/services/agent` 通过（0 问题，17 个包）。在空闲的集群上用 `c001` 只读地走通了编排、判分、汇总（`chaos/eval/runs/smoke-6b-3/`，两个参赛者，约 5 美分）；走通时修了一处（脚本没有把清单引用的提示词文件复制到这一轮的目录）。实现时定下的、和设计不一样的、**没有在真集群上验过的路径**都在设计 5.1。
+- **R1 正在跑**（主人 12-06 同意，并提出趁周末的低谷价当天一口气跑完）：09:19 UTC 起的后台进程（第三次起：04:16 那一次被 Loki 的 OOM 打断，05:52 那一次做完三项后被停电打断，见下两条），不依赖会话，`tmp/agent-eval/r1-launch.sh all`，进程号 `tmp/agent-eval/r1-all-launch.pid`，日志 `tmp/agent-eval/r1-nightall-launch.log`。14 小时稳态压测、40 个 SKU（14106 到 14145），22 项里前三项（`c001`、`s030`、`s022`）停电前已做完，预计 16:00 到 18:00 UTC 结束，跑完自己停压测。**跑的期间本机不跑测试、lint、构建。** 做法、顺序、怎么放弃在计划文件 6b“R1”那一项最后一段。
+- **R1 第一次开跑时 Loki 被 Agent 的日志查询撑到 OOM**（基线那天也有过两次，当时没发现）。改了三处：Loki 单次查询最多读 1 GB、时限 30 秒、内存 3Gi（主人定的）；`loki_query` 拒绝不带分组的 `unwrap`（重放时发现只改 Loki 不够）。原因和量出来的数在[设计 6b 的 5.2](design/6b-agent-iteration.md)。被污染的那一轮在 `chaos/eval/runs/r1-v1-aborted-loki-oom`，不进统计。
+- **12-06 07:10 UTC 停电**（集群三台和发压机一起，非正常关机，08:24 开机）。处理完了：三个 MySQL 从库重建（主人同意）、cdc 两条管道重做全量、`redis-gate-0` 的坏 AOF 挪开后重新同步、全量对账差异 0。经过在 [node-reboot.md 的“历史”](runbooks/node-reboot.md)。
+- **三个 MySQL 备份的 CronJob 在 R1 期间是暂停的**（启动脚本做的，退出时自己恢复）。那个进程要是被强杀或者机器重启了，要手工恢复，命令在计划文件同一段。
+- 开跑前手工补了三份 MySQL 备份、手工跑了一次全量对账（差异 0，12-06 的从库重建和 cdc 全量重做到这里核对完了），停机留下的告警都消了。
+- 怎么分的工：评测侧的 Go 改动和概况包各一个 Opus 子 Agent，脚本和清单一个 Sonnet 子 Agent，都直接在这个工作区里做（改动没有提交，开不了 worktree），目录不重叠；循环、变体清单、命令行的接线、提示词是主会话写的。三份都读过 diff 验收了。
+- 提交在 `phase-6b` 上（PR #31）；`tmp/` 下的启动脚本不入库。
+- `tmp/agent-eval/agent` 是 12-06 03:49 UTC 用现在的代码重新构建的；`chaos/eval/runs/smoke-6b-{1,2,3}/` 是走通留下的（不入库，前两个是失败的尝试，可以删）。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数；提示词的规则和概况的内容不写任何场景里的组件名、指标名、数值，每加一条在 `chaos/eval/notes/` 里记出处。
+- 不入库的数据 12-03 16:39 UTC 备份在 NAS 的 `~/oppenheimer-backup/2026-12-03/`（`ssh nas`，tar 经 ssh；之后产生的第二批判分输出约 224K 不在里面）。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-06 约 04:10 UTC 被改写之前的那一版）
+
+**写于 2026-12-06 约 03:50 UTC。** 这次会话只写了 6b 的提议，没有动代码，没有动集群（只读地看过一次告警）。
+
+- **6b 先改什么、怎么量的提议写好了，等主人定**：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，第 7 节列了八件要定的事，每件有建议。主人可以读（只有编号和汇总的数）；按场景的依据在 `chaos/eval/notes/6b-evidence.md`（盲测前不读）。
+- **提议的要点**：先修评测自己的四处（场景之间加闸、Loki 的并发排队、pending 的告警多等、成对的置换检验），再把四样便宜的改动合成一轮 R1 来量（运维备注、开场的概况、轮数提示、提示词的四条规则；变体 A、N、K、K0，各 3 遍），工具按 R1 之后还缺什么证据补（Tempo、Istio 的类型、MySQL、检索）。
+- **这次从基线的 180 次记录里新数出来的**（设计第 1 节，计划文件 6b 第一项下面也有一句）：把压测当成故障有一半是评测环境造成的；13/20 个场景开始诊断时有前面场景的 SLO 告警在响；轮数不是瓶颈；9 个参赛者并发把 Loki 的超时从 2% 推到 14%。
+- 计划文件只在 6b 开头加了“提议”这一项（没有勾），别的项的次序没有动，等主人定了再重排并记计划变更。
+- **没有提交的**：`docs/design/6b-agent-iteration.md`、`chaos/eval/notes/6b-evidence.md`（都是新增）、`docs/plan/phase-6-agent.md`、`docs/progress/phase-6.md`、`docs/progress/plan-changes.md`、本文件。之前的在 `phase-6b` 的 `2f38abb`，没有推。
+- 搬家后的恢复（订单库 0 的从库重建、cdc 的 `order-0` 全量重做、缓存主库挪回、半同步恢复）是上一次会话做的，记在 [progress/phase-6.md](progress/phase-6.md) 最上面和 [runbooks/node-reboot.md](runbooks/node-reboot.md)。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数。评测怎么跑见 ADR-0062，实现上的局限在设计 6a 的 5.1。
+- 不入库的数据 12-03 16:39 UTC 备份在 NAS 的 `~/oppenheimer-backup/2026-12-03/`（`ssh nas`，tar 经 ssh；之后产生的第二批判分输出约 224K 不在里面）。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-06 约 03:50 UTC 被改写之前的那一版）
+
+**写于 2026-12-06 约 03:30 UTC。** 这次会话做了搬家之后的集群核对和修复，6a 收尾，6b 还没有动。
+
+- **搬家后设备都开机了，集群核对完。** 停机是 12-03 16:50 UTC 到 12-06 02:20 UTC（2 天 9 小时，比原来说的 12-04 02:30 早）。宿主机和三台虚拟机都是正常关机（系统日志核对过），网段没变，节点、Kafka、Redis、五个服务自己恢复了。经过、判断方法和三件没有自己恢复的事写在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”和常见原因 6、7。
+- **订单库 0 的从库重建了**（主人同意）：`mysql-order-0-1` 关机时比主库少收 1 个事务，主库的 binlog 只留 1 天、停机期间过期，开机即被清掉，从库报 1236 接不上。删 PVC 重新 CLONE，不到 100 秒就绪。主库的数据没有丢。
+- **cdc 的 `order-0` 管道重做了全量**（主人同意）：它的位点同样落在被清掉的那个事务之前，主库上也没有了，“临时换源”不可用。`-reset-checkpoint` 第一次在集群里执行，做法和耗时在 [runbooks/cdc.md](runbooks/cdc.md) 的“历史”。1107 万行 8 分 14 秒读完，下游追平；之后 `recon-check.sh`（12-03 16:00 到 12-06 02:50）通过，逐行对账差异 0。
+- **缓存 Redis 的主库挪回三个节点各一个**（主人同意）：开机后 2、4 都在 `k3s-agent-2`，在 `redis-cache-3` 上 `CLUSTER FAILOVER` 一次，现在是 3、4、5。
+- **三组 MySQL 的半同步开机后都是 OFF**，各跑一次 `semisync.sh apply` 恢复；为什么整机重启后不自己回来没有查（runbook 常见原因 6 里有一个没证实的推断）。
+- **6a 收尾了**：PR #28 主人 12-06 合进了 `main`；只剩的“主人抽查判分器”主人定了推后（见下）。基线和判分器两批校验的结果在[计划文件](plan/phase-6-agent.md) 6a 那几项下面，当时的断点在 [progress/phase-6.md](progress/phase-6.md) 最上面。
+- **没有提交的**：`docs/plan/phase-6-agent.md`、`docs/progress/plan-changes.md`、本文件（12-06 最后一次改动）。之前的在 `phase-6b` 的 `2f38abb`，没有推。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
+- 不入库的数据 12-03 16:39 UTC 备份在 NAS 的 `~/oppenheimer-backup/2026-12-03/`（`ssh nas`，tar 经 ssh；之后产生的第二批判分输出约 224K 不在里面）。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-06 约 02:45 UTC 被改写之前的那一版）
+
+**写于 2026-12-03 约 16:35 UTC。**
+
+- **基线跑完了**（10:00 到 16:12 UTC，一口气，无人值守）：开发集 20 个场景全部 `recovered`，180 份报告都交了，对账全是 0，压测停了。`judge` 和 `report` 也跑了（判分器 v1）。**初步的数**：A（基线）按运行命中 32%，B 35%，C 33%，按场景成对比三者分不出高下；A 有三分之二的报告撞 25 轮上限截断。表和几条观察在[计划文件](plan/phase-6-agent.md) 6a 基线那一项下面，明细在 `chaos/eval/runs/baseline-v1/`（不入库，主人盲测前不读）。
+- **判分器的第二批校验过了，刚好九成**（16:45 UTC）：从基线里抽 40 份由主会话标注（`chaos/eval/labels/baseline-v1.jsonl`），“命中 / 不是命中”36/40；两批 68 份里判分器只偏严、一次没有偏松，所以表里的命中率是下界（按参照的口径约四成）。计划里“基线”那一项勾了；“判分器先被评测”还差主人抽查。
+- **标注时看到两件影响基线怎么读的事**（细节在计划文件基线那一项下面）：场景连着做，前面场景的残留（还在响的 SLO 告警、日志）进了后面的诊断，至少 5/40 因此没中；把稳态压测当成故障仍是最常见的没中（至少 8/16），带了背景那句话的 B 也一样。
+- **不入库的数据 16:39 UTC 备份到了 NAS**：`~/oppenheimer-backup/2026-12-03/`（`ssh nas`，用户 `me` 的个人目录），内容是 `tmp/`、`chaos/eval/{runs,history,agree}`、`chaos/runs`，两边 22900 个文件、字节数一致。之后新产生的（第二批的判分输出，224K 左右）不在里面。`.env` 和 kubeconfig 没有备。NAS 上 rsync 用不了（权限被拒），用的是 tar 经 ssh。
+- **主人说约 12-04 02:30 UTC 要搬家、全部设备关机。** 关机顺序、搬的时候和开机后要核对的在 `docs/runbooks/node-reboot.md`；要点：宿主机先正常关机并等它断电，再关 NAS；PCIe 网卡不要换槽；网段保持 192.168.50.0/24；开机后看三台虚拟机是不是正常关机的、`middleware.sh mysql`、Kafka 资源是不是 Ready、`loadtest.sh preflight`。
+- 之前做完的：判分器一致率第一批 93%；流水线在 e2e 里走通；三个 Dockerfile 漏新模块的修正合进了 `main`（PR #29）。
+- **没有提交的**：`chaos/eval/labels/baseline-v1.jsonl`（新增）、`docs/plan/phase-6-agent.md`、本文件。`phase-6a` 推到了 `6ac45d7`（PR #28），还没有合 `main`。
+- 仍然成立的约定：留出集 8 个场景（s012、s013、s018、s023、s026、s029、s032、s033）的 Agent 记录主会话不读；`chaos/eval/` 主人盲测前不读，给主人的只有场景编号和汇总的数。评测怎么跑见 ADR-0062，实现上的局限在设计 5.1。
+- 可能有另一个会话在做阶段 10（主人 12-03 问过）：它应该在单独的 worktree 或 MacBook 上，不改本文件。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-03 约 16:35 UTC 被改写之前的那一版）
 
 **写于 2026-12-03 约 05:10 UTC。**

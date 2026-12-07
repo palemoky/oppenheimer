@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,9 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
+	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
 )
 
@@ -68,13 +74,15 @@ func evalCmd(args []string, stdout, stderr io.Writer) int {
 func evalQuestionCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		promURL, since, report, out, hidden string
-		wait, poll                          time.Duration
+		wait, poll, pendingWait             time.Duration
 	)
 	fs := flag.NewFlagSet("eval question", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&promURL, "prometheus-url", os.Getenv("PROMETHEUS_URL"), "Prometheus base URL (default $PROMETHEUS_URL)")
 	fs.StringVar(&since, "since", "", "when the fault was injected (RFC3339); alerts active before it are ignored")
 	fs.DurationVar(&wait, "wait", 4*time.Minute, "how long to wait for an alert before falling back to -report or the routine check")
+	fs.DurationVar(&pendingWait, "pending-wait", 6*time.Minute,
+		"after -wait, keep waiting this much longer while an alert that appeared after -since is still pending; 0 turns it off")
 	fs.DurationVar(&poll, "poll", 15*time.Second, "how often to read the Prometheus alerts")
 	fs.StringVar(&report, "report", "", "one-sentence report to ask about when no alert fires (empty: the routine check question)")
 	fs.StringVar(&out, "out", "trigger.json", "where to write trigger.json")
@@ -97,7 +105,7 @@ func evalQuestionCmd(args []string, stdout, stderr io.Writer) int {
 
 	promCfg := prom.Config{BaseURL: promURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(hidden, "")}
 	tr, err := eval.DecideQuestion(ctx, eval.QuestionConfig{
-		Since: sinceAt, Wait: wait, Poll: poll, Report: report, Logger: logger,
+		Since: sinceAt, Wait: wait, PendingWait: pendingWait, Poll: poll, Report: report, Logger: logger,
 		Alerts: func(ctx context.Context) ([]prom.Alert, error) { return prom.Alerts(ctx, promCfg) },
 	})
 	if err != nil {
@@ -116,6 +124,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	var (
 		cfg                                      serveConfig
 		variantsPath, questionPath, out, faultAt string
+		opsNotesPath                             string
 		concurrency                              int
 		maxTotal                                 float64
 		force                                    bool
@@ -129,6 +138,14 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	fs.Float64Var(&maxTotal, "max-total-cost", 10, "USD: stop starting runs once the finished ones cost this much in total")
 	fs.StringVar(&faultAt, "fault-ends-at", "", "when the fault ends (RFC3339); records per run whether it ended before that")
 	fs.BoolVar(&force, "force", false, "run even during a model's peak pricing hours")
+	fs.StringVar(&opsNotesPath, "ops-notes-file", "",
+		"file with the operator notes (planned activity such as a running load test); appended to the question of variants with ops_notes")
+	fs.IntVar(&cfg.lokiMaxInFlight, "loki-max-inflight", 4, "how many Loki requests all contestants together may have in flight; 0 means no limit")
+	fs.DurationVar(&cfg.lokiQueueWait, "loki-queue-wait", 2*time.Minute, "how long a Loki request may wait in that queue")
+	fs.IntVar(&cfg.tempoMaxInFlight, "tempo-max-inflight", 4,
+		"how many Tempo requests all contestants together may have in flight (the tempo tool group, only with -tempo-url); 0 means no limit")
+	fs.DurationVar(&cfg.tempoQueueWait, "tempo-queue-wait", 2*time.Minute, "how long a Tempo request may wait in that queue")
+	cfg.limits = loop.DefaultLimits()
 	toolFlags(fs, &cfg)
 	fs.DurationVar(&cfg.pprofCPUWait, "pprof-cpu-wait", 2*time.Minute,
 		"how long a contestant's CPU profile waits for another contestant's CPU profile of the same pod to finish")
@@ -170,12 +187,25 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	// 客户端各建一份、所有参赛者共用：注册表建好之后只读，每次运行的状态在 loop 给的 tool.Scope 里。
-	tools, err := buildTools(cfg, logger)
+	tools, groups, err := evalTools(cfg, logger)
 	if err != nil {
 		return fail(fmt.Errorf("tools: %w", err))
 	}
+	briefFn, err := buildBrief(cfg)
+	if err != nil {
+		return fail(fmt.Errorf("overview: %w", err))
+	}
+	var opsNotes string
+	if opsNotesPath != "" {
+		b, err := os.ReadFile(opsNotesPath)
+		if err != nil {
+			return fail(fmt.Errorf("operator notes: %w", err))
+		}
+		opsNotes = string(b)
+	}
 	contestants, err := eval.Prepare(m, eval.PrepareConfig{
-		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools,
+		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools, Brief: briefFn,
+		Groups: groups, GroupHint: groupHint,
 	})
 	if err != nil {
 		return fail(err)
@@ -185,7 +215,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sum, err := eval.Diagnose(ctx, eval.DiagnoseConfig{
-		Out: out, Question: tr.Question, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
+		Out: out, Question: tr.Question, OpsNotes: opsNotes, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
 		Concurrency: concurrency, MaxTotalCost: maxTotal, FaultEndsAt: faultEnds, Force: force,
 		Version: version(), Logger: logger,
 	})
@@ -203,4 +233,61 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// tempoGroup 是评测里 tempo_* 两个工具的组名（变体清单的 tool_groups）。
+const tempoGroup = "tempo"
+
+// istioGroup 是评测里打开了 Istio 资源的 kube_* 工具的组名（变体清单的 tool_groups）。组里的工具和基础工具同名，
+// 点了它的变体用组里的替换基础的那几个（eval.PrepareConfig.Groups）。
+const istioGroup = "istio"
+
+// mysqlGroup 是评测里 mysql_inspect 的组名（变体清单的 tool_groups）。
+const mysqlGroup = "mysql"
+
+// groupHint 是变体点了没有提供的组时的提示。
+const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster; ` +
+	`the "` + mysqlGroup + `" group needs -mysql-instances and $` + mysqlPasswordEnv
+
+// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_* 和 mysql_inspect，kube_* 也不认 Istio 的资源
+// （不管给没给 -kube-mesh-kinds）：没有 tool_groups 的变体看到的工具定义一个字节都不变，旧的清单能原样重跑。
+// 给了 -tempo-url 才提供 "tempo" 组，给了 -mysql-instances（和密码）才提供 "mysql" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
+// 共用一个 kube 实例。
+func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
+	base := cfg
+	base.tempoURL = ""
+	base.mysqlInstances = ""
+	base.kubeMeshKinds = false
+	reg, err := buildTools(base, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	hidden := tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)
+	groups := map[string][]tool.Tool{}
+	if t := tempoTools(cfg, &http.Client{}, hidden); len(t) > 0 {
+		groups[tempoGroup] = t
+	}
+	mt, err := mysqlTools(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(mt) > 0 {
+		groups[mysqlGroup] = mt
+	}
+	kubeCfg, err := kubeConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if kubeCfg != nil {
+		cs, err := kubernetes.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		dyn, err := dynamic.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("kubernetes dynamic client: %w", err)
+		}
+		groups[istioGroup] = kube.New(kube.Config{Client: cs, Dynamic: dyn, Mesh: true, Hidden: hidden})
+	}
+	return reg, groups, nil
 }

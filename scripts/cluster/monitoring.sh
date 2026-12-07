@@ -24,6 +24,8 @@
 #                                   Secret agent-llm（.env 里的 ANTHROPIC_API_KEY、DEEPSEEK_API_KEY 等，
 #                                   一个都没有就不建，Agent 照常起来但每次诊断都以 api_error 结束）；模型的后端由 .env 的 AGENT_PROVIDER、AGENT_MODEL 选。
 #                                   不在 up 里。Alertmanager 的第二个 webhook 地址要另外打开：.env 里写 AGENT_WEBHOOK=1，再 monitoring.sh alertmanager
+#   monitoring.sh opsnotes          ConfigMap agent-ops-notes（给诊断 Agent 的“计划内的事”的备注）：只声明它存在，不带 data。
+#                                   服务端 apply、不加 --force-conflicts，不会冲掉脚本和人写进去的 data（agent 和 up 里也会调）
 #   monitoring.sh alerts            只读：Alertmanager 里现在的告警（含被抑制、被静默的）
 #   monitoring.sh silence '<匹配>' <时长> '<原因>'
 #                                   加一条静默，例如 silence 'alertname=ProbeNoData' 2h '正式压测，探针停了'；多个匹配用空格分开。
@@ -31,6 +33,7 @@
 #   monitoring.sh inhibit-test      在集群上核对抑制规则：按 alertmanager/tests/inhibit.txt 塞合成的告警（4 分钟后自己过期，
 #                                   不动任何组件，不发 Telegram），看每一条有没有被抑制、被谁抑制。改了 inhibit_rules 之后跑
 #   monitoring.sh up                按顺序装全部：kps、loki、tempo、collector、exporters、istio、keda、dashboards、rules、alertsink
+#   monitoring.sh agentmysql        诊断 Agent 的 MySQL 只读账号（Secret agent-mysql-auth 和三个主库上的账号 agent）；可以重复执行，不重启 MySQL
 #   monitoring.sh status            只读：Pod 在哪个节点、卷、Helm release、Prometheus 的抓取目标里不健康的
 #   monitoring.sh password          打印 Grafana 的管理员密码
 #   monitoring.sh forward <名字>    端口转发到本机：prometheus（9090）、alertmanager（9093）。Ctrl-C 结束
@@ -179,6 +182,15 @@ cmd_alertsink() {
   kubectl -n "$NS" rollout status deployment/alertsink --timeout=3m
 }
 
+# 运维备注的 ConfigMap（清单见 agent-ops-notes.yaml）：只声明存在，不带 data。服务端 apply，字段管理者名同别的清单，
+# 不加 --force-conflicts：data 里的键是 chaos-steady.sh 和人用 kubectl patch 写的（别的字段管理者），清单里没有 data，
+# apply 不会动它们；真有字段冲突时宁可报错也不抢。
+cmd_opsnotes() {
+  ensure_ns
+  kubectl apply --server-side --field-manager=monitoring-sh -f "$DEPLOY/agent-ops-notes.yaml" >/dev/null
+  echo "    configmap agent-ops-notes (no data in the manifest; runtime notes are kept)"
+}
+
 # 诊断 Agent（设计文档 3d、ADR-0038）。镜像是 deploy/docker/Dockerfile 的 SERVICE=agent，tag 按当前工作区算，
 # 仓库里没有才构建并推送。不在 up 里：要显式运行，而且 Alertmanager 的第二个 webhook 地址默认不下发（见 cmd_alertmanager）。
 # 模型的后端：.env 的 AGENT_PROVIDER（anthropic、deepseek、openai、openai-compatible，不写就是 anthropic）、
@@ -189,6 +201,7 @@ cmd_alertsink() {
 AGENT_KEY_VARS=(ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY LLM_API_KEY)
 cmd_agent() {
   ensure_ns
+  cmd_opsnotes
   local tag="${AGENT_IMAGE_TAG:-}" image dir var val rc=0
   local -a from=() found=()
   [[ -n "$tag" ]] || tag="$("$HERE/images.sh" tag)"
@@ -441,6 +454,57 @@ GRANT REPLICATION CLIENT ON *.* TO 'exporter'@'%';
 SQL
 }
 
+# 诊断 Agent 的 MySQL 只读账号（阶段 6b 的 MySQL 只读工具，设计 6b 第 5.6 节）。做法和上面 exporter 的账号一样：
+# Secret agent-mysql-auth（monitoring 命名空间，一个随机密码，已存在就不动）是密码的唯一来源，
+# 在每个实例的主库上 CREATE USER IF NOT EXISTS 加 ALTER USER 对齐；账号靠复制到从库。不重启任何 MySQL Pod，可以重复执行。
+# 权限：
+#   PROCESS              看所有会话（performance_schema.processlist、threads）、SHOW ENGINE INNODB STATUS（最近一次死锁）、
+#                        information_schema.INNODB_TRX（长事务）
+#   REPLICATION CLIENT   SHOW REPLICA STATUS、SHOW BINARY LOG STATUS
+#   SELECT ON performance_schema.*   data_locks、data_lock_waits、events_statements_current（语句摘要）
+# 故意不给：任何业务库的权限（读不到订单、库存、支付的数据）、任何写权限、sys 库（视图里的函数要 EXECUTE，用不着）。
+# PROCESS 能看到别的会话的 SQL 原文，这是它本来的含义；工具给模型的是语句摘要（字面值是 ?）。
+# MAX_USER_CONNECTIONS 5：工具的连接池每个实例最多 2 个，留一点余量；账号被滥用时占不满 max_connections。
+ensure_agent_mysql_secret() {
+  if kubectl -n "$NS" get secret agent-mysql-auth >/dev/null 2>&1; then
+    echo "    secret agent-mysql-auth exists, keeping it"
+    return 0
+  fi
+  echo "    creating secret agent-mysql-auth with a random password"
+  printf 'apiVersion: v1\nkind: Secret\ntype: Opaque\nmetadata:\n  name: agent-mysql-auth\n  namespace: %s\nstringData:\n  password: "%s"\n' \
+    "$NS" "$(openssl rand -hex 16)" | kubectl create -f - >/dev/null
+}
+
+agent_mysql_account() { # <实例>
+  local rel="$1" primary
+  primary="$(kubectl -n "$MYSQL_NS" get service "$rel-primary" -o jsonpath='{.spec.selector.statefulset\.kubernetes\.io/pod-name}')"
+  if [[ -z "$primary" ]]; then
+    echo "    $rel-primary has no pod-name selector; is $rel installed?" >&2
+    return 1
+  fi
+  echo "    agent account on $primary"
+  local pw
+  pw="$(kubectl -n "$NS" get secret agent-mysql-auth -o jsonpath='{.data.password}' | base64 -d)"
+  # shellcheck disable=SC2016 # $MYSQL_ROOT_PASSWORD 要在 Pod 里展开
+  kubectl -n "$MYSQL_NS" exec -i "$primary" -c mysql -- \
+    bash -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --no-defaults -h127.0.0.1 -uroot --connect-timeout=5' <<SQL
+CREATE USER IF NOT EXISTS 'agent'@'%' IDENTIFIED BY '$pw' WITH MAX_USER_CONNECTIONS 5;
+ALTER USER 'agent'@'%' IDENTIFIED BY '$pw' WITH MAX_USER_CONNECTIONS 5;
+GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'agent'@'%';
+GRANT SELECT ON performance_schema.* TO 'agent'@'%';
+SQL
+}
+
+cmd_agentmysql() {
+  echo "==> agent's read-only MySQL account (agent@%, on the primary of each instance)"
+  ensure_ns
+  ensure_agent_mysql_secret
+  local rel
+  for rel in "${MYSQL_INSTANCES[@]}"; do
+    agent_mysql_account "$rel"
+  done
+}
+
 cmd_exporters() {
   echo "==> exporters: mysqld_exporter $MYSQLD_EXPORTER_VERSION, redis_exporter $REDIS_EXPORTER_VERSION"
   ensure_ns
@@ -630,6 +694,8 @@ rules) cmd_rules ;;
 alertmanager) cmd_alertmanager ;;
 alertsink) cmd_alertsink ;;
 agent) cmd_agent ;;
+agentmysql) cmd_agentmysql ;;
+opsnotes) cmd_opsnotes ;;
 alerts) cmd_alerts ;;
 silence) cmd_silence "$@" ;;
 inhibit-test) cmd_inhibit_test ;;
@@ -644,13 +710,14 @@ up)
   cmd_dashboards
   cmd_rules
   cmd_alertsink
+  cmd_opsnotes
   ;;
 status) cmd_status ;;
 password) cmd_password ;;
 forward) cmd_forward "$@" ;;
 promql) cmd_promql "$@" ;;
 *)
-  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
+  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | agentmysql | opsnotes | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
   exit 2
   ;;
 esac

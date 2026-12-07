@@ -65,6 +65,9 @@ type QuestionConfig struct {
 	Wait time.Duration
 	// Poll 是多久查一次。
 	Poll time.Duration
+	// PendingWait 大于 0 时：等满 Wait 还没有告警在响，但有注入之后新出现的 pending 告警，就接着等它响，
+	// 最多再等这么久；这期间 pending 的都消失了就不再等。见设计 6b 第 2 节第 3 项。
+	PendingWait time.Duration
 	// Report 是等不到告警时用的一句话，空的用巡检的问题。
 	Report string
 	// Alerts 读 Prometheus 当前的告警（prom.Alerts，已经去掉了隐藏命名空间的）。测试里换掉。
@@ -76,6 +79,10 @@ type QuestionConfig struct {
 
 // DecideQuestion 每 Poll 查一次告警，找到注入之后触发、值得诊断的告警就用它们出问题；
 // 等满 Wait 还没有，就用 Report（来源 report）或者巡检的问题（来源 patrol）。
+//
+// PendingWait 大于 0 时，等满 Wait 那一刻如果最近一次成功的查询里有注入之后新出现、值得诊断的 pending 告警，
+// 就接着按 Poll 查：其中有告警响了照常出告警的问题；这样的 pending 告警全没了、或者又过了 PendingWait，
+// 才退成 report 或巡检。告警规则的 for 子句会让故障已经被看到、告警却还没响，这时退成巡检就丢了一条现成的线索。
 //
 // 每一次查询都失败时返回错误：地址写错了不该悄悄变成一次巡检。
 func DecideQuestion(ctx context.Context, cfg QuestionConfig) (Trigger, error) {
@@ -90,6 +97,8 @@ func DecideQuestion(ctx context.Context, cfg QuestionConfig) (Trigger, error) {
 	deadline := now().Add(cfg.Wait)
 	var lastErr error
 	succeeded := false
+	// pending 是最近一次成功的查询里有没有值得等的 pending 告警；extended 是已经在多等 PendingWait 了。
+	pending, extended := false, false
 	for {
 		pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 		alerts, err := cfg.Alerts(pollCtx)
@@ -102,12 +111,23 @@ func DecideQuestion(ctx context.Context, cfg QuestionConfig) (Trigger, error) {
 			logger.WarnContext(ctx, "reading Prometheus alerts failed", "error", err)
 		default:
 			succeeded = true
-			if picked := pickAlerts(alerts, cfg.Since); len(picked) > 0 {
+			if picked := pickAlerts(alerts, cfg.Since, stateFiring); len(picked) > 0 {
 				return alertTrigger(picked, cfg.Since, now()), nil
 			}
+			pending = len(pickAlerts(alerts, cfg.Since, statePending)) > 0
 		}
 
+		if extended && !pending {
+			logger.InfoContext(ctx, "the pending alerts are gone, not waiting for them any longer")
+			break
+		}
 		remaining := deadline.Sub(now())
+		if remaining <= 0 && !extended && pending && cfg.PendingWait > 0 {
+			extended = true
+			deadline = deadline.Add(cfg.PendingWait)
+			remaining = deadline.Sub(now())
+			logger.InfoContext(ctx, "no alert is firing yet but some are pending, waiting longer", "pending_wait", cfg.PendingWait)
+		}
 		if remaining <= 0 {
 			break
 		}
@@ -134,11 +154,18 @@ func DecideQuestion(ctx context.Context, cfg QuestionConfig) (Trigger, error) {
 	return tr, nil
 }
 
-// pickAlerts 挑出 since 之后触发、值得诊断的 firing 告警，按告警名、再按标签排好（结果确定）。
-func pickAlerts(alerts []prom.Alert, since time.Time) []prom.Alert {
+// 告警的状态（prom.Alert.State 的取值）。
+const (
+	stateFiring  = "firing"
+	statePending = "pending"
+)
+
+// pickAlerts 挑出 since 之后触发、值得诊断、处于 state 的告警，按告警名、再按标签排好（结果确定）。
+// firing 和 pending 用同一套筛选：等一条 pending 的告警，等的应该是它响了以后会被选上的那种。
+func pickAlerts(alerts []prom.Alert, since time.Time, state string) []prom.Alert {
 	var out []prom.Alert
 	for _, a := range alerts {
-		if a.State == "firing" && !a.ActiveAt.IsZero() && !a.ActiveAt.Before(since) && trigger.Diagnosable(a.Labels) {
+		if a.State == state && !a.ActiveAt.IsZero() && !a.ActiveAt.Before(since) && trigger.Diagnosable(a.Labels) {
 			out = append(out, a)
 		}
 	}

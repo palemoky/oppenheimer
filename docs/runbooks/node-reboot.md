@@ -26,16 +26,21 @@
 2. **正常关机还是非正常关机**，这是最关键的一步。到节点上看上一次启动是怎么结束的（节点 IP：server 192.168.50.40，agent-1 .41，agent-2 .42，用户 `ubuntu`）：
 
    ```sh
-   ssh ubuntu@192.168.50.41 'last -x shutdown reboot | head -5; journalctl --list-boots | tail -3; journalctl -b -1 -n 30 --no-pager'
+   ssh ubuntu@192.168.50.41 'sudo journalctl --list-boots | tail -3; sudo journalctl -b -1 -n 30 --no-pager'
+   ssh ubt 'sudo journalctl -b -1 --no-pager | grep libvirt-guests | tail'   # 宿主机：每台虚拟机都要有 Shutdown of guest ... complete
    ```
 
-   上一次启动的日志末尾有 `Reached target Shutdown`、`systemd-shutdown` 就是正常关机；日志突然截断、没有关机的记录就是非正常（掉电、被强制关掉）。
+   上一次启动的日志末尾有 `Reached target poweroff.target`、`systemd-shutdown` 就是正常关机；日志突然截断、没有关机的记录就是非正常（掉电、被强制关掉）。**要带 `sudo`**：不带时看到的只是 `ubuntu` 用户自己的日志，它末尾的 `Reached target shutdown.target` 是上一次登录会话退出，时间也对不上，不能当证据（2026-12-06 差点看错）。虚拟机里没有装 `last`。
 
 3. MySQL 主从状态，有没有 `ANOMALY`，从库的落盘方式和线程：
 
    ```sh
-   scripts/cluster/middleware.sh mysql
+   for p in mysql-main-0 mysql-main-1 mysql-order-0-0 mysql-order-0-1 mysql-order-1-0 mysql-order-1-1; do
+     echo "== $p"; kubectl -n mysql exec "$p" -c mysql -- /scripts/status.sh show "${p%-*}-0"   # 第二个参数是这一组的主库，不在序号 0 时改掉
+   done
    ```
+
+   先用上面这个只读的看。`scripts/cluster/middleware.sh mysql` 是一次部署（`helm upgrade`，再等 StatefulSet 就绪，最后才设落盘、半同步并打印状态）：有一个从库没就绪时它卡在 `rollout status` 上最多 30 分钟，什么都不打印。等六个实例都就绪了再跑它，它会顺带把半同步恢复（见常见原因 6）。
 
 4. 集群整体回来了没有，Kafka 的 operator 有没有调和成功（见常见原因 2）：
 
@@ -51,9 +56,12 @@
 
 1. **宿主机重启（三台一起）。** 记录：`docs/PROGRESS.md` 里“宿主机重启之后的集群”（2026-11-20）：三台虚拟机是正常关机的，所以从库不用重建；自启后集群自己恢复，`preflight` 通过，Redis 和 MySQL 的复制正常；闸门 Redis 的主库回到了 `redis-gate-0`。k3s-server 关机用了 115 秒，`libvirt-guests` 的时限是 120 秒，差 5 秒就会被强制关掉，所以 `SHUTDOWN_TIMEOUT` 调到了 300 秒（宿主机上直接改了，同样的改法写进了 `host-setup.sh`，没有重跑整个脚本）。处理：核对第 2、3 步，确认没有被强制关掉。
 2. **重启后 Strimzi 的 operator 调和失败。** 记录：[round-8 的 6.3](../notes/3b-rounds/round-8-cpu-requests.md)：宿主机重启后 3 分钟起，`Kafka` 资源 `NotReady` 两天没人发现（operator 启动时赶在集群 DNS 就绪之前探测集群域名）。已经把 `KUBERNETES_SERVICE_DNS_DOMAIN=cluster.local` 写死，但要在重启后看一眼 `Kafka` 资源是不是 `Ready`：这一项还没有告警（设计 8 里记着“还欠着”）。
-3. **非正常关机（掉电、虚拟机被强制关闭）。** 没有真的遇到过。处理按 [切换手册第三节](../infra/mysql-switchover.md)：先确认主库是好的，重建从库（删 PVC 再删 Pod，init 容器从主库 CLONE），再核对、看 CDC、不信任出事后到重建前做的备份。**删 PVC 是破坏性操作，先和主人确认。** 切换手册第三节注明没有演练过。
+3. **非正常关机（掉电、虚拟机被强制关闭）。** 2026-12-06 遇到，见“历史”。处理按 [切换手册第三节](../infra/mysql-switchover.md)：先确认主库是好的，重建从库（删 PVC 再删 Pod，init 容器从主库 CLONE），再核对、看 CDC、不信任出事后到重建前做的备份。**删 PVC 是破坏性操作，先和主人确认。** 切换手册第三节注明没有演练过。
 4. **k3s 或内核自己崩溃重启。** 推断，没有遇到过。同上，按非正常关机处理，除非日志证明是正常关机。
 5. **节点被人手工重启。** 推断，没有遇到过。先 drain 再重启是正常关机，不用重建。
+
+6. **整机重启之后半同步不会自己回来。** 2026-12-06 开机后三组都是 `Rpl_semi_sync_source_status=OFF`、`clients=0`，从库的两个线程在跑、`rpl_semi_sync_replica_enabled=ON` 但 `Rpl_semi_sync_replica_status=OFF`，`MySQLSemiSyncFellBack` 三条一直响。处理：每个实例跑一次 `/scripts/semisync.sh apply`（它发现接收线程在跑而状态是 OFF 就重启接收线程，`middleware.sh mysql` 的最后一步也是它），几秒后主库回到 ON。**为什么开机后是 OFF 没有查**：从库日志里接收线程第一次连主库时集群 DNS 还没好（`Unknown MySQL server host`），10 秒后重连成功，推断和这次重连有关，没有证实。告警文案里“从库恢复之后会自己回到半同步”对这种情况不成立。
+7. **停机超过 binlog 保留期（1 天），从库或 cdc 接不上。** 2026-12-06 遇到，见“历史”。主库的 binlog 按墙上时间过期，停机的时间也算；开机时主库把过期的文件全清掉，`gtid_purged` 一下子推到关机那一刻。关机时哪个从库比主库少收了事务（它所在的节点先关，主库 1 秒后退回异步接着提交），开机后就报 `Got fatal error 1236 ... the source purged required binary logs`，只能重建（切换手册第三节的第 2 步，**删 PVC 先问主人**）。cdc 读的是从库：从库重建后它的位点也续不上，而且“临时换源”救不了（缺的事务在主库上同样被清了），只能 `-reset-checkpoint` 重做全量，见 [cdc.md](cdc.md)。判断：`status.sh show` 里 `Replica_IO_Running=No` 加 `Last_IO_Error` 是 1236；缺哪些事务在主库上算 `SELECT GTID_SUBTRACT(@@gtid_purged, '<从库的 gtid_executed>')`。从库的 `gtid_executed` 是主库的子集（没有多出来的事务）才可以直接重建。
 
 ## 怎么确认恢复了
 
@@ -71,4 +79,14 @@
 
 ## 历史
 
-（还没有真的响过）
+- **2026-12-06，停电（三台一起非正常关机，约 1 小时 10 分钟）。** 常见原因 3 第一次真的遇到。07:10 到 07:13 UTC 三台节点的日志直接截断，08:24 开机；当时正在跑 R1（稳态压测 570 请求/秒，没有进行中的注入）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、五个服务、缓存 Redis（主库 3、4、5 分在三个节点）、**三组 MySQL 的复制和半同步**（这次半同步是 ON，和搬家那次不一样，没有查为什么）。**没有自己恢复、要人处理的三件：**
+  - 三个 MySQL 从库的 binlog 都丢了掉电前的尾巴：`gtid_purged` 里各有一个缺口（`mysql-order-0-1` 是 `…:1-21405493:21973696-21975314`），复制线程照常在跑、不报错，正是 ADR-0032 说的那种。看得见的症状只有 cdc：两条管道都报 `binlog after checkpoint ... has been purged`（位点落在缺口里）。主人同意后三个都重建（08:39 到 08:42，每个不到一分钟），`middleware.sh mysql` 无 `ANOMALY`。这次节点是三台一起回来的，来不及先 cordon，从库带着旧盘跑了 15 分钟才重建。
+  - cdc 两条管道 `-reset-checkpoint` 重做全量（08:42 起，约半小时内做完并消费完）；之后手工跑 `recon-daily`，**差异 0**。
+  - `redis-gate-0` 的 AOF 尾部损坏、CrashLoopBackOff（[redis-down.md](redis-down.md) 常见原因 1）：坏文件挪到卷里的 `broken-20261206/`，重建 Pod 后从 `redis-gate-1` 全量同步；再 `sentinel failover` 把主库切回 `redis-gate-0`。它掉电时是主库，没同步出去的写入丢了，`InventoryGateDrift` 响了一阵后自己恢复（inventory 的核对按库存账修的）。
+  - **当时没有发现的第四件：Tempo。** 掉电时正在写的一个块留下空的 `meta.json`，开机后块列表的轮询一直失败，落盘的链路全都搜不到、压缩和过期清理停着，约 15.5 小时后（12-06 23:50 UTC）才在摸 Tempo 的接口时发现；把空块挪走后恢复，并补了告警 `TempoBlocklistPollFailing`。见 [tempo.md](tempo.md) 的“历史”。开机后的检查要加上它：`scripts/cluster/monitoring.sh promql 'tempodb_blocklist_length'` 有值。
+  - 另外：一个 07:13 启动的 `recon-check` Job 被打断后超时失败，删掉了；R1 暂停着的三个备份 CronJob 要手工恢复（启动脚本跟着发压机一起断电了）。发压机（Mac mini）同样断电重启。
+- **2026-12-06，搬家（计划内整机停机 2 天 9 小时）。** 12-03 16:50 UTC 关机，12-06 02:20 UTC 开机。三台虚拟机和宿主机都是正常关机（宿主机日志里 `libvirt-guests` 等到了三台 `Shutdown of guest ... complete`，剩 195 秒）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、Redis（闸门主库回到了 `redis-gate-0`，缓存的主库变成 2、4、5）、五个服务。**没有自己恢复的三件**：
+  - `mysql-order-0-1` 报 1236（常见原因 7）。它在 `k3s-agent-2`（16:50:55 关），主库在 `k3s-agent-1`（16:51:00 关），关机时少收了 1 个事务 `0555877a-…:21403299`；另外两组的主库都在先关的那个节点上，没有这个问题。主人同意后重建，从删 PVC 到就绪不到 100 秒。
+  - 三组的半同步都是 OFF（常见原因 6），`semisync.sh apply` 之后恢复。
+  - cdc 的 `order-0` 管道位点停在 `…:21403298`，从库重建后报 `binlog after checkpoint ... has been purged`，主人同意后重做全量（过程和耗时在 [cdc.md](cdc.md) 的“历史”）。`recon-changes` 因为连不上 `order_replica_0` 一直 CrashLoop，从库就绪后自己起来。
+  - 这次没有丢数据：主库每次提交都落盘，缺的那个事务在主库的数据里，只是不在 binlog 里了。**留下没改的**：关机顺序和保留期怎么配才不再出这种事，见 `docs/PROGRESS.md` 的“等主人定的”。

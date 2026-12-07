@@ -1130,3 +1130,33 @@ tests:
       - expr: count by (alertname, cluster) (ALERTS{alertname="MySQLReplicaNotApplying",alertstate="firing"})
         eval_time: 30m
         exp_samples: []
+
+  # Tempo 的块列表轮询从 t=10m 起每 5 分钟失败一次：for 15m，24m 不响，27m 在响。
+  - name: tempo_blocklist_poll_failing
+    interval: 1m
+    input_series:
+      - series: 'tempodb_blocklist_tenant_index_errors_total{job="tempo",tenant="single-tenant",pod="tempo-0"}'
+        values: '0x9 1x4 2x4 3x4 4x4 5x4 6x4 7x4'
+    promql_expr_test:
+      - expr: count by (alertname, job, tenant) (ALERTS{alertname="TempoBlocklistPollFailing",alertstate="firing"})
+        eval_time: 24m
+        exp_samples: []
+      - expr: count by (alertname, job, tenant) (ALERTS{alertname="TempoBlocklistPollFailing",alertstate="firing"})
+        eval_time: 27m
+        exp_samples:
+          - labels: '{alertname="TempoBlocklistPollFailing", job="tempo", tenant="single-tenant"}'
+            value: 1
+
+  # 只失败过一次（Tempo 重启时），之后都成功：不响。累计值很大但不涨：不响。
+  - name: tempo_blocklist_poll_single_failure
+    interval: 1m
+    input_series:
+      - series: 'tempodb_blocklist_tenant_index_errors_total{job="tempo",tenant="single-tenant",pod="tempo-0"}'
+        values: '376x9 377x50'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="TempoBlocklistPollFailing",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="TempoBlocklistPollFailing",alertstate="firing"})
+        eval_time: 45m
+        exp_samples: []

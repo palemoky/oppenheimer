@@ -61,6 +61,15 @@ type Timeouter interface {
 	Timeout() time.Duration
 }
 
+// TimeoutError 是工具自己量出来的超时：工具声明的时限（Timeouter）里包含了排队之类不该算的时间时，
+// 它在排到之后自己给请求设时限，超了就返回这个错误。循环按超时记，说明里写 After 而不是外层那个更长的时限。
+type TimeoutError struct {
+	// After 是这次请求实际等了多久的那个时限。
+	After time.Duration
+}
+
+func (e *TimeoutError) Error() string { return "timed out after " + e.After.String() }
+
 // TimeoutOf 返回 t 一次调用的时限：它自己声明的和 def 里大的那个。
 func TimeoutOf(t Tool, def time.Duration) time.Duration {
 	if to, ok := t.(Timeouter); ok {

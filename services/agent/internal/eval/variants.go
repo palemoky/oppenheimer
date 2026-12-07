@@ -1,14 +1,17 @@
 package eval
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
@@ -30,7 +33,17 @@ type Variant struct {
 	SystemFile string `json:"system_file"`
 	// QuestionSuffix 不为空时空一行接在问题后面。
 	QuestionSuffix string `json:"question_suffix"`
-	Repeats        int    `json:"repeats"`
+	// OpsNotes 为真时把运维备注（DiagnoseConfig.OpsNotes）接在问题后面；备注是空的时候什么都不加。
+	OpsNotes bool `json:"ops_notes,omitzero"`
+	// Brief 为真时第一轮之前由程序查一遍概况（loop.Runner.Brief）。
+	Brief bool `json:"brief,omitzero"`
+	// TurnNotice 为真时每轮告诉模型用了几轮（loop.Runner.TurnNotice）。
+	TurnNotice bool `json:"turn_notice,omitzero"`
+	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"、"istio"、"mysql"。
+	// 组里和基础工具同名的工具替换基础的那个。
+	// 为空时工具和以前完全一样（同一个注册表），旧的清单能原样重跑。
+	ToolGroups []string `json:"tool_groups,omitzero"`
+	Repeats    int      `json:"repeats"`
 }
 
 // Manifest 是变体清单文件。
@@ -83,10 +96,17 @@ type PrepareConfig struct {
 	Dir string
 	// DefaultSystem 是编译进去的系统提示。
 	DefaultSystem string
-	// Tools 是所有参赛者共用的工具注册表（建好之后只读，工具可以并发调用）。
+	// Tools 是所有参赛者共用的基础工具注册表（建好之后只读，工具可以并发调用）。
 	Tools *tool.Registry
+	// Groups 是可选的工具组：组名 → 工具。变体在 tool_groups 里点名的组接在基础工具后面，
+	// 和基础工具重名的替换掉基础的那个；没点名的不给。同一个组的工具在所有点了它的变体之间共用（排队之类的状态也共用）。
+	Groups map[string][]tool.Tool
+	// GroupHint 是变体点了一个没有提供的组时，接在错误信息后面的一句提示（例如哪个组要哪个参数）。
+	GroupHint string
 	// Getenv 取密钥用，nil 时用 os.Getenv。
 	Getenv func(string) string
+	// Brief 查概况，给清单里 brief 为真的变体用；有这样的变体而它是 nil 时 Prepare 报错。
+	Brief func(ctx context.Context) []loop.BriefSection
 	// NewClient 建模型的客户端，nil 时用 llm.New。测试里换成按脚本回放的假实现。
 	NewClient func(llm.Options) (llm.Client, error)
 }
@@ -139,12 +159,72 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 		if v.MaxTurns > 0 {
 			limits.MaxTurns = v.MaxTurns
 		}
+		tools, err := variantTools(v, cfg)
+		if err != nil {
+			return nil, err
+		}
+		runner := &loop.Runner{LLM: client, Tools: tools, System: system, Limits: limits, Price: price, TurnNotice: v.TurnNotice}
+		if v.Brief {
+			if cfg.Brief == nil {
+				return nil, fmt.Errorf("variant %s: brief is on but no overview source is configured (it needs -prometheus-url)", v.Name)
+			}
+			runner.Brief = cfg.Brief
+		}
 		out = append(out, Contestant{
-			Variant: v, Model: opts.Model, SystemSHA256: digest([]byte(system)), Price: price,
-			Runner: &loop.Runner{LLM: client, Tools: cfg.Tools, System: system, Limits: limits, Price: price},
+			Variant: v, Model: opts.Model, SystemSHA256: digest([]byte(system)), Price: price, Runner: runner,
 		})
 	}
 	return out, nil
+}
+
+// variantTools 返回变体 v 的工具注册表：没有 tool_groups 时就是共用的那个（工具定义的列表和顺序一个字节都不变），
+// 否则是基础工具加上它点名的组。组里的工具和基础工具重名时用组里的替换基础的那个（例如 "istio" 组给的是
+// 打开了开关的 kube_get）；两个点名的组给了同名的工具、点了没有提供的组、同一个组点了两次都是错误。
+func variantTools(v Variant, cfg PrepareConfig) (*tool.Registry, error) {
+	if len(v.ToolGroups) == 0 {
+		return cfg.Tools, nil
+	}
+	var base []tool.Tool
+	if cfg.Tools != nil {
+		for _, d := range cfg.Tools.Defs() {
+			t, _ := cfg.Tools.Get(d.Name)
+			base = append(base, t)
+		}
+	}
+	// from 记下每个组里的工具名来自哪个组，用来认出两个组重名。
+	from := make(map[string]string)
+	var extra []tool.Tool
+	for i, g := range v.ToolGroups {
+		group, ok := cfg.Groups[g]
+		switch {
+		case slices.Contains(v.ToolGroups[:i], g):
+			return nil, fmt.Errorf("variant %s: tool group %q is listed twice", v.Name, g)
+		case !ok:
+			available := slices.Sorted(maps.Keys(cfg.Groups))
+			msg := fmt.Sprintf("variant %s: tool group %q is not provided (provided: %v)", v.Name, g, available)
+			if cfg.GroupHint != "" {
+				msg += "; " + cfg.GroupHint
+			}
+			return nil, errors.New(msg)
+		}
+		for _, t := range group {
+			name := t.Def().Name
+			if prev, dup := from[name]; dup {
+				return nil, fmt.Errorf("variant %s: tool groups %q and %q both provide %s", v.Name, prev, g, name)
+			}
+			from[name] = g
+			if j := slices.IndexFunc(base, func(b tool.Tool) bool { return b.Def().Name == name }); j >= 0 {
+				base[j] = t // 替换同名的基础工具
+				continue
+			}
+			extra = append(extra, t)
+		}
+	}
+	reg, err := tool.NewRegistry(append(base, extra...)...)
+	if err != nil {
+		return nil, fmt.Errorf("variant %s: tools: %w", v.Name, err)
+	}
+	return reg, nil
 }
 
 func digest(b []byte) string {

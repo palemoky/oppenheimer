@@ -106,6 +106,26 @@ type Runner struct {
 	Price llm.Price
 	// Now 为 nil 时用 time.Now。
 	Now func() time.Time
+	// Brief 不为 nil 时，在第一轮之前由程序查一遍系统的概况，每一节作为一个步骤（b1、b2……）附在问题后面，
+	// 报告里可以像工具的结果一样引用。见设计 6b 第 2 节第 6 项。它要自己守时限，循环只把运行的 ctx 给它。
+	Brief func(ctx context.Context) []BriefSection
+	// TurnNotice 为真时，每一轮的工具结果后面附一行“一共多少轮、用了几轮”。见设计 6b 第 2 节第 7 项。
+	TurnNotice bool
+}
+
+// BriefTool 是概况的步骤在记录里的工具名。
+const BriefTool = "brief"
+
+// BriefSection 是概况的一节。
+type BriefSection struct {
+	// Title 是这一节的标题，一行。
+	Title string
+	// Text 是给模型看的内容；Failed 为真时是没查到的原因。
+	Text string
+	// Raw 是原始结果，存进运行记录，可以为空。
+	Raw []byte
+	// Failed 表示这一节没有查到：照样给模型看，但报告不能引用它。
+	Failed bool
 }
 
 // Result 是一次运行的结果。
@@ -230,7 +250,7 @@ func (r *Runner) Run(ctx context.Context, question string, rec Recorder) Result 
 	})
 	conv := r.LLM.NewConversation(r.System, defs)
 
-	st.loop(ctx, conv, question)
+	st.loop(ctx, conv, joinText(question, st.brief(ctx)))
 
 	st.res.Duration = now().Sub(st.start)
 	end := evEnd{Outcome: st.res.Outcome, LimitHit: st.res.LimitHit}
@@ -282,6 +302,9 @@ func (st *run) loop(ctx context.Context, conv llm.Conversation, question string)
 				return
 			}
 			turn = llm.Turn{Results: results}
+			if st.TurnNotice && !st.wrapUp {
+				turn.Text = turnNotice(st.res.Turns, st.Limits.MaxTurns)
+			}
 			if truncated && !st.wrapUp {
 				st.enterWrapUp(LimitMaxTokens)
 				turn.Text = wrapUpNotice(LimitMaxTokens)
@@ -305,6 +328,52 @@ func (st *run) loop(ctx context.Context, conv llm.Conversation, question string)
 			turn = llm.Turn{Text: nudgeText}
 		}
 	}
+}
+
+// brief 查概况，把每一节记成一个步骤，返回附在问题后面的文本；没有配置概况或者一节都没有时返回空。
+func (st *run) brief(ctx context.Context) string {
+	if st.Brief == nil {
+		return ""
+	}
+	began := st.now()
+	sections := st.Brief(ctx)
+	if len(sections) == 0 {
+		return ""
+	}
+	elapsed := st.now().Sub(began).Milliseconds()
+	var b strings.Builder
+	b.WriteString(briefHeader)
+	for i, sec := range sections {
+		id := fmt.Sprintf("b%d", i+1)
+		text := tool.Cap(sec.Text)
+		st.res.Steps[id] = report.Step{ID: id, Tool: BriefTool, Text: text, Failed: sec.Failed}
+		outcome := CallOK
+		if sec.Failed {
+			outcome = CallError
+		}
+		st.count(BriefTool, outcome)
+		st.rec.Raw(id+".txt", sec.Raw)
+		st.rec.Event("tool_call", evToolCall{
+			Step: id, Turn: 0, Tool: BriefTool, Input: jsontext.Value(`{}`),
+			Result: outcome, RawBytes: len(sec.Raw), Text: sec.Title + "\n" + text, DurationMS: elapsed,
+		})
+		fmt.Fprintf(&b, "\n\n[%s] %s\n%s", id, sec.Title, text)
+	}
+	return b.String()
+}
+
+const briefHeader = "System overview, collected automatically just before this run. Each section has a step id you may cite like a tool result " +
+	"(sections that say they failed cannot be cited). The overview is not complete: it covers only a fixed set of signals, " +
+	"so a quiet overview does not mean nothing is wrong, and you should still query what the question calls for."
+
+// turnNotice 是附在工具结果后面的那一行。剩得不多时多说一句，免得到头了还在开新的方向。
+func turnNotice(used, limit int) string {
+	left := max(limit-used, 0)
+	s := fmt.Sprintf("[Turn budget: %d of %d turns used, %d left.]", used, limit, left)
+	if left <= 3 {
+		s += " Do not open new lines of investigation; confirm what you have and submit the report before the budget runs out."
+	}
+	return s
 }
 
 // limitHit 返回撞到的上限，没有撞到返回空。
@@ -469,11 +538,15 @@ func (st *run) execute(ctx context.Context, stepID string, t tool.Tool, call llm
 
 	res, err := safeCall(callCtx, t, call.Input)
 	step = report.Step{ID: stepID, Tool: call.Name, Input: call.Input}
+	te, selfTimed := errors.AsType[*tool.TimeoutError](err)
+	if selfTimed {
+		timeout = te.After
+	}
 	switch {
 	case err == nil:
 		outcome = CallOK
 		step.Text = tool.Cap(res.Text)
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) || selfTimed:
 		outcome = CallTimeout
 		step.Failed = true
 		step.Text = fmt.Sprintf("Timed out after %s. Narrow the time range or make the query cheaper.", timeout)
