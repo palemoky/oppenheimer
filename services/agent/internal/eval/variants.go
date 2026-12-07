@@ -39,7 +39,8 @@ type Variant struct {
 	Brief bool `json:"brief,omitzero"`
 	// TurnNotice 为真时每轮告诉模型用了几轮（loop.Runner.TurnNotice）。
 	TurnNotice bool `json:"turn_notice,omitzero"`
-	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"。
+	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"、"istio"。
+	// 组里和基础工具同名的工具替换基础的那个。
 	// 为空时工具和以前完全一样（同一个注册表），旧的清单能原样重跑。
 	ToolGroups []string `json:"tool_groups,omitzero"`
 	Repeats    int      `json:"repeats"`
@@ -98,7 +99,7 @@ type PrepareConfig struct {
 	// Tools 是所有参赛者共用的基础工具注册表（建好之后只读，工具可以并发调用）。
 	Tools *tool.Registry
 	// Groups 是可选的工具组：组名 → 工具。变体在 tool_groups 里点名的组接在基础工具后面，
-	// 没点名的不给。同一个组的工具在所有点了它的变体之间共用（排队之类的状态也共用）。
+	// 和基础工具重名的替换掉基础的那个；没点名的不给。同一个组的工具在所有点了它的变体之间共用（排队之类的状态也共用）。
 	Groups map[string][]tool.Tool
 	// GroupHint 是变体点了一个没有提供的组时，接在错误信息后面的一句提示（例如哪个组要哪个参数）。
 	GroupHint string
@@ -177,23 +178,26 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 }
 
 // variantTools 返回变体 v 的工具注册表：没有 tool_groups 时就是共用的那个（工具定义的列表和顺序一个字节都不变），
-// 否则是基础工具加上它点名的组。点了没有提供的组、或者同一个组点了两次是错误。
+// 否则是基础工具加上它点名的组。组里的工具和基础工具重名时用组里的替换基础的那个（例如 "istio" 组给的是
+// 打开了开关的 kube_get）；两个点名的组给了同名的工具、点了没有提供的组、同一个组点了两次都是错误。
 func variantTools(v Variant, cfg PrepareConfig) (*tool.Registry, error) {
 	if len(v.ToolGroups) == 0 {
 		return cfg.Tools, nil
 	}
-	var tools []tool.Tool
+	var base []tool.Tool
 	if cfg.Tools != nil {
 		for _, d := range cfg.Tools.Defs() {
 			t, _ := cfg.Tools.Get(d.Name)
-			tools = append(tools, t)
+			base = append(base, t)
 		}
 	}
-	seen := make(map[string]bool, len(v.ToolGroups))
-	for _, g := range v.ToolGroups {
+	// from 记下每个组里的工具名来自哪个组，用来认出两个组重名。
+	from := make(map[string]string)
+	var extra []tool.Tool
+	for i, g := range v.ToolGroups {
 		group, ok := cfg.Groups[g]
 		switch {
-		case seen[g]:
+		case slices.Contains(v.ToolGroups[:i], g):
 			return nil, fmt.Errorf("variant %s: tool group %q is listed twice", v.Name, g)
 		case !ok:
 			available := slices.Sorted(maps.Keys(cfg.Groups))
@@ -203,10 +207,20 @@ func variantTools(v Variant, cfg PrepareConfig) (*tool.Registry, error) {
 			}
 			return nil, errors.New(msg)
 		}
-		seen[g] = true
-		tools = append(tools, group...)
+		for _, t := range group {
+			name := t.Def().Name
+			if prev, dup := from[name]; dup {
+				return nil, fmt.Errorf("variant %s: tool groups %q and %q both provide %s", v.Name, prev, g, name)
+			}
+			from[name] = g
+			if j := slices.IndexFunc(base, func(b tool.Tool) bool { return b.Def().Name == name }); j >= 0 {
+				base[j] = t // 替换同名的基础工具
+				continue
+			}
+			extra = append(extra, t)
+		}
 	}
-	reg, err := tool.NewRegistry(tools...)
+	reg, err := tool.NewRegistry(append(base, extra...)...)
 	if err != nil {
 		return nil, fmt.Errorf("variant %s: tools: %w", v.Name, err)
 	}

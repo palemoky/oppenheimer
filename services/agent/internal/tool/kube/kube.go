@@ -3,6 +3,9 @@
 // 边界（设计 3.3、3.4）：
 //   - kind 是白名单（kinds.go），名单外的一律拒绝，特别是 Secret 和 ConfigMap。没有通用的、按名字反射的读取路径，
 //     加一种资源要在白名单里加一项、写它的投影。ServiceAccount 的 RBAC 也只给这些资源的 get、list、watch 和 pods/log。
+//   - Istio 的六种流量和安全配置（mesh.go）走 dynamic 客户端，但同样是写死的名单：每种一个固定的 GVR、
+//     自己的别名和列表摘要，模型给的 kind 只在这张表里查，不会拿去拼 GVR。dynamic 客户端只在这六种的读取里用。
+//     只有 Config.Mesh 打开、并且给了 Config.Dynamic 时才认它们，否则工具的行为和说明和没有这一节时一样。
 //   - 只读：没有 exec、没有写、没有 watch。
 //   - 给模型的是手工挑过字段的摘要，不是整个对象；环境变量只给名字，值在 Text 和 Raw 里都不出现。
 package kube
@@ -11,11 +14,13 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
@@ -43,6 +48,10 @@ type Config struct {
 	Now func() time.Time
 	// Hidden 是对模型不存在的命名空间和 API 组（故障注入工具），nil 时什么都不隐藏。见 hidden.go。
 	Hidden *tool.Hidden
+	// Dynamic 和 Mesh 都给了时，kube_get、kube_describe 也认 Istio 的六种资源（mesh.go），
+	// 工具说明里的白名单也列出它们。缺一个时这组工具和没有这两项时一字不差。
+	Dynamic dynamic.Interface
+	Mesh    bool
 }
 
 // New 返回四个只读工具。cfg.Client 在调用期间只读，工具可以并发调用。
@@ -50,19 +59,24 @@ func New(cfg Config) []tool.Tool {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	k := &kube{client: cfg.Client, now: cfg.Now, hidden: cfg.Hidden}
+	k := &kube{client: cfg.Client, now: cfg.Now, hidden: cfg.Hidden, kinds: baseKinds}
+	if cfg.Mesh && cfg.Dynamic != nil {
+		k.dynamic, k.kinds = cfg.Dynamic, withMeshKinds
+	}
 	return []tool.Tool{
-		&fn{def: getDef(), call: k.get},
-		&fn{def: describeDef(), call: k.describe},
+		&fn{def: getDef(k.kinds), call: k.get},
+		&fn{def: describeDef(k.kinds), call: k.describe},
 		&fn{def: eventsDef(), call: k.events},
 		&fn{def: logsDef(), call: k.logs},
 	}
 }
 
 type kube struct {
-	client kubernetes.Interface
+	clients
 	now    func() time.Time
 	hidden *tool.Hidden
+	// kinds 是这一组工具认的白名单：baseKinds，或者打开了 Mesh 时的 withMeshKinds。
+	kinds *kindSet
 }
 
 // fn 把一个函数包成 tool.Tool。
@@ -98,7 +112,10 @@ func str(desc string) map[string]any {
 // 找不到和没权限不带原始错误（里面有 ServiceAccount 名字这类内部细节）；其余的包起来，
 // 让调用方能用 errors.Is 认出 context.DeadlineExceeded。
 func apiError(err error, what string) error {
+	var missing *kindNotServed
 	switch {
+	case errors.As(err, &missing):
+		return missing
 	case apierrors.IsNotFound(err):
 		return notFound(what)
 	case apierrors.IsForbidden(err):
@@ -115,11 +132,14 @@ func notFound(what string) error {
 // where 描述对象的位置，用在错误信息里。
 func where(kind, ns, name string) string {
 	var b strings.Builder
-	b.WriteString(strings.ToLower(kind))
-	if name != "" {
-		fmt.Fprintf(&b, " %q", name)
-	} else {
-		b.WriteString("s")
+	k := strings.ToLower(kind)
+	switch {
+	case name != "":
+		fmt.Fprintf(&b, "%s %q", k, name)
+	case strings.HasSuffix(k, "y"): // authorizationpolicy → authorizationpolicies
+		b.WriteString(strings.TrimSuffix(k, "y") + "ies")
+	default:
+		b.WriteString(k + "s")
 	}
 	if ns != "" {
 		fmt.Fprintf(&b, " in namespace %q", ns)

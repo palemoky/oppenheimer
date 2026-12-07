@@ -6,6 +6,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // redacted 替换掉不能落盘的值。
@@ -40,6 +41,10 @@ func podSpecOf(o object) *corev1.PodSpec {
 // 以及 last-applied-configuration 注解（里面有一份完整的旧对象，环境变量的值也在里面）。
 // 对象是这次调用自己解码出来的，就地改不影响别人。
 func redact(o object) {
+	if u, ok := o.(*unstructured.Unstructured); ok {
+		redactMesh(u) // Istio 的资源（mesh.go）：标签、注解整个去掉
+		return
+	}
 	if ann := o.GetAnnotations(); ann != nil {
 		if _, ok := ann[lastApplied]; ok {
 			ann[lastApplied] = redacted

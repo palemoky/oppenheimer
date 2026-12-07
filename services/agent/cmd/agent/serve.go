@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -88,6 +89,9 @@ type serveConfig struct {
 	tempoURL      string
 	kubeconfig    string
 	inCluster     bool
+	// kubeMeshKinds 打开 kube_get、kube_describe 对 Istio 六种资源的读取（kube.Config.Mesh）。线上默认关：
+	// ServiceAccount 的权限要先下发。评测的基础工具永远关着，打开的版本在 "istio" 组里（evalTools）。
+	kubeMeshKinds bool
 	// impersonate 不为空时以这个身份访问 apiserver（本机用 kubeconfig 时，让权限和集群里的 Agent 一样）。
 	impersonate string
 	// pprofNamespace、pprofPort 是 pprof_capture 能连的命名空间和 Pod 回环上的调试端口。
@@ -295,7 +299,11 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes client: %w", err)
 		}
-		tools = append(tools, kube.New(kube.Config{Client: cs, Hidden: hidden})...)
+		dyn, err := dynamic.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes dynamic client: %w", err)
+		}
+		tools = append(tools, kube.New(kube.Config{Client: cs, Dynamic: dyn, Mesh: cfg.kubeMeshKinds, Hidden: hidden})...)
 		tools = append(tools, pprof.New(pprof.Config{
 			Pods:      cs,
 			Forwarder: pprof.NewKubeForwarder(kubeCfg, cs),

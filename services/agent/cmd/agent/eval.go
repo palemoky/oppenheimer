@@ -17,10 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
 )
 
@@ -201,7 +205,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	contestants, err := eval.Prepare(m, eval.PrepareConfig{
 		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools, Brief: briefFn,
-		Groups: groups, GroupHint: `the "` + tempoGroup + `" group needs -tempo-url`,
+		Groups: groups, GroupHint: groupHint,
 	})
 	if err != nil {
 		return fail(err)
@@ -234,18 +238,44 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 // tempoGroup 是评测里 tempo_* 两个工具的组名（变体清单的 tool_groups）。
 const tempoGroup = "tempo"
 
-// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*：没有 tool_groups 的变体
-// 看到的工具定义一个字节都不变，旧的清单能原样重跑。给了 -tempo-url 才提供 "tempo" 组。
+// istioGroup 是评测里打开了 Istio 资源的 kube_* 工具的组名（变体清单的 tool_groups）。组里的工具和基础工具同名，
+// 点了它的变体用组里的替换基础的那几个（eval.PrepareConfig.Groups）。
+const istioGroup = "istio"
+
+// groupHint 是变体点了没有提供的组时的提示。
+const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster`
+
+// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*，kube_* 也不认 Istio 的资源
+// （不管给没给 -kube-mesh-kinds）：没有 tool_groups 的变体看到的工具定义一个字节都不变，旧的清单能原样重跑。
+// 给了 -tempo-url 才提供 "tempo" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
+// 共用一个 kube 实例。
 func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
 	base := cfg
 	base.tempoURL = ""
+	base.kubeMeshKinds = false
 	reg, err := buildTools(base, logger)
 	if err != nil {
 		return nil, nil, err
 	}
+	hidden := tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)
 	groups := map[string][]tool.Tool{}
-	if t := tempoTools(cfg, &http.Client{}, tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)); len(t) > 0 {
+	if t := tempoTools(cfg, &http.Client{}, hidden); len(t) > 0 {
 		groups[tempoGroup] = t
+	}
+	kubeCfg, err := kubeConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if kubeCfg != nil {
+		cs, err := kubernetes.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		dyn, err := dynamic.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("kubernetes dynamic client: %w", err)
+		}
+		groups[istioGroup] = kube.New(kube.Config{Client: cs, Dynamic: dyn, Mesh: true, Hidden: hidden})
 	}
 	return reg, groups, nil
 }

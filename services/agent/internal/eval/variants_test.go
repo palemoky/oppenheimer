@@ -150,6 +150,73 @@ func TestPrepareToolGroups(t *testing.T) {
 	}
 }
 
+// variantTool 是带说明的工具：名字相同、说明不同，用来分出基础工具和组里替换它的那个。
+type variantTool struct{ name, desc string }
+
+func (v variantTool) Def() llm.ToolDef {
+	return llm.ToolDef{Name: v.name, Description: v.desc, Schema: map[string]any{}}
+}
+
+func (variantTool) Call(context.Context, jsontext.Value) (tool.Result, error) {
+	return tool.Result{}, nil
+}
+
+// 组里和基础工具同名的工具替换基础的那个（istio 组给的是打开了开关的 kube_get）；两个组给同名的工具是错误。
+func TestPrepareToolGroupsReplace(t *testing.T) {
+	base, err := tool.NewRegistry(namedTool("prom_query"), variantTool{"kube_get", "base"}, variantTool{"kube_describe", "base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := PrepareConfig{
+		DefaultSystem: "s", NewClient: fakeClient, Getenv: func(string) string { return "k" }, Tools: base,
+		Groups: map[string][]tool.Tool{
+			"tempo": {namedTool("tempo_search"), namedTool("tempo_trace")},
+			"istio": {variantTool{"kube_get", "mesh"}, variantTool{"kube_describe", "mesh"}},
+			"other": {variantTool{"kube_get", "other"}},
+		},
+	}
+	m, err := ParseManifest([]byte(`{"variants":[
+{"name":"A","provider":"deepseek","repeats":1},
+{"name":"I","provider":"deepseek","tool_groups":["istio"],"repeats":1},
+{"name":"IT","provider":"deepseek","tool_groups":["tempo","istio"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := Prepare(m, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].Runner.Tools != base {
+		t.Error("A: does not get the shared base registry")
+	}
+	for i, want := range map[int][]string{
+		1: {"kube_describe", "kube_get", "prom_query"},
+		2: {"kube_describe", "kube_get", "prom_query", "tempo_search", "tempo_trace"},
+	} {
+		reg := cs[i].Runner.Tools
+		if got := defNames(reg); !slices.Equal(got, want) {
+			t.Errorf("%s: tools = %v, want %v", cs[i].Name, got, want)
+		}
+		for _, name := range []string{"kube_get", "kube_describe"} {
+			if tl, _ := reg.Get(name); tl.Def().Description != "mesh" {
+				t.Errorf("%s: %s is not the istio group's", cs[i].Name, name)
+			}
+		}
+	}
+	// 基础注册表本身没有被改。
+	if tl, _ := base.Get("kube_get"); tl.Def().Description != "base" {
+		t.Error("the base registry was modified")
+	}
+
+	m, err = ParseManifest([]byte(`{"variants":[{"name":"X","provider":"deepseek","tool_groups":["istio","other"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(m, cfg); err == nil || !strings.Contains(err.Error(), `tool groups "istio" and "other" both provide kube_get`) {
+		t.Errorf("two groups with the same tool: err = %v", err)
+	}
+}
+
 func TestToolGroupsOmittedFromJSON(t *testing.T) {
 	// 变体会原样写进运行记录：没有 tool_groups 时序列化的结果里不能多出这个字段。
 	b, err := json.Marshal(Variant{Name: "A", Provider: "deepseek", Repeats: 1})

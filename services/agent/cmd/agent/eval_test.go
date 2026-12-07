@@ -38,7 +38,9 @@ func TestEvalDispatch(t *testing.T) {
 	}
 }
 
-func TestKubeConfigImpersonate(t *testing.T) {
+// writeKubeconfig 写一个指着本机回环的 kubeconfig。建客户端不会去连它。
+func writeKubeconfig(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "kubeconfig")
 	const kc = `apiVersion: v1
 kind: Config
@@ -56,6 +58,11 @@ current-context: x
 	if err := os.WriteFile(path, []byte(kc), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func TestKubeConfigImpersonate(t *testing.T) {
+	path := writeKubeconfig(t)
 	c, err := kubeConfig(serveConfig{kubeconfig: path, impersonate: "system:serviceaccount:monitoring:agent"})
 	if err != nil {
 		t.Fatal(err)
@@ -153,5 +160,95 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 		if c.Runner.Tools != base {
 			t.Errorf("variant %s does not get the base registry", c.Name)
 		}
+	}
+}
+
+// TestIstioGroup 钉住 -kube-mesh-kinds 的接线：线上（buildTools）打开时 kube_get 认 Istio 的资源，关着时和以前一样；
+// 评测的基础工具永远关着，打开的版本在 "istio" 组里，点了它的变体用组里的替换同名的基础工具。
+func TestIstioGroup(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	cfg := serveConfig{limits: loop.DefaultLimits(), kubeconfig: writeKubeconfig(t), kubeMeshKinds: true}
+	description := func(r *tool.Registry, name string) string {
+		t.Helper()
+		tl, ok := r.Get(name)
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		return tl.Def().Description
+	}
+
+	on, err := buildTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := cfg
+	off.kubeMeshKinds = false
+	ref, err := buildTools(off, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(description(on, "kube_get"), "VirtualService") || strings.Contains(description(ref, "kube_get"), "VirtualService") {
+		t.Error("-kube-mesh-kinds does not switch the Istio kinds in buildTools")
+	}
+
+	base, groups, err := evalTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(base.Defs(), json.Deterministic(true))
+	want, _ := json.Marshal(ref.Defs(), json.Deterministic(true))
+	if !bytes.Equal(got, want) {
+		t.Error("the eval base tools changed with -kube-mesh-kinds")
+	}
+	var names []string
+	for _, tl := range groups[istioGroup] {
+		names = append(names, tl.Def().Name)
+	}
+	if !slices.Equal(names, []string{"kube_get", "kube_describe", "kube_events", "kube_logs"}) {
+		t.Errorf("istio group = %v", names)
+	}
+
+	m, err := eval.ParseManifest([]byte(`{"variants":[
+{"name":"A","provider":"deepseek","repeats":1},
+{"name":"I","provider":"deepseek","tool_groups":["istio"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := eval.Prepare(m, eval.PrepareConfig{
+		DefaultSystem: systemPrompt, Tools: base, Groups: groups, GroupHint: groupHint,
+		Getenv: func(string) string { return "k" }, NewClient: func(llm.Options) (llm.Client, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].Runner.Tools != base {
+		t.Error("a variant without tool_groups does not get the base registry")
+	}
+	toolNames := func(r *tool.Registry) []string {
+		var out []string
+		for _, d := range r.Defs() {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	if got, want := toolNames(cs[1].Runner.Tools), toolNames(base); !slices.Equal(got, want) {
+		t.Errorf("istio variant tools = %v, want the base names %v", got, want)
+	}
+	if !strings.Contains(description(cs[1].Runner.Tools, "kube_describe"), "Istio") {
+		t.Error("the istio variant's kube_describe does not read the Istio kinds")
+	}
+
+	// 没有 Kubernetes 的连接方式时不提供这个组，点了它的报错带着提示。
+	_, groups, err = evalTools(serveConfig{limits: loop.DefaultLimits()}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = eval.ParseManifest([]byte(`{"variants":[{"name":"I","provider":"deepseek","tool_groups":["istio"],"repeats":1}]}`))
+	_, err = eval.Prepare(m, eval.PrepareConfig{
+		DefaultSystem: systemPrompt, Groups: groups, GroupHint: groupHint,
+		Getenv: func(string) string { return "k" }, NewClient: func(llm.Options) (llm.Client, error) { return nil, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), `the "istio" group needs -kubeconfig or -in-cluster`) {
+		t.Errorf("istio group without a cluster: %v", err)
 	}
 }
