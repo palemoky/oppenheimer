@@ -1,6 +1,6 @@
 # 计划内整机停机（搬家、长时间断电）
 
-不对应告警。宿主机要关机超过几个小时的时候照这个做，全部是手工步骤。**2026-12-06 写的，还没有照着做过一遍**；第一次用的时候把和实际不符的地方改掉。
+不对应告警。宿主机要关机超过几个小时的时候照这个做，全部是手工步骤。2026-12-06 写的。**关机之前的第 1 到 4 步 2026-12-07 照着做过一遍**（改了一处：KEDA 会把 gateway、order 拉回来）；“开机之后”还没有照着做过，第一次用的时候把和实际不符的地方改掉。
 
 ## 为什么要有这一页
 
@@ -21,8 +21,12 @@ MySQL 的 binlog 只保留 1 天（`deploy/charts/mysql/values.yaml` 的 `binlog
 
    ```sh
    scripts/cluster/services.sh probe-stop
-   kubectl -n oppenheimer scale deploy gateway order inventory payment orderindex --replicas=0
+   kubectl -n oppenheimer annotate scaledobject gateway order autoscaling.keda.sh/paused-replicas=0 --overwrite
+   kubectl -n oppenheimer scale deploy inventory payment orderindex --replicas=0
+   kubectl -n oppenheimer get deploy
    ```
+
+   gateway 和 order 有 KEDA 的 ScaledObject（最少 2 个副本），直接 `kubectl scale` 到 0 会在一分钟内被拉回去（2026-12-07 就是这样，第 2 步看到订单库还在变才发现）；要用暂停的注解，KEDA 自己把它们缩到 0。过一分钟再看一遍，五个都应该是 0/0。
 
    cdc、三个 recon 的 Deployment 不用停，它们不写业务库。
 
@@ -65,7 +69,8 @@ MySQL 的 binlog 只保留 1 天（`deploy/charts/mysql/values.yaml` 的 `binlog
 3. 把服务和探针起回来，再看 preflight：
 
    ```sh
-   kubectl -n oppenheimer scale deploy gateway order inventory payment orderindex --replicas=2
+   kubectl -n oppenheimer annotate scaledobject gateway order autoscaling.keda.sh/paused-replicas-
+   kubectl -n oppenheimer scale deploy inventory payment orderindex --replicas=2
    scripts/cluster/services.sh probe-start
    scripts/cluster/loadtest.sh preflight
    ```

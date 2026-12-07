@@ -4,6 +4,17 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 07:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 02:20 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号；提示词 v3；R2 的设计和启动（都已提交并推送）。
+
+- **三组工具都在评测里可以单独打开**：`tempo`、`istio`、`mysql`（变体清单的 `tool_groups`）。取舍和各自知道的缺口在设计 6b 的 5.4、5.5、5.6。`mysql` 和 `tempo` 两组在评测脚本里只做过 dry-run，没有真跑过一轮。
+- **提示词 v3**：`chaos/eval/variants/system-v3.md`，v2 加三处，出处在 `chaos/eval/notes/v3-rules.md`。
+- **R1 的记录里更正了两处**（`chaos/eval/notes/r1-results.md`）：原来记成“用法的事”的两个场景，一个是提问时故障还没有症状（评测流程的事，R2 里给它加 soak），一个是堆的对比间隔太短。汇总的数没有变。
+- **R2 定了并且挂起来了**（计划里 R2 那一项的八条、设计 6b 的 5.7）：四个变体 K、V（只换 v3）、T（只加三组工具）、F（都加），都是 `deepseek-flash`，清单 `chaos/eval/variants/r2-v1.json`，轮次名 `r2-v1`。模型这一维这一轮不放（`deepseek-v4-pro` 被官方路由到 `deepseek-flash`，主人没有 Anthropic 的 key）。`s008` 加了 `soak: 30m`、duration 改成 60m。
+- **R2 的启动脚本在后台等着**：`tmp/agent-eval/r2-launch.sh`（不入库），进程号在 `tmp/agent-eval/r2-launch.pid`，日志 `tmp/agent-eval/r2-launch.log`。09:30 UTC 检查、备 SKU（14146 起 40 个）、起 14 小时稳态压测、暂停三个备份的 CronJob；10:00 之后先跑 `c001`，12 份报告不齐、端口转发出错或 Loki 超时率过一成就不往下注入；跑完停压测、恢复 CronJob 并补备份。评测的二进制 `tmp/agent-eval/agent` 是 12-07 重新构建的（带三组工具）。**压测在跑的时候不在本机跑测试、lint、构建。**
+- 造锁的注入在 `mysql_inspect` 里长什么样核对过了：是数据库 Pod 里本机的 root 会话、普通的 SQL，没有注入工具的记号；外来的会话拿着锁就是要找的原因本身，不算泄露。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 02:10 UTC 被改写之前的那一版；它自己写的“约 02:30”是估错的，实际约 01:50）
 
 **写于 2026-12-07 约 02:30 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号（到这里都已提交并推送，最后是 `3dbdaa0`）；提示词 v3 和 R2 的设计（没有提交）。
