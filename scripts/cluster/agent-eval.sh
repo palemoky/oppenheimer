@@ -23,6 +23,9 @@
 #   EVAL_LOKI_PORT       Loki 端口转发的本机端口，默认 13100
 #   EVAL_TEMPO_PORT      Tempo 端口转发的本机端口，默认 13200。只在变体清单里有变体点了工具组 tempo（tool_groups）时才起
 #   EVAL_TEMPO_SVC       Tempo 的 Service，默认 tempo，HTTP 端口 3200（2026-12-06 在集群上核对过，/ready 可用）
+#   EVAL_MYSQL_PORT      MySQL 端口转发的第一个本机端口，默认 13306；三组（mysql-main、mysql-order-0、mysql-order-1）依次加一。
+#                        只在有变体点了工具组 mysql 时才起；密码从 Secret monitoring/agent-mysql-auth 读，
+#                        经环境变量 MYSQL_AGENT_PASSWORD 交给评测进程（不进命令行、不落盘）。账号由 monitoring.sh agentmysql 建
 #   EVAL_PROM_SVC        Prometheus 的 Service（命名空间 monitoring，端口 9090），默认 kps-prometheus
 #                        （monitoring.sh 的 cmd_forward 里是 svc/$KPS_RELEASE-prometheus，KPS_RELEASE=kps）
 #   EVAL_LOKI_SVC        Loki 的 Service，默认 loki，端口 3100（monitoring.sh 里没有 Loki 的端口转发，
@@ -110,6 +113,13 @@ LOKI_SVC="${EVAL_LOKI_SVC:-loki}"
 TEMPO_PORT="${EVAL_TEMPO_PORT:-13200}"
 TEMPO_SVC="${EVAL_TEMPO_SVC:-tempo}"
 USE_TEMPO=0 # 1：变体清单里有变体点了工具组 tempo，cmd_run 里定
+MYSQL_PORT="${EVAL_MYSQL_PORT:-13306}"
+MYSQL_NS=mysql
+USE_MYSQL=0 # 1：变体清单里有变体点了工具组 mysql，cmd_run 里定
+# 给 -mysql-instances 的值：三组的 <组>-primary Service 各一个端口转发。组名要和 monitoring.sh 的 MYSQL_INSTANCES 一致。
+mysql_instances() {
+  echo "mysql-main=127.0.0.1:$MYSQL_PORT,mysql-order-0=127.0.0.1:$((MYSQL_PORT + 1)),mysql-order-1=127.0.0.1:$((MYSQL_PORT + 2))"
+}
 MON_NS=monitoring
 IMPERSONATE="${EVAL_KUBE_IMPERSONATE:-system:serviceaccount:monitoring:agent}"
 
@@ -224,20 +234,30 @@ check_scenario() { # 编号
 }
 
 # ---- 端口转发 ----
-# shellcheck disable=SC2034 # 三个进程号经 pf_spec 给的变量名（PF_VAR）间接读写
-PF_PROM_PID="" PF_LOKI_PID="" PF_TEMPO_PID="" PF_LOG=/dev/null
+# shellcheck disable=SC2034 # 进程号经 pf_spec 给的变量名（PF_VAR）间接读写
+PF_PROM_PID="" PF_LOKI_PID="" PF_TEMPO_PID="" PF_MYSQL0_PID="" PF_MYSQL1_PID="" PF_MYSQL2_PID="" PF_LOG=/dev/null
+# 路径为空的是 TCP 的转发（MySQL）：只看本机的监听在不在。后端不通不算转发不健康——MySQL 挂了可能正是这一轮注入的故障，
+# 那时要让工具自己把“连不上”告诉模型，而不是在这里停下。
 pf_ready() { # 端口 路径
+  if [[ -z "$2" ]]; then
+    nc -z -G 3 127.0.0.1 "$1" >/dev/null 2>&1
+    return
+  fi
   curl -fsS --max-time 3 -o /dev/null "http://127.0.0.1:$1$2" 2>/dev/null
 }
 pf_alive() { # pid
   [[ -n "$1" ]] && kill -0 "$1" 2>/dev/null
 }
 # 一个端口转发的参数：设 PF_SVC、PF_PORT、PF_RPORT、PF_PATH 和存它进程号的变量名 PF_VAR。
-pf_spec() { # prom|loki|tempo
+pf_spec() { # prom|loki|tempo|mysql0|mysql1|mysql2
+  PF_NS="$MON_NS"
   case "$1" in
   prom) PF_SVC="svc/$PROM_SVC" PF_PORT="$PROM_PORT" PF_RPORT=9090 PF_PATH=/-/ready PF_VAR=PF_PROM_PID ;;
   loki) PF_SVC="svc/$LOKI_SVC" PF_PORT="$LOKI_PORT" PF_RPORT=3100 PF_PATH=/ready PF_VAR=PF_LOKI_PID ;;
   tempo) PF_SVC="svc/$TEMPO_SVC" PF_PORT="$TEMPO_PORT" PF_RPORT=3200 PF_PATH=/ready PF_VAR=PF_TEMPO_PID ;;
+  mysql0) PF_NS="$MYSQL_NS" PF_SVC=svc/mysql-main-primary PF_PORT="$MYSQL_PORT" PF_RPORT=3306 PF_PATH="" PF_VAR=PF_MYSQL0_PID ;;
+  mysql1) PF_NS="$MYSQL_NS" PF_SVC=svc/mysql-order-0-primary PF_PORT="$((MYSQL_PORT + 1))" PF_RPORT=3306 PF_PATH="" PF_VAR=PF_MYSQL1_PID ;;
+  mysql2) PF_NS="$MYSQL_NS" PF_SVC=svc/mysql-order-1-primary PF_PORT="$((MYSQL_PORT + 2))" PF_RPORT=3306 PF_PATH="" PF_VAR=PF_MYSQL2_PID ;;
   *) die "pf_spec: unknown port-forward $1" 2 ;;
   esac
 }
@@ -245,10 +265,11 @@ pf_spec() { # prom|loki|tempo
 pf_names() {
   echo prom loki
   [[ "$USE_TEMPO" != 1 ]] || echo tempo
+  [[ "$USE_MYSQL" != 1 ]] || echo mysql0 mysql1 mysql2
 }
-pf_start() { # prom|loki|tempo
+pf_start() { # pf_spec 的名字
   pf_spec "$1"
-  kubectl -n "$MON_NS" port-forward "$PF_SVC" "$PF_PORT:$PF_RPORT" >>"$PF_LOG" 2>&1 &
+  kubectl -n "$PF_NS" port-forward "$PF_SVC" "$PF_PORT:$PF_RPORT" >>"$PF_LOG" 2>&1 &
   local pid=$!
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     pf_alive "$pid" || break # 起不来（端口被占、Service 不存在）：进程已经退出
@@ -262,7 +283,7 @@ pf_start() { # prom|loki|tempo
   wait "$pid" 2>/dev/null || true
   return 1
 }
-pf_stop() { # prom|loki|tempo
+pf_stop() { # pf_spec 的名字
   pf_spec "$1"
   local pid="${!PF_VAR}"
   if [[ -n "$pid" ]]; then
@@ -314,6 +335,9 @@ cleanup() {
   pf_stop prom
   pf_stop loki
   pf_stop tempo
+  pf_stop mysql0
+  pf_stop mysql1
+  pf_stop mysql2
   exit "$rc"
 }
 banner_recover_failed() { # 运行号
@@ -453,6 +477,7 @@ build_diag_args() { # 场景目录 [-fault-ends-at 的值]
   DIAG_ARGS+=(-prometheus-url "http://127.0.0.1:$PROM_PORT" -loki-url "http://127.0.0.1:$LOKI_PORT"
     -kubeconfig "$KUBECONFIG" -impersonate "$IMPERSONATE" -concurrency "$EVAL_CONCURRENCY" -ops-notes-file "$1/ops-notes.txt")
   [[ "$USE_TEMPO" != 1 ]] || DIAG_ARGS+=(-tempo-url "http://127.0.0.1:$TEMPO_PORT")
+  [[ "$USE_MYSQL" != 1 ]] || DIAG_ARGS+=(-mysql-instances "$(mysql_instances)")
   [[ "$FORCE_PEAK" != 1 ]] || DIAG_ARGS+=(-force)
 }
 
@@ -710,6 +735,7 @@ cmd_run() {
   done
   check_variants "$VARIANTS"
   if jq -e '[.variants[].tool_groups // [] | .[]] | index("tempo") != null' "$VARIANTS" >/dev/null; then USE_TEMPO=1; fi
+  if jq -e '[.variants[].tool_groups // [] | .[]] | index("mysql") != null' "$VARIANTS" >/dev/null; then USE_MYSQL=1; fi
   for id in "${ids[@]}"; do check_scenario "$id"; done
   # 重复的编号
   local dups
@@ -781,6 +807,14 @@ cmd_run() {
     [[ ! -e "$sdir" ]] || mv "$sdir" "$sdir.old-$ts"
   done
 
+  # mysql 组的密码：现在就读，读不到在注入任何东西之前停下。只进环境变量（评测进程继承），不进命令行、日志和结果目录。
+  if [[ "$USE_MYSQL" == 1 ]]; then
+    MYSQL_AGENT_PASSWORD="$(kubectl -n "$MON_NS" get secret agent-mysql-auth -o jsonpath='{.data.password}' | base64 -d)" ||
+      die "cannot read secret $MON_NS/agent-mysql-auth (run: monitoring.sh agentmysql)" 2
+    [[ -n "$MYSQL_AGENT_PASSWORD" ]] || die "secret $MON_NS/agent-mysql-auth has no password (run: monitoring.sh agentmysql)" 2
+    export MYSQL_AGENT_PASSWORD
+  fi
+
   PF_LOG="$pdir/port-forward.log"
   : >>"$PF_LOG"
   trap cleanup EXIT
@@ -808,6 +842,7 @@ dry_run() { # 编号...
   local diag="-variants chaos/eval/runs/$PASS/variants.json -question-file chaos/eval/runs/$PASS/<id>/trigger.json -out chaos/eval/runs/$PASS/<id>"
   local diag2="-prometheus-url http://127.0.0.1:$PROM_PORT -loki-url http://127.0.0.1:$LOKI_PORT -kubeconfig $KUBECONFIG -impersonate $IMPERSONATE -concurrency $EVAL_CONCURRENCY -ops-notes-file chaos/eval/runs/$PASS/<id>/ops-notes.txt$fk"
   [[ "$USE_TEMPO" != 1 ]] || diag2+=" -tempo-url http://127.0.0.1:$TEMPO_PORT"
+  [[ "$USE_MYSQL" != 1 ]] || diag2+=" -mysql-instances $(mysql_instances) (password: secret $MON_NS/agent-mysql-auth -> \$MYSQL_AGENT_PASSWORD)"
   echo "[dry-run] nothing is executed; static checks passed (variants valid JSON; scenarios exist, blind: yes, risk 1 or 2; control scenarios c### need nothing)"
   echo "[dry-run] env: KUBECONFIG=$KUBECONFIG CHAOS_NS=${CHAOS_NS:-<unset, chaos-run.sh default>}"
   echo "[dry-run] pass dir: chaos/eval/runs/$PASS/ (variants.json = copy of $VARIANTS)"
@@ -818,7 +853,7 @@ dry_run() { # 编号...
     pk="peak gate: no overlap with the next 30m"
   fi
   echo "[dry-run] $pk (a real run checks it twice per scenario: before the alert gate and again after it, right before inject/question)"
-  echo "[dry-run] once: kubectl -n $MON_NS port-forward svc/$PROM_SVC $PROM_PORT:9090 ; kubectl -n $MON_NS port-forward svc/$LOKI_SVC $LOKI_PORT:3100$([[ "$USE_TEMPO" != 1 ]] || echo " ; kubectl -n $MON_NS port-forward svc/$TEMPO_SVC $TEMPO_PORT:3200 (a variant uses tool group tempo)") (killed on exit)"
+  echo "[dry-run] once: kubectl -n $MON_NS port-forward svc/$PROM_SVC $PROM_PORT:9090 ; kubectl -n $MON_NS port-forward svc/$LOKI_SVC $LOKI_PORT:3100$([[ "$USE_TEMPO" != 1 ]] || echo " ; kubectl -n $MON_NS port-forward svc/$TEMPO_SVC $TEMPO_PORT:3200 (a variant uses tool group tempo)")$([[ "$USE_MYSQL" != 1 ]] || echo " ; kubectl -n $MYSQL_NS port-forward svc/<mysql-main|mysql-order-0|mysql-order-1>-primary, local ports $MYSQL_PORT to $((MYSQL_PORT + 2)) (a variant uses tool group mysql)") (killed on exit)"
   echo "[dry-run] on exit while an injection is in flight: chaos-run.sh recover [--run <run id>]"
   for id in "$@"; do
     echo "[dry-run] --- $id"

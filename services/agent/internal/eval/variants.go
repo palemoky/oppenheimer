@@ -39,7 +39,7 @@ type Variant struct {
 	Brief bool `json:"brief,omitzero"`
 	// TurnNotice 为真时每轮告诉模型用了几轮（loop.Runner.TurnNotice）。
 	TurnNotice bool `json:"turn_notice,omitzero"`
-	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"、"istio"。
+	// ToolGroups 是在共用的基础工具之外再给这个变体的可选工具组（PrepareConfig.Groups 的键），例如 "tempo"、"istio"、"mysql"。
 	// 组里和基础工具同名的工具替换基础的那个。
 	// 为空时工具和以前完全一样（同一个注册表），旧的清单能原样重跑。
 	ToolGroups []string `json:"tool_groups,omitzero"`

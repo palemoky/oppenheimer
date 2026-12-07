@@ -37,6 +37,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/loki"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/mysql"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/pprof"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/tempo"
@@ -105,6 +106,11 @@ type serveConfig struct {
 	// tempoMaxInFlight、tempoQueueWait 见 tempo.Config。只有 agent eval diagnose 设它们。
 	tempoMaxInFlight int
 	tempoQueueWait   time.Duration
+	// mysqlInstances 是 mysql_inspect 能查的实例（名字=主机:端口,…），空的不登记。mysqlUser、mysqlPassword 是只读的诊断账号；
+	// 密码只从环境变量 MYSQL_AGENT_PASSWORD 读，不做成命令行参数（会出现在进程列表里）。
+	mysqlInstances string
+	mysqlUser      string
+	mysqlPassword  string
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -290,6 +296,11 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		})...)
 	}
 	tools = append(tools, tempoTools(cfg, client, hidden)...)
+	mt, err := mysqlTools(cfg)
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, mt...)
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -326,6 +337,26 @@ func tempoTools(cfg serveConfig, client *http.Client, hidden *tool.Hidden) []too
 		BaseURL: cfg.tempoURL, HTTP: client, Hidden: hidden,
 		MaxInFlight: cfg.tempoMaxInFlight, QueueWait: cfg.tempoQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
 	})
+}
+
+// mysqlPasswordEnv 是诊断账号的密码所在的环境变量。
+const mysqlPasswordEnv = "MYSQL_AGENT_PASSWORD" //nolint:gosec // G101：这是环境变量的名字，不是密码
+
+// mysqlTools 返回 mysql_inspect，没有给实例时返回 nil。给了实例没有密码是配置错误。线上（serve、agent tool）跟着别的工具一起登记；
+// 评测里它是可选的工具组，不在基础工具里，见 evalTools。连接是懒的：实例连不上不挡启动。
+// 连接池跟着进程走，不单独关：serve 和 agent tool 退出时进程就结束了。
+func mysqlTools(cfg serveConfig) ([]tool.Tool, error) {
+	instances, err := mysql.ParseInstances(cfg.mysqlInstances)
+	if err != nil {
+		return nil, fmt.Errorf("-mysql-instances: %w", err)
+	}
+	if len(instances) == 0 {
+		return nil, nil
+	}
+	if cfg.mysqlPassword == "" {
+		return nil, fmt.Errorf("-mysql-instances is set but $%s is empty: mysql_inspect needs the password of the read-only account %q", mysqlPasswordEnv, cfg.mysqlUser)
+	}
+	return mysql.New(mysql.Config{Instances: instances, User: cfg.mysqlUser, Password: cfg.mysqlPassword})
 }
 
 // buildBrief 返回查概况的函数（loop.Runner.Brief）；没有给 Prometheus 的地址时返回 nil。

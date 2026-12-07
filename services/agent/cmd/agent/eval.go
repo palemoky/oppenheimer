@@ -242,16 +242,21 @@ const tempoGroup = "tempo"
 // 点了它的变体用组里的替换基础的那几个（eval.PrepareConfig.Groups）。
 const istioGroup = "istio"
 
-// groupHint 是变体点了没有提供的组时的提示。
-const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster`
+// mysqlGroup 是评测里 mysql_inspect 的组名（变体清单的 tool_groups）。
+const mysqlGroup = "mysql"
 
-// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*，kube_* 也不认 Istio 的资源
+// groupHint 是变体点了没有提供的组时的提示。
+const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster; ` +
+	`the "` + mysqlGroup + `" group needs -mysql-instances and $` + mysqlPasswordEnv
+
+// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_* 和 mysql_inspect，kube_* 也不认 Istio 的资源
 // （不管给没给 -kube-mesh-kinds）：没有 tool_groups 的变体看到的工具定义一个字节都不变，旧的清单能原样重跑。
-// 给了 -tempo-url 才提供 "tempo" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
+// 给了 -tempo-url 才提供 "tempo" 组，给了 -mysql-instances（和密码）才提供 "mysql" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
 // 共用一个 kube 实例。
 func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
 	base := cfg
 	base.tempoURL = ""
+	base.mysqlInstances = ""
 	base.kubeMeshKinds = false
 	reg, err := buildTools(base, logger)
 	if err != nil {
@@ -261,6 +266,13 @@ func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string
 	groups := map[string][]tool.Tool{}
 	if t := tempoTools(cfg, &http.Client{}, hidden); len(t) > 0 {
 		groups[tempoGroup] = t
+	}
+	mt, err := mysqlTools(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(mt) > 0 {
+		groups[mysqlGroup] = mt
 	}
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {

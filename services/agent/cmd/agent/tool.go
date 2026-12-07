@@ -90,6 +90,11 @@ func toolFlags(fs *flag.FlagSet, cfg *serveConfig) {
 	fs.StringVar(&cfg.prometheusURL, "prometheus-url", os.Getenv("PROMETHEUS_URL"), "Prometheus base URL (default $PROMETHEUS_URL); empty disables the prom_* tools")
 	fs.StringVar(&cfg.lokiURL, "loki-url", os.Getenv("LOKI_URL"), "Loki base URL (default $LOKI_URL); empty disables the loki_* tools")
 	fs.StringVar(&cfg.tempoURL, "tempo-url", os.Getenv("TEMPO_URL"), "Tempo base URL (default $TEMPO_URL); empty disables the tempo_* tools")
+	fs.StringVar(&cfg.mysqlInstances, "mysql-instances", os.Getenv("MYSQL_INSTANCES"),
+		"MySQL instances for mysql_inspect as name=host:port,name=host:port (default $MYSQL_INSTANCES); empty disables it. "+
+			"The password of the read-only account is read from $"+mysqlPasswordEnv+" only")
+	fs.StringVar(&cfg.mysqlUser, "mysql-user", "agent", "the read-only MySQL account for mysql_inspect")
+	cfg.mysqlPassword = os.Getenv(mysqlPasswordEnv)
 	fs.BoolVar(&cfg.kubeMeshKinds, "kube-mesh-kinds", envBool("KUBE_MESH_KINDS"),
 		"let kube_get and kube_describe also read the Istio kinds (VirtualService, DestinationRule, Sidecar, EnvoyFilter, PeerAuthentication, "+
 			"AuthorizationPolicy) (default $KUBE_MESH_KINDS; empty or not a bool is false); the identity needs read access to them")

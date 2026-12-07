@@ -79,13 +79,16 @@ func TestKubeConfigImpersonate(t *testing.T) {
 	}
 }
 
-// TestEvalToolsKeepTheBase 钉住：给了 -tempo-url 时评测的基础工具也不含 tempo_*，工具定义的列表和顺序和以前逐字节一样；
+// TestEvalToolsKeepTheBase 钉住：给了 -tempo-url、-mysql-instances 时评测的基础工具也不含 tempo_*、mysql_inspect，
+// 工具定义的列表和顺序和以前逐字节一样；
 // 现有的变体清单（没有 tool_groups）原样准备出来，每个参赛者拿到的都是这个基础注册表。
 func TestEvalToolsKeepTheBase(t *testing.T) {
 	cfg := serveConfig{
 		limits: loop.DefaultLimits(), prometheusURL: "http://prom.test", lokiURL: "http://loki.test", tempoURL: "http://tempo.test",
 		lokiMaxInFlight: 4, lokiQueueWait: time.Minute, tempoMaxInFlight: 4, tempoQueueWait: time.Minute,
 		hiddenNamespaces: tool.DefaultHiddenNamespaces, hiddenAPIGroups: tool.DefaultHiddenAPIGroups,
+		// 端口 1 上没有 MySQL：连接是懒的，建工具不去连。
+		mysqlInstances: "mysql-main=127.0.0.1:1", mysqlUser: "agent", mysqlPassword: "pw",
 	}
 	logger := slog.New(slog.DiscardHandler)
 	base, groups, err := evalTools(cfg, logger)
@@ -103,6 +106,7 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 	}
 	noTempo := cfg
 	noTempo.tempoURL = ""
+	noTempo.mysqlInstances = ""
 	ref, err := buildTools(noTempo, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +120,7 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, wantDefs) {
-		t.Error("the base tool definitions changed when -tempo-url is given")
+		t.Error("the base tool definitions changed when -tempo-url or -mysql-instances is given")
 	}
 	var group []string
 	for _, tl := range groups[tempoGroup] {
@@ -125,8 +129,11 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 	if !slices.Equal(group, []string{"tempo_search", "tempo_trace"}) {
 		t.Errorf("tempo group = %v", group)
 	}
+	if g := groups[mysqlGroup]; len(g) != 1 || g[0].Def().Name != "mysql_inspect" {
+		t.Errorf("mysql group = %v", g)
+	}
 	if _, groups, _ := evalTools(noTempo, logger); len(groups) != 0 {
-		t.Errorf("without -tempo-url no group should be provided, got %v", slices.Collect(maps.Keys(groups)))
+		t.Errorf("without -tempo-url and -mysql-instances no group should be provided, got %v", slices.Collect(maps.Keys(groups)))
 	}
 
 	// 线上（serve、agent tool）给了地址就登记。
@@ -136,6 +143,9 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 	}
 	if _, ok := all.Get("tempo_trace"); !ok {
 		t.Error("buildTools did not register tempo_trace with -tempo-url")
+	}
+	if _, ok := all.Get("mysql_inspect"); !ok {
+		t.Error("buildTools did not register mysql_inspect with -mysql-instances")
 	}
 
 	path := filepath.Join("..", "..", "..", "..", "chaos", "eval", "variants", "r1-v1.json")
@@ -250,5 +260,69 @@ func TestIstioGroup(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), `the "istio" group needs -kubeconfig or -in-cluster`) {
 		t.Errorf("istio group without a cluster: %v", err)
+	}
+}
+
+// TestMySQLGroup 钉住 mysql_inspect 的接线：给了实例没有密码是启动时的错误，说清楚缺哪个环境变量；
+// 实例写错是错误；点了 "mysql" 组的变体在基础工具之外多一个 mysql_inspect，没点的拿到的仍是基础注册表。
+func TestMySQLGroup(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	cfg := serveConfig{limits: loop.DefaultLimits(), prometheusURL: "http://prom.test", mysqlInstances: "mysql-main=127.0.0.1:1", mysqlUser: "agent"}
+	if _, err := buildTools(cfg, logger); err == nil || !strings.Contains(err.Error(), "MYSQL_AGENT_PASSWORD") {
+		t.Errorf("instances without a password: %v", err)
+	}
+	if _, _, err := evalTools(cfg, logger); err == nil || !strings.Contains(err.Error(), "MYSQL_AGENT_PASSWORD") {
+		t.Errorf("eval: instances without a password: %v", err)
+	}
+	bad := cfg
+	bad.mysqlPassword, bad.mysqlInstances = "pw", "mysql-main"
+	if _, err := buildTools(bad, logger); err == nil || !strings.Contains(err.Error(), "-mysql-instances") {
+		t.Errorf("malformed instances: %v", err)
+	}
+
+	cfg.mysqlPassword = "pw"
+	base, groups, err := evalTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := base.Get("mysql_inspect"); ok {
+		t.Error("mysql_inspect is in the eval base tools")
+	}
+	m, err := eval.ParseManifest([]byte(`{"variants":[
+{"name":"A","provider":"deepseek","repeats":1},
+{"name":"M","provider":"deepseek","tool_groups":["mysql"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := eval.Prepare(m, eval.PrepareConfig{
+		DefaultSystem: systemPrompt, Tools: base, Groups: groups, GroupHint: groupHint,
+		Getenv: func(string) string { return "k" }, NewClient: func(llm.Options) (llm.Client, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs[0].Runner.Tools != base {
+		t.Error("a variant without tool_groups does not get the base registry")
+	}
+	var names []string
+	for _, d := range cs[1].Runner.Tools.Defs() {
+		names = append(names, d.Name)
+	}
+	if want := []string{"mysql_inspect", "prom_alerts", "prom_query", "prom_query_range", "prom_rule"}; !slices.Equal(names, want) {
+		t.Errorf("mysql variant tools = %v, want %v", names, want)
+	}
+
+	// 没有给实例时不提供这个组，点了它的报错带着提示。
+	_, groups, err = evalTools(serveConfig{limits: loop.DefaultLimits()}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = eval.ParseManifest([]byte(`{"variants":[{"name":"M","provider":"deepseek","tool_groups":["mysql"],"repeats":1}]}`))
+	_, err = eval.Prepare(m, eval.PrepareConfig{
+		DefaultSystem: systemPrompt, Groups: groups, GroupHint: groupHint,
+		Getenv: func(string) string { return "k" }, NewClient: func(llm.Options) (llm.Client, error) { return nil, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), `the "mysql" group needs -mysql-instances and $MYSQL_AGENT_PASSWORD`) {
+		t.Errorf("mysql group without instances: %v", err)
 	}
 }

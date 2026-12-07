@@ -108,13 +108,17 @@ func TestPrepareToolGroups(t *testing.T) {
 	}
 	m, err := ParseManifest([]byte(`{"variants":[
 {"name":"A","provider":"deepseek","repeats":1},
-{"name":"T","provider":"deepseek","tool_groups":["tempo"],"repeats":1}]}`))
+{"name":"T","provider":"deepseek","tool_groups":["tempo"],"repeats":1},
+{"name":"M","provider":"deepseek","tool_groups":["mysql","tempo"],"repeats":1}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := PrepareConfig{
 		DefaultSystem: "s", NewClient: fakeClient, Getenv: func(string) string { return "k" }, Tools: base,
-		Groups: map[string][]tool.Tool{"tempo": {namedTool("tempo_trace"), namedTool("tempo_search")}},
+		Groups: map[string][]tool.Tool{
+			"tempo": {namedTool("tempo_trace"), namedTool("tempo_search")},
+			"mysql": {namedTool("mysql_inspect")},
+		},
 	}
 	cs, err := Prepare(m, cfg)
 	if err != nil {
@@ -126,6 +130,9 @@ func TestPrepareToolGroups(t *testing.T) {
 	}
 	if got, want := defNames(cs[1].Runner.Tools), []string{"loki_query", "prom_query", "tempo_search", "tempo_trace"}; !slices.Equal(got, want) {
 		t.Errorf("T: tools = %v, want %v", got, want)
+	}
+	if got, want := defNames(cs[2].Runner.Tools), []string{"loki_query", "mysql_inspect", "prom_query", "tempo_search", "tempo_trace"}; !slices.Equal(got, want) {
+		t.Errorf("M: tools = %v, want %v", got, want)
 	}
 	// 组里的工具和基础工具是同一个实例（排队这类状态在参赛者之间共用）。
 	if tl, _ := cs[1].Runner.Tools.Get("prom_query"); tl != tool.Tool(namedTool("prom_query")) {
