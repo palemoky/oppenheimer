@@ -79,6 +79,11 @@
 
 ## 历史
 
+- **2026-12-15，计划内整机停机 8 天 5 小时之后开机。** 12-07 06:36 UTC 关机（关机前照 [planned-shutdown.md](planned-shutdown.md) 停了写入），12-15 11:45 UTC 开机，三台都是正常关机。自己恢复的：三个节点、`Kafka` 资源、三组 MySQL 的复制（GTID 主从相同，没有 1236）、cdc 的两条管道（从原位点接上）、Redis（闸门主库 `redis-gate-0`，缓存主库 3、4、5 分在三个节点）、Tempo 的块列表。要处理的：
+  - `mysql-main` 的半同步 `clients=0`，`middleware.sh mysql` 之后 `clients=1` 但主库仍是 OFF；12:23 UTC 服务起来、有了写入就翻回 ON。另外两组开机后就是 ON。
+  - **`orderindex.cdc-orders` 从头重放了 `cdc.order.orders` 的约 8246 万条**，12:35 UTC 追平（服务起来后约 12 分钟）。原因是停机超过了 Kafka 的 `offsets.retention.minutes`（默认 7 天）：这是按配置和现象推断的，broker 的日志里没有翻到清理位点的那一行。不会写坏索引，见 planned-shutdown.md“开机之后”第 4 步。
+  - 12:36 UTC 手工跑 `recon-daily`，**差异 0**。
+  - order 的回收任务报 3 个 `claimed hold outlived twice the payment timeout`：三张单都是 12-06 06:58 到 07:13 UTC 受理的，是那次停电留下的，和这次无关，没有处理。
 - **2026-12-06，停电（三台一起非正常关机，约 1 小时 10 分钟）。** 常见原因 3 第一次真的遇到。07:10 到 07:13 UTC 三台节点的日志直接截断，08:24 开机；当时正在跑 R1（稳态压测 570 请求/秒，没有进行中的注入）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、五个服务、缓存 Redis（主库 3、4、5 分在三个节点）、**三组 MySQL 的复制和半同步**（这次半同步是 ON，和搬家那次不一样，没有查为什么）。**没有自己恢复、要人处理的三件：**
   - 三个 MySQL 从库的 binlog 都丢了掉电前的尾巴：`gtid_purged` 里各有一个缺口（`mysql-order-0-1` 是 `…:1-21405493:21973696-21975314`），复制线程照常在跑、不报错，正是 ADR-0032 说的那种。看得见的症状只有 cdc：两条管道都报 `binlog after checkpoint ... has been purged`（位点落在缺口里）。主人同意后三个都重建（08:39 到 08:42，每个不到一分钟），`middleware.sh mysql` 无 `ANOMALY`。这次节点是三台一起回来的，来不及先 cordon，从库带着旧盘跑了 15 分钟才重建。
   - cdc 两条管道 `-reset-checkpoint` 重做全量（08:42 起，约半小时内做完并消费完）；之后手工跑 `recon-daily`，**差异 0**。

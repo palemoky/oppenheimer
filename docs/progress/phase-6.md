@@ -4,6 +4,17 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-15 约 13:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-07 约 07:00 UTC，整机关机之前。** 主人要离开好几天，集群、NAS、Mac mini 都关机。**R2 没有跑**。
+
+- **R2 的启动脚本 06:25 UTC 停掉了**，当时还在等 09:30，没有碰过集群（没有起压测、没有备 SKU、没有暂停 CronJob、没有 `r2-v1` 的运行目录）。R2 的设计、清单、提示词 v3、三组工具都在，回来后重新定时间就能跑：`tmp/agent-eval/r2-launch.sh`（不入库，NAS 上有备份），参数是“起压测的时刻、开始注入的时刻、SKU 起点”，上次是 `all 2026-12-07T09:30:00Z 2026-12-07T10:00:30Z 14146`。评测的二进制 `tmp/agent-eval/agent` 是 12-07 构建的（带三组工具）。
+- **照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 做了关机前的第 1 到 4 步**（第一次照着做）：探针停了，五个服务缩到 0；三组 MySQL 主从的 `gtid_executed` 隔 40 秒两遍不变、主从相同；cdc 两条管道的位点和它读的从库相同；不入库的数据备份到 NAS。第 5 步（关机）主人自己做。
+- **手册里有一处不对，改了**：gateway 和 order 有 KEDA 的 ScaledObject（最少 2 个副本），直接 `kubectl scale` 到 0 会在一分钟内被拉回去（这次就是这样，订单库多写了几十个事务才发现）。要先给两个 ScaledObject 加注解 `autoscaling.keda.sh/paused-replicas=0`，开机后去掉。**这个注解现在在集群上，没有入库。**
+- **备份**：NAS 的 `~/oppenheimer-backup/2026-12-07/`（`ssh nas`），`tmp/`、`chaos/eval/{runs,history,agree}`、`chaos/runs`，40299 个文件、6791878917 字节，两边一致。`.env` 和 kubeconfig 不在里面。
+- 留出集的 8 个场景按定义查过有没有“提问时还没有症状”的：只有 `s013` 卡在边上（计划 R2 的第 4 条）。
+- 之前做完并推送的：三组工具（`tempo`、`istio`、`mysql`，设计 6b 的 5.4 到 5.6；`mysql` 和 `tempo` 在评测脚本里只做过 dry-run）、提示词 v3（出处在 `chaos/eval/notes/v3-rules.md`）、R1 记录的两处更正、R2 的设计（计划里 R2 那一项的八条、设计 6b 的 5.7）。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-07 约 07:00 UTC 被改写之前的那一版）
 
 **写于 2026-12-07 约 02:20 UTC。** 这次会话到现在：R1 的核对、判分、读结果；备份到 NAS；Tempo 工具；修 Tempo 的块列表并补告警；Istio 的六种资源和 ClusterRole；MySQL 只读工具和它的账号；提示词 v3；R2 的设计和启动（都已提交并推送）。

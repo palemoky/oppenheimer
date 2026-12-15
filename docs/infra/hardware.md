@@ -45,6 +45,7 @@
 - 经 ssh 的非交互命令不读 `~/.zshrc`，`PATH` 里没有 Homebrew。远程执行 make 时用登录的交互 shell，或者先导出 `PATH`。
 
 - **会话放在 zellij 里、ssh 断开重连之后，这个会话里的 kubectl、helm 连不上局域网**（2026-11-21 遇到）。样子：`dial tcp 192.168.50.40:6443: connect: no route to host`，而同一时刻 `curl`、`nc`、`ping` 是通的，集群也是好的；从一条新的 ssh 会话里跑同一个 `/opt/homebrew/bin/kubectl` 正常。和上一条的 Little Snitch 不是一回事（那个是按可执行文件拦，报的错也不一样）：这是 macOS 的本地网络权限，按“谁启动的”算，启动 zellij 的那条 ssh 连接没了之后，它里面的非系统程序就没有了访问局域网的权限。正在跑的压测脚本会在下一次调 kubectl 时失败（k6 自己经 `ssh mini` 跑，不受影响）。办法：在新的 ssh 会话里重开 zellij 和 Claude Code；来不及时把命令包一层 `ssh mini "zsh -lc 'export PATH=/opt/homebrew/bin:\$PATH; cd ~/Workspace/oppenheimer && ...'"`（非交互的 ssh 里 `PATH` 没有 Homebrew）。
+- **换了终端程序也会这样**（2026-12-15，在 Rex 里开的会话）：kubectl、`ssh`、`nc`、`ping` 对局域网一律 `no route to host`，`arp -an` 里却看得到集群 MetalLB 地址的应答。在“系统设置 → 隐私与安全性 → 本地网络”里看那个终端程序有没有被允许。
 
 ## 宿主机
 
