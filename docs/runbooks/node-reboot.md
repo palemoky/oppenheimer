@@ -83,12 +83,13 @@
   - `mysql-main` 的半同步 `clients=0`，`middleware.sh mysql` 之后 `clients=1` 但主库仍是 OFF；12:23 UTC 服务起来、有了写入就翻回 ON。另外两组开机后就是 ON。
   - **`orderindex.cdc-orders` 从头重放了 `cdc.order.orders` 的约 8246 万条**，12:35 UTC 追平（服务起来后约 12 分钟）。原因是停机超过了 Kafka 的 `offsets.retention.minutes`（默认 7 天）：这是按配置和现象推断的，broker 的日志里没有翻到清理位点的那一行。不会写坏索引，见 planned-shutdown.md“开机之后”第 4 步。
   - 12:36 UTC 手工跑 `recon-daily`，**差异 0**。
-  - order 的回收任务报 3 个 `claimed hold outlived twice the payment timeout`：三张单都是 12-06 06:58 到 07:13 UTC 受理的，是那次停电留下的，和这次无关，没有处理。
+  - order 的回收任务报 3 个 `claimed hold outlived twice the payment timeout`：三张单都是 12-06 06:58 到 07:13 UTC 受理的，是那次停电留下的，和这次无关，12-16 清掉了（见下面停电那一条）。
 - **2026-12-06，停电（三台一起非正常关机，约 1 小时 10 分钟）。** 常见原因 3 第一次真的遇到。07:10 到 07:13 UTC 三台节点的日志直接截断，08:24 开机；当时正在跑 R1（稳态压测 570 请求/秒，没有进行中的注入）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、五个服务、缓存 Redis（主库 3、4、5 分在三个节点）、**三组 MySQL 的复制和半同步**（这次半同步是 ON，和搬家那次不一样，没有查为什么）。**没有自己恢复、要人处理的三件：**
   - 三个 MySQL 从库的 binlog 都丢了掉电前的尾巴：`gtid_purged` 里各有一个缺口（`mysql-order-0-1` 是 `…:1-21405493:21973696-21975314`），复制线程照常在跑、不报错，正是 ADR-0032 说的那种。看得见的症状只有 cdc：两条管道都报 `binlog after checkpoint ... has been purged`（位点落在缺口里）。主人同意后三个都重建（08:39 到 08:42，每个不到一分钟），`middleware.sh mysql` 无 `ANOMALY`。这次节点是三台一起回来的，来不及先 cordon，从库带着旧盘跑了 15 分钟才重建。
   - cdc 两条管道 `-reset-checkpoint` 重做全量（08:42 起，约半小时内做完并消费完）；之后手工跑 `recon-daily`，**差异 0**。
   - `redis-gate-0` 的 AOF 尾部损坏、CrashLoopBackOff（[redis-down.md](redis-down.md) 常见原因 1）：坏文件挪到卷里的 `broken-20261206/`，重建 Pod 后从 `redis-gate-1` 全量同步；再 `sentinel failover` 把主库切回 `redis-gate-0`。它掉电时是主库，没同步出去的写入丢了，`InventoryGateDrift` 响了一阵后自己恢复（inventory 的核对按库存账修的）。
   - **当时没有发现的第四件：Tempo。** 掉电时正在写的一个块留下空的 `meta.json`，开机后块列表的轮询一直失败，落盘的链路全都搜不到、压缩和过期清理停着，约 15.5 小时后（12-06 23:50 UTC）才在摸 Tempo 的接口时发现；把空块挪走后恢复，并补了告警 `TempoBlocklistPollFailing`。见 [tempo.md](tempo.md) 的“历史”。开机后的检查要加上它：`scripts/cluster/monitoring.sh promql 'tempodb_blocklist_length'` 有值。
+  - **当时没有发现的第五件：3 个卡住的占用**（`gate:claimed`），order 的回收任务一直报 `claimed hold outlived twice the payment timeout`，直到 12-16 才处理。三笔各 1 件：一张已关单、预占已释放；一张已支付、预占已确认；一张受理并认领了但三个库里都没有（丢单，推断是停电那一刻丢的，没有查）。MySQL 的账都是平的，闸门的 `avail` 已被库存对账压低 1 来抵 `held` 里的 1。主人同意后三笔都用 `pkg/stockgate` 的 `releaseScript` 的 `return` 模式在闸门主库上归还（`avail` 加 1、`held` 减 1），闸门和 MySQL 随即一致，对账没有再修正。**已支付的那笔也用 `return` 而不是 `settle`**：对账已经把偏差算进 `avail` 了，`settle` 只减 `held`，会再造出 1 件偏差。
   - 另外：一个 07:13 启动的 `recon-check` Job 被打断后超时失败，删掉了；R1 暂停着的三个备份 CronJob 要手工恢复（启动脚本跟着发压机一起断电了）。发压机（Mac mini）同样断电重启。
 - **2026-12-06，搬家（计划内整机停机 2 天 9 小时）。** 12-03 16:50 UTC 关机，12-06 02:20 UTC 开机。三台虚拟机和宿主机都是正常关机（宿主机日志里 `libvirt-guests` 等到了三台 `Shutdown of guest ... complete`，剩 195 秒）。开机后自己恢复的：三个节点 Ready、`Kafka` 资源 Ready、Redis（闸门主库回到了 `redis-gate-0`，缓存的主库变成 2、4、5）、五个服务。**没有自己恢复的三件**：
   - `mysql-order-0-1` 报 1236（常见原因 7）。它在 `k3s-agent-2`（16:50:55 关），主库在 `k3s-agent-1`（16:51:00 关），关机时少收了 1 个事务 `0555877a-…:21403299`；另外两组的主库都在先关的那个节点上，没有这个问题。主人同意后重建，从删 PVC 到就绪不到 100 秒。
