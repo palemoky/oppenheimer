@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,8 +136,8 @@ func TestEvalToolsKeepTheBase(t *testing.T) {
 	if g := groups[mysqlGroup]; len(g) != 1 || g[0].Def().Name != "mysql_inspect" {
 		t.Errorf("mysql group = %v", g)
 	}
-	if _, groups, _ := evalTools(noTempo, logger); len(groups) != 0 {
-		t.Errorf("without -tempo-url and -mysql-instances no group should be provided, got %v", slices.Collect(maps.Keys(groups)))
+	if _, groups, _ := evalTools(noTempo, logger); !slices.Equal(slices.Collect(maps.Keys(groups)), []string{podStatGroup}) {
+		t.Errorf("without -tempo-url and -mysql-instances only the podstat group should be provided, got %v", slices.Collect(maps.Keys(groups)))
 	}
 
 	// 线上（serve、agent tool）给了地址就登记。
@@ -387,5 +390,65 @@ func TestKnowledgeGroup(t *testing.T) {
 	live.knowledgeDir = filepath.Join("..", "..", "..", "..")
 	if _, _, err := evalTools(live, logger); err == nil || !strings.Contains(err.Error(), "mentions an evaluation scenario") {
 		t.Errorf("the current docs are accepted for an evaluation: %v", err)
+	}
+}
+
+// 没有点 podstat 组的变体看不到这些指标（R3 的对照靠它），点了的看得到，工具定义两边一样；线上不隐藏。
+func TestPodStatGroup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result := ""
+		if strings.Contains(r.FormValue("query"), podStatMetrics) {
+			result = `{"metric":{"pod":"order-1"},"value":[1795489200,"1"]}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[` + result + `]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := serveConfig{limits: loop.DefaultLimits(), prometheusURL: srv.URL}
+	logger := slog.New(slog.DiscardHandler)
+	base, groups, err := evalTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online, err := buildTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sees := func(tl tool.Tool) bool {
+		res, err := tl.Call(t.Context(), jsontext.Value(`{"query":"sum by (pod) (podstat_tcp_out_segs_total)"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(res.Text, "order-1")
+	}
+	var names []string
+	for _, tl := range groups[podStatGroup] {
+		names = append(names, tl.Def().Name)
+		b, _ := base.Get(tl.Def().Name)
+		if b.Def().Description != tl.Def().Description {
+			t.Errorf("%s: the definition gives the group away", tl.Def().Name)
+		}
+	}
+	if !slices.Equal(names, []string{"prom_query", "prom_query_range"}) {
+		t.Fatalf("podstat group = %v", names)
+	}
+	inBase, _ := base.Get("prom_query")
+	inOnline, _ := online.Get("prom_query")
+	if sees(inBase) {
+		t.Error("the base prom_query sees podstat metrics")
+	}
+	if !sees(groups[podStatGroup][0]) || !sees(inOnline) {
+		t.Error("the podstat group or the online prom_query does not see podstat metrics")
+	}
+
+	if err := checkPodStat(t.Context(), srv.URL); err != nil {
+		t.Errorf("checkPodStat with data: %v", err)
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	t.Cleanup(empty.Close)
+	if err := checkPodStat(t.Context(), empty.URL); err == nil || !strings.Contains(err.Error(), "is the exporter deployed") {
+		t.Errorf("checkPodStat without data: %v", err)
 	}
 }

@@ -234,3 +234,40 @@ func TestToolGroupsOmittedFromJSON(t *testing.T) {
 		t.Errorf("tool_groups is not omitted: %s", b)
 	}
 }
+
+func TestPrepareGroupBrief(t *testing.T) {
+	brief := func(title string) func(context.Context) []loop.BriefSection {
+		return func(context.Context) []loop.BriefSection { return []loop.BriefSection{{Title: title}} }
+	}
+	cfg := PrepareConfig{
+		DefaultSystem: "s", NewClient: fakeClient, Getenv: func(string) string { return "k" },
+		Groups: map[string][]tool.Tool{"tempo": {namedTool("tempo_search")}, "podstat": {namedTool("prom_query")}, "other": {namedTool("other")}},
+		Brief:  brief("plain"), GroupBrief: map[string]func(context.Context) []loop.BriefSection{"podstat": brief("podstat"), "other": brief("other")},
+	}
+	m, err := ParseManifest([]byte(`{"variants":[
+{"name":"F","provider":"deepseek","brief":true,"tool_groups":["tempo"],"repeats":1},
+{"name":"O","provider":"deepseek","brief":true,"tool_groups":["tempo","podstat"],"repeats":1},
+{"name":"N","provider":"deepseek","tool_groups":["podstat"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := Prepare(m, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"plain", "podstat"} {
+		if got := cs[i].Runner.Brief(t.Context())[0].Title; got != want {
+			t.Errorf("%s: overview = %s, want %s", cs[i].Name, got, want)
+		}
+	}
+	if cs[2].Runner.Brief != nil {
+		t.Error("N: has an overview although brief is off")
+	}
+	m, err = ParseManifest([]byte(`{"variants":[{"name":"X","provider":"deepseek","brief":true,"tool_groups":["podstat","other"],"repeats":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(m, cfg); err == nil || !strings.Contains(err.Error(), "both replace the overview") {
+		t.Errorf("two groups with an overview: err = %v", err)
+	}
+}

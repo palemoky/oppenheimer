@@ -101,6 +101,8 @@ func toolFlags(fs *flag.FlagSet, cfg *serveConfig) {
 	fs.BoolVar(&cfg.kubeMeshKinds, "kube-mesh-kinds", envBool("KUBE_MESH_KINDS"),
 		"let kube_get and kube_describe also read the Istio kinds (VirtualService, DestinationRule, Sidecar, EnvoyFilter, PeerAuthentication, "+
 			"AuthorizationPolicy) (default $KUBE_MESH_KINDS; empty or not a bool is false); the identity needs read access to them")
+	fs.BoolVar(&cfg.podStat, "podstat", envBool("PODSTAT"),
+		"the podstat exporter is deployed: add its TCP retransmission and memory section to the overview (default $PODSTAT; empty or not a bool is false)")
 	fs.StringVar(&cfg.kubeconfig, "kubeconfig", "", "kubeconfig path for the kube_* and pprof_capture tools (local use)")
 	fs.BoolVar(&cfg.inCluster, "in-cluster", false, "use the pod's ServiceAccount for the kube_* and pprof_capture tools")
 	fs.StringVar(&cfg.impersonate, "impersonate", "",

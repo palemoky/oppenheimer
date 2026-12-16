@@ -107,6 +107,8 @@ type PrepareConfig struct {
 	Getenv func(string) string
 	// Brief 查概况，给清单里 brief 为真的变体用；有这样的变体而它是 nil 时 Prepare 报错。
 	Brief func(ctx context.Context) []loop.BriefSection
+	// GroupBrief 是点了某个工具组的变体改用的概况（组名 → 查概况），例如带新观测的那一份。没有列在这里的组用 Brief。
+	GroupBrief map[string]func(ctx context.Context) []loop.BriefSection
 	// NewClient 建模型的客户端，nil 时用 llm.New。测试里换成按脚本回放的假实现。
 	NewClient func(llm.Options) (llm.Client, error)
 }
@@ -169,6 +171,17 @@ func Prepare(m Manifest, cfg PrepareConfig) ([]Contestant, error) {
 				return nil, fmt.Errorf("variant %s: brief is on but no overview source is configured (it needs -prometheus-url)", v.Name)
 			}
 			runner.Brief = cfg.Brief
+			from := ""
+			for _, g := range v.ToolGroups {
+				fn, ok := cfg.GroupBrief[g]
+				if !ok {
+					continue
+				}
+				if from != "" {
+					return nil, fmt.Errorf("variant %s: tool groups %q and %q both replace the overview", v.Name, from, g)
+				}
+				runner.Brief, from = fn, g
+			}
 		}
 		out = append(out, Contestant{
 			Variant: v, Model: opts.Model, SystemSHA256: digest([]byte(system)), Price: price, Runner: runner,

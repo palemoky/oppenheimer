@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -193,7 +194,13 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Errorf("tools: %w", err))
 	}
+	cfg.podStat = false
 	briefFn, err := buildBrief(cfg)
+	if err != nil {
+		return fail(fmt.Errorf("overview: %w", err))
+	}
+	cfg.podStat = true
+	podStatBrief, err := buildBrief(cfg)
 	if err != nil {
 		return fail(fmt.Errorf("overview: %w", err))
 	}
@@ -208,6 +215,7 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 	contestants, err := eval.Prepare(m, eval.PrepareConfig{
 		Dir: filepath.Dir(variantsPath), DefaultSystem: systemPrompt, Tools: tools, Brief: briefFn,
 		Groups: groups, GroupHint: groupHint,
+		GroupBrief: map[string]func(context.Context) []loop.BriefSection{podStatGroup: podStatBrief},
 	})
 	if err != nil {
 		return fail(err)
@@ -216,6 +224,11 @@ func evalDiagnoseCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if slices.ContainsFunc(m.Variants, func(v eval.Variant) bool { return slices.Contains(v.ToolGroups, podStatGroup) }) {
+		if err := checkPodStat(ctx, cfg.prometheusURL); err != nil {
+			return fail(err)
+		}
+	}
 	sum, err := eval.Diagnose(ctx, eval.DiagnoseConfig{
 		Out: out, Question: tr.Question, OpsNotes: opsNotes, Contestants: contestants, VariantsSHA256: hex.EncodeToString(sha[:]),
 		Concurrency: concurrency, MaxTotalCost: maxTotal, FaultEndsAt: faultEnds, Force: force,
@@ -250,10 +263,32 @@ const mysqlGroup = "mysql"
 // knowledgeGroup 是评测里 knowledge_* 两个工具的组名（变体清单的 tool_groups）。
 const knowledgeGroup = "knowledge"
 
+// podStatGroup 是评测里看得到 podstat 指标的组名（变体清单的 tool_groups）。组里是不隐藏这些指标的 prom_query、prom_query_range，
+// 点了它的变体的概况也多一节；没有点它的变体看不到这些指标，两边才能对照（设计 6b 补观测第 9 节）。
+const podStatGroup = "podstat"
+
+// podStatMetrics 是 podstat 的指标名前缀。
+const podStatMetrics = "podstat_"
+
+// checkPodStat 在 Prometheus 里现在没有 podstat 的数据时返回错误。采集程序没部署或者掉了的时候照跑，
+// 点了这一组的变体等于没有点，一整轮的对照就白跑了。
+func checkPodStat(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	v, err := prom.QueryVector(ctx, prom.Config{BaseURL: url}, "count("+podStatMetrics+"tcp_out_segs_total)", time.Now())
+	if err != nil {
+		return fmt.Errorf("check the podstat series: %w", err)
+	}
+	if len(v.Samples) == 0 {
+		return errors.New(`a variant uses the "` + podStatGroup + `" group but Prometheus has no ` + podStatMetrics + `* series now: is the exporter deployed?`)
+	}
+	return nil
+}
+
 // groupHint 是变体点了没有提供的组时的提示。
 const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster; ` +
 	`the "` + mysqlGroup + `" group needs -mysql-instances and $` + mysqlPasswordEnv +
-	`; the "` + knowledgeGroup + `" group needs -knowledge-dir`
+	`; the "` + knowledgeGroup + `" group needs -knowledge-dir; the "` + podStatGroup + `" group needs -prometheus-url`
 
 // answerMark 认出写着评测答案的文档：场景编号（s014）、运行编号（r20261124-105613）、场景目录、复盘里给评测用的标注。
 var answerMark = regexp.MustCompile(`(?i)\bs0\d\d\b|\br20\d{6}-\d{6}|chaos/scenarios|评测用标注`)
@@ -274,6 +309,7 @@ func checkNoAnswers(docs []retrieval.Document) error {
 
 // evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*、mysql_inspect 和 knowledge_*，kube_* 也不认 Istio 的资源
 // （不管给没给 -kube-mesh-kinds）：没有 tool_groups 的变体看到的工具定义一个字节都不变，旧的清单能原样重跑。
+// 基础的 prom_query、prom_query_range 看不到 podstat 的指标，"podstat" 组里的看得到。
 // 给了 -tempo-url 才提供 "tempo" 组，给了 -knowledge-dir 才提供 "knowledge" 组，给了 -mysql-instances（和密码）才提供 "mysql" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
 // 共用一个 kube 实例。
 func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
@@ -282,12 +318,20 @@ func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string
 	base.mysqlInstances = ""
 	base.kubeMeshKinds = false
 	base.knowledgeDir = ""
+	base.hiddenMetrics = []string{podStatMetrics}
 	reg, err := buildTools(base, logger)
 	if err != nil {
 		return nil, nil, err
 	}
 	hidden := tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)
 	groups := map[string][]tool.Tool{}
+	if cfg.prometheusURL != "" {
+		for _, t := range prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: &http.Client{}, Hidden: hidden}) {
+			if name := t.Def().Name; name == "prom_query" || name == "prom_query_range" {
+				groups[podStatGroup] = append(groups[podStatGroup], t)
+			}
+		}
+	}
 	if t := tempoTools(cfg, &http.Client{}, hidden); len(t) > 0 {
 		groups[tempoGroup] = t
 	}

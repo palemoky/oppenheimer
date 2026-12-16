@@ -35,6 +35,8 @@ type Config struct {
 	Kube kubernetes.Interface
 	// Namespace 是业务服务所在的命名空间。
 	Namespace string
+	// PodStat 为真时多一节：podstat 采集的 TCP 重传和容器里不是服务自己的内存。集群里部署了 podstat 才打开。
+	PodStat bool
 	// Timeout 为 0 时用 DefaultTimeout。到时还没查完的节写成没查到。
 	Timeout time.Duration
 	// Now 为 nil 时用 time.Now。
@@ -63,6 +65,9 @@ func New(cfg Config) func(ctx context.Context) []loop.BriefSection {
 		{titleGolden, func(ctx context.Context, now time.Time) loop.BriefSection { return goldenSection(ctx, p, ns, now) }},
 		{titlePods, func(ctx context.Context, now time.Time) loop.BriefSection { return podsSection(ctx, p, ns, now) }},
 		{titleMiddleware, func(ctx context.Context, now time.Time) loop.BriefSection { return middlewareSection(ctx, p, now) }},
+	}
+	if cfg.PodStat {
+		defs = append(defs, def{titlePodStat, func(ctx context.Context, now time.Time) loop.BriefSection { return podStatSection(ctx, p, now) }})
 	}
 	if cfg.Kube != nil {
 		k := &kubeEnv{client: cfg.Kube, hidden: cfg.Prom.Hidden}

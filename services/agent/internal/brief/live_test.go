@@ -13,7 +13,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
 )
 
-// TestLive 对着真的集群只读地查一遍概况，把五节打印出来，看实际长什么样。平时跳过。
+// TestLive 对着真的集群只读地查一遍概况，把各节打印出来，看实际长什么样。平时跳过。
 //
 //	kubectl -n monitoring port-forward svc/kps-prometheus 19090:9090
 //	OPPENHEIMER_BRIEF_LIVE_PROM=http://127.0.0.1:19090 KUBECONFIG=~/.kube/oppenheimer.yaml \
@@ -26,6 +26,7 @@ func TestLive(t *testing.T) {
 	cfg := Config{
 		Prom:      prom.Config{BaseURL: base, HTTP: &http.Client{}, Hidden: tool.NewHidden(tool.DefaultHiddenNamespaces, tool.DefaultHiddenAPIGroups)},
 		Namespace: "oppenheimer",
+		PodStat:   true,
 	}
 	if kc := os.Getenv("KUBECONFIG"); kc != "" {
 		rc, err := clientcmd.BuildConfigFromFlags("", kc)

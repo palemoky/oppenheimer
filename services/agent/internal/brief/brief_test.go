@@ -51,6 +51,8 @@ type fakeProm struct {
 
 func sectionOf(q string) string {
 	switch {
+	case strings.Contains(q, "podstat_"):
+		return "podstat"
 	case strings.Contains(q, "mysql_up"):
 		return "mysql"
 	case strings.Contains(q, "redis_up"):

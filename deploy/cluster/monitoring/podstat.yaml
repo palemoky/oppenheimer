@@ -1,0 +1,146 @@
+# podstat（设计文档 6b-pod-stats）：每个节点一份，被抓的时候扫一遍节点的 /proc，输出按 Pod 的 TCP 重传计数
+# （podstat_tcp_*）和按容器、按 origin 的匿名内存（podstat_container_memory_anon_bytes）。代码在 services/agent/cmd/podstat。
+# 镜像是 agent 的那个（deploy/docker/Dockerfile 把 cmd/ 下的都编进 /app/），__IMAGE__、__IMAGE_TAG__ 由脚本填上后 apply。
+#
+# 不在 monitoring.sh up 里，要显式 monitoring.sh podstat。
+#
+# 安全上的代价：hostPID 让这个容器看得见节点上全部进程（包括命令行参数）。程序不读 cmdline、environ，
+# 也不输出进程名；非 root、没有任何 capability，动不了别人的进程。services/agent/podstat_deploy_test.go 核对这些设置。
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: podstat
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: podstat
+    app.kubernetes.io/part-of: oppenheimer
+---
+# 只用来把 cgroup 里的 Pod UID 换成名字：本节点 Pod 的 list、watch，别的都不要。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oppenheimer-podstat
+  labels:
+    app.kubernetes.io/name: podstat
+    app.kubernetes.io/part-of: oppenheimer
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oppenheimer-podstat
+  labels:
+    app.kubernetes.io/name: podstat
+    app.kubernetes.io/part-of: oppenheimer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oppenheimer-podstat
+subjects:
+  - kind: ServiceAccount
+    name: podstat
+    namespace: monitoring
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: podstat
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: podstat
+    app.kubernetes.io/part-of: oppenheimer
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podstat
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: podstat
+        app.kubernetes.io/part-of: oppenheimer
+      annotations:
+        # 不进网格：它是监控的一部分。
+        sidecar.istio.io/inject: "false"
+    spec:
+      serviceAccountName: podstat
+      automountServiceAccountToken: true
+      # 看得见节点上的全部进程：/proc 就是节点的。网络命名空间仍是自己的，各 Pod 的计数从 /proc/<pid>/net 读。
+      hostPID: true
+      # 每个节点都要一份，控制面节点也一样：有什么污点都容忍。
+      tolerations:
+        - operator: Exists
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: podstat
+          image: "__IMAGE__"
+          imagePullPolicy: IfNotPresent
+          command: ["/app/podstat"]
+          args:
+            - -listen=:9750
+            - -proc=/proc
+          ports:
+            - name: metrics
+              containerPort: 9750
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            # 内存上限（64Mi）的 80%。
+            - name: GOMEMLIMIT
+              value: 50MiB
+          # 缓存的 Pod 没同步完之前查不到名字，不让 Prometheus 抓。
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            # 估的：一次扫描约 300 个进程、0.03 秒；缓存的 Pod 只留名字和容器号。部署后按实际用量再调。
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+# honorLabels：指标自己带的 namespace、pod、container 是被观测的 Pod 的，不能被抓取目标（podstat 自己）的同名标签
+# 覆盖成 exported_*。目标的 container 标签（podstat）先去掉：TCP 的那三个指标没有 container，会被挂上它。
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: podstat
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podstat
+  namespaceSelector:
+    matchNames: [monitoring]
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: instance
+        - action: labeldrop
+          regex: container

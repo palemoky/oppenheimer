@@ -24,6 +24,8 @@
 #                                   Secret agent-llm（.env 里的 ANTHROPIC_API_KEY、DEEPSEEK_API_KEY 等，
 #                                   一个都没有就不建，Agent 照常起来但每次诊断都以 api_error 结束）；模型的后端由 .env 的 AGENT_PROVIDER、AGENT_MODEL 选。
 #                                   不在 up 里。Alertmanager 的第二个 webhook 地址要另外打开：.env 里写 AGENT_WEBHOOK=1，再 monitoring.sh alertmanager
+#   monitoring.sh podstat           按 Pod 的 TCP 重传和容器里按 origin 的匿名内存（设计文档 6b-pod-stats，DaemonSet podstat，
+#                                   hostPID、只读；镜像同 agent，仓库里没有就构建）。不在 up 里
 #   monitoring.sh opsnotes          ConfigMap agent-ops-notes（给诊断 Agent 的“计划内的事”的备注）：只声明它存在，不带 data。
 #                                   服务端 apply、不加 --force-conflicts，不会冲掉脚本和人写进去的 data（agent 和 up 里也会调）
 #   monitoring.sh alerts            只读：Alertmanager 里现在的告警（含被抑制、被静默的）
@@ -249,6 +251,24 @@ cmd_agent() {
   kubectl -n "$NS" rollout status deployment/agent --timeout=3m
   echo "==> to send alerts to the agent, set AGENT_WEBHOOK=1 in .env, then run:"
   echo "    scripts/cluster/monitoring.sh alertmanager"
+}
+
+# podstat（设计文档 6b-pod-stats）：DaemonSet，镜像是 agent 的那个（/app/podstat）。镜像的取法同 cmd_agent。
+cmd_podstat() {
+  ensure_ns
+  local tag="${AGENT_IMAGE_TAG:-}" image
+  [[ -n "$tag" ]] || tag="$("$HERE/images.sh" tag)"
+  if curl -fsI -m 10 -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' \
+    "http://$REGISTRY_ADDR/v2/oppenheimer/agent/manifests/$tag" >/dev/null 2>&1; then
+    echo "==> agent image $tag already in the registry"
+  else
+    echo "==> building agent image $tag (from the working tree)"
+    IMAGE_TAG="$tag" "$HERE/images.sh" all agent
+  fi
+  image="$REGISTRY_ADDR/oppenheimer/agent:$tag"
+  echo "==> podstat (image $image)"
+  sed -e "s|__IMAGE__|$image|g" -e "s|__IMAGE_TAG__|$tag|g" "$DEPLOY/podstat.yaml" | kubectl apply -f - >/dev/null
+  kubectl -n "$NS" rollout status daemonset/podstat --timeout=3m
 }
 
 # amtool 在 Alertmanager 的容器里就有，经 kubectl exec 用它，不用端口转发。
@@ -694,6 +714,7 @@ rules) cmd_rules ;;
 alertmanager) cmd_alertmanager ;;
 alertsink) cmd_alertsink ;;
 agent) cmd_agent ;;
+podstat) cmd_podstat ;;
 agentmysql) cmd_agentmysql ;;
 opsnotes) cmd_opsnotes ;;
 alerts) cmd_alerts ;;
@@ -717,7 +738,7 @@ password) cmd_password ;;
 forward) cmd_forward "$@" ;;
 promql) cmd_promql "$@" ;;
 *)
-  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | agentmysql | opsnotes | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
+  echo "usage: $0 kps | loki | tempo | collector | exporters | istio | keda | dashboards | rules | alertmanager | alertsink | agent | podstat | agentmysql | opsnotes | alerts | silence ... | inhibit-test | datasources | up | status | password | forward <name> | promql '<query>'" >&2
   exit 2
   ;;
 esac

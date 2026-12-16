@@ -96,6 +96,10 @@ type serveConfig struct {
 	// kubeMeshKinds 打开 kube_get、kube_describe 对 Istio 六种资源的读取（kube.Config.Mesh）。线上默认关：
 	// ServiceAccount 的权限要先下发。评测的基础工具永远关着，打开的版本在 "istio" 组里（evalTools）。
 	kubeMeshKinds bool
+	// podStat 表示集群里部署了 podstat：概况多一节（brief.Config.PodStat）。评测里不看它，由变体的工具组决定。
+	podStat bool
+	// hiddenMetrics 见 prom.Config.HiddenMetrics。只有评测设它。
+	hiddenMetrics []string
 	// impersonate 不为空时以这个身份访问 apiserver（本机用 kubeconfig 时，让权限和集群里的 Agent 一样）。
 	impersonate string
 	// pprofNamespace、pprofPort 是 pprof_capture 能连的命名空间和 Pod 回环上的调试端口。
@@ -292,7 +296,7 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 	hidden := tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)
 	var tools []tool.Tool
 	if cfg.prometheusURL != "" {
-		tools = append(tools, prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: client, Hidden: hidden})...)
+		tools = append(tools, prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: client, Hidden: hidden, HiddenMetrics: cfg.hiddenMetrics})...)
 	}
 	if cfg.lokiURL != "" {
 		tools = append(tools, loki.New(loki.Config{
@@ -401,6 +405,7 @@ func buildBrief(cfg serveConfig) (func(context.Context) []loop.BriefSection, err
 	bc := brief.Config{
 		Prom:      prom.Config{BaseURL: cfg.prometheusURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)},
 		Namespace: cfg.pprofNamespace,
+		PodStat:   cfg.podStat,
 	}
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
