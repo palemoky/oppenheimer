@@ -546,6 +546,7 @@ func (st *run) execute(ctx context.Context, stepID string, t tool.Tool, call llm
 	case err == nil:
 		outcome = CallOK
 		step.Text = tool.Cap(res.Text)
+		step.Reference = res.Reference
 	case errors.Is(err, context.DeadlineExceeded) || selfTimed:
 		outcome = CallTimeout
 		step.Failed = true

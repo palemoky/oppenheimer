@@ -17,6 +17,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/knowledge"
 )
 
 func TestEvalDispatch(t *testing.T) {
@@ -324,5 +325,67 @@ func TestMySQLGroup(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), `the "mysql" group needs -mysql-instances and $MYSQL_AGENT_PASSWORD`) {
 		t.Errorf("mysql group without instances: %v", err)
+	}
+}
+
+// TestKnowledgeGroup 钉住 knowledge_* 的接线：点了组的变体多两个工具，没点的仍是基础注册表；
+// 语料里有场景编号或答案标注时评测不启动。
+func TestKnowledgeGroup(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	write := func(body string) string {
+		root := t.TempDir()
+		dir := filepath.Join(root, "docs", "runbooks")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		md := "# 磁盘快满\n\n## 先看什么\n\n" + body + "，看清楚是哪个目录在涨，再决定先清理哪一部分的数据，不要直接删。\n\n" +
+			"## 怎么人为触发它\n\n照 s014 的办法写满它，这一节不应该被载入，载入了下面的检查就会报错，用例也就过不了。\n"
+		if err := os.WriteFile(filepath.Join(dir, "disk.md"), []byte(md), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	cfg := serveConfig{
+		limits: loop.DefaultLimits(), prometheusURL: "http://prom.test",
+		knowledgeDir: write("用 df 看"), knowledgeExclude: "历史, 怎么人为触发它",
+	}
+	base, groups, err := evalTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range groups[knowledgeGroup] {
+		names = append(names, tl.Def().Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{knowledge.ReadName, knowledge.SearchName}) {
+		t.Errorf("knowledge group = %v", names)
+	}
+	if _, ok := base.Get(knowledge.SearchName); ok {
+		t.Error("knowledge_search is in the eval base tools")
+	}
+	online, err := buildTools(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := online.Get(knowledge.ReadName); !ok {
+		t.Error("serve does not register knowledge_read")
+	}
+
+	for _, body := range []string{"见s014的记录", "见 r20261124-105613-f5f7", "在 chaos/scenarios 里", "评测用标注"} {
+		bad := cfg
+		bad.knowledgeDir = write(body)
+		if _, _, err := evalTools(bad, logger); err == nil || !strings.Contains(err.Error(), "mentions an evaluation scenario") {
+			t.Errorf("%s: err = %v", body, err)
+		}
+		if _, err := buildTools(bad, logger); err != nil {
+			t.Errorf("%s: serve must accept the full docs: %v", body, err)
+		}
+	}
+	// 现在的 docs/ 一定要被拒绝：这正是最容易指错的目录。
+	live := cfg
+	live.knowledgeDir = filepath.Join("..", "..", "..", "..")
+	if _, _, err := evalTools(live, logger); err == nil || !strings.Contains(err.Error(), "mentions an evaluation scenario") {
+		t.Errorf("the current docs are accepted for an evaluation: %v", err)
 	}
 }

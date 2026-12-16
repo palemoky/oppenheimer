@@ -95,6 +95,9 @@ func toolFlags(fs *flag.FlagSet, cfg *serveConfig) {
 			"The password of the read-only account is read from $"+mysqlPasswordEnv+" only")
 	fs.StringVar(&cfg.mysqlUser, "mysql-user", "agent", "the read-only MySQL account for mysql_inspect")
 	cfg.mysqlPassword = os.Getenv(mysqlPasswordEnv)
+	fs.StringVar(&cfg.knowledgeDir, "knowledge-dir", os.Getenv("KNOWLEDGE_DIR"),
+		"directory holding docs/runbooks, docs/adr and docs/postmortems for the knowledge_* tools (default $KNOWLEDGE_DIR); empty disables them")
+	fs.StringVar(&cfg.knowledgeExclude, "knowledge-exclude-headings", "怎么人为触发它", "comma-separated section headings that are not loaded")
 	fs.BoolVar(&cfg.kubeMeshKinds, "kube-mesh-kinds", envBool("KUBE_MESH_KINDS"),
 		"let kube_get and kube_describe also read the Istio kinds (VirtualService, DestinationRule, Sidecar, EnvoyFilter, PeerAuthentication, "+
 			"AuthorizationPolicy) (default $KUBE_MESH_KINDS; empty or not a bool is false); the identity needs read access to them")

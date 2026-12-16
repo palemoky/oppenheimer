@@ -646,3 +646,24 @@ func TestRunToolReportsItsOwnTimeout(t *testing.T) {
 		t.Errorf("result = %q", got)
 	}
 }
+
+// 只引用文档的证据在循环里被打回一次；补上一步观测之后收下。
+func TestDocumentationAloneIsNotEvidence(t *testing.T) {
+	doc := &fakeTool{name: "doc", fn: func(context.Context, jsontext.Value) (tool.Result, error) {
+		return tool.Result{Text: "usually the cause is X", Reference: true}, nil
+	}}
+	reg, err := tool.NewRegistry(doc, &fakeTool{name: "q"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &scripted{t: t, replies: []func(llm.Turn) (*llm.Reply, error){
+		calls(call("1", "doc", `{}`), call("2", "q", `{}`)),
+		calls(call("3", report.ToolName, reportInput("s1"))),
+		calls(call("4", report.ToolName, reportInput("s1", "s2"))),
+	}}
+	rec := &memRecorder{}
+	res := (&Runner{LLM: model, Tools: reg, System: "sys", Limits: DefaultLimits()}).Run(t.Context(), "q", rec)
+	if res.Outcome != OutcomeReported || res.Unverified || rec.count("report_rejected") != 1 {
+		t.Errorf("outcome = %s, unverified = %v, rejected = %d", res.Outcome, res.Unverified, rec.count("report_rejected"))
+	}
+}

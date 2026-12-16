@@ -30,11 +30,14 @@ import (
 
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/retrieval"
+	"github.com/palemoky/oppenheimer/retrieval/corpus"
 	"github.com/palemoky/oppenheimer/services/agent/internal/brief"
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/knowledge"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/loki"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/mysql"
@@ -109,8 +112,10 @@ type serveConfig struct {
 	// mysqlInstances 是 mysql_inspect 能查的实例（名字=主机:端口,…），空的不登记。mysqlUser、mysqlPassword 是只读的诊断账号；
 	// 密码只从环境变量 MYSQL_AGENT_PASSWORD 读，不做成命令行参数（会出现在进程列表里）。
 	mysqlInstances string
-	mysqlUser      string
-	mysqlPassword  string
+	// knowledgeDir 是文档语料的根目录（下面有 docs/runbooks 等），空的不登记 knowledge_*。knowledgeExclude 是不载入的节（逗号分隔）。
+	knowledgeDir, knowledgeExclude string
+	mysqlUser                      string
+	mysqlPassword                  string
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -301,6 +306,11 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		return nil, err
 	}
 	tools = append(tools, mt...)
+	kt, _, err := knowledgeTools(cfg)
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, kt...)
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -337,6 +347,29 @@ func tempoTools(cfg serveConfig, client *http.Client, hidden *tool.Hidden) []too
 		BaseURL: cfg.tempoURL, HTTP: client, Hidden: hidden,
 		MaxInFlight: cfg.tempoMaxInFlight, QueueWait: cfg.tempoQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
 	})
+}
+
+// knowledgeTools 返回 knowledge_* 两个工具和它们载入的文档，没有给目录时返回 nil。线上跟着别的工具一起登记；
+// 评测里它们是可选的工具组，文档还要先过 checkNoAnswers，见 evalTools。
+func knowledgeTools(cfg serveConfig) ([]tool.Tool, []retrieval.Document, error) {
+	if cfg.knowledgeDir == "" {
+		return nil, nil, nil
+	}
+	var exclude []string
+	for h := range strings.SplitSeq(cfg.knowledgeExclude, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			exclude = append(exclude, h)
+		}
+	}
+	docs, err := corpus.Load(cfg.knowledgeDir, corpus.Options{ExcludeHeadings: exclude})
+	if err != nil {
+		return nil, nil, fmt.Errorf("-knowledge-dir: %w", err)
+	}
+	tools, err := knowledge.New(docs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("-knowledge-dir: %w", err)
+	}
+	return tools, docs, nil
 }
 
 // mysqlPasswordEnv 是诊断账号的密码所在的环境变量。

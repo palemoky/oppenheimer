@@ -4,6 +4,24 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-16 约 04:15 UTC 被改写之前的那一版）
+
+**写于 2026-12-16 约 01:30 UTC。检索接进 Agent 的代码写完了，没有提交；小规模试用在等低谷价。**
+
+- **做了什么**（[设计](design/6b-knowledge-tool.md)，实现时定下的在 5.1）：`retrieval/corpus`（载入语料）、`services/agent/internal/tool/knowledge`（`knowledge_search`、`knowledge_read`）、只引用文档的证据由 `report.Validate` 打回、评测的工具组 `knowledge`、`agent-eval.sh` 自动导出 2026-11-24 的快照。全部模块的 lint 过了，`retrieval` 和 `services/agent` 的测试过了，CI 没有跑。
+- **试用**：`tmp/agent-eval/knowledge-trial/run.sh go`（不入库）在后台等到 04:00 UTC 再跑五个只读的问题，不注入故障，约 $0.2。结果在同目录的 `out/<1 到 5>/`。看三件事：会不会去查、查询带不带中文关键词、有没有把文档当成结论。会话断了就重跑这条命令（先删掉 `out/`）。
+- **没有部署到线上**：集群里的 Agent 还是 `2ad4fab`，镜像里没有 `docs/`。
+- R2 的结果在[计划文件](plan/phase-6-agent.md) R2 那一项：K 47/60、F 53/60，最终配置暂定 F。**`deepseek-flash` 12-14 换过版本，跨轮次的绝对数不能比**，每一轮都要带参照变体。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-16 约 01:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-16 约 00:30 UTC。R2 跑完、判分、读完了。**
+
+- **结果**：K 47/60、V 44/60、T 45/60、F 53/60。F 对 K 没有显出差别（4 比 1，p=0.375）；按登记的规矩（命中和费用）留出集的最终配置选 F。全文在[计划文件](plan/phase-6-agent.md) R2 那一项的结果，按场景的在 `chaos/eval/notes/r2-results.md`（主人盲测前不读）。
+- **两轮之间模型换了版本**：`deepseek-flash` 2026-12-14 从 V4.1-Flash-1017 换成 1214，同一个 K 从 57% 变成 78%。R1 和 R2 的绝对数不能比，以后每一轮都要带参照变体。判分器重判过 R1 的 A、K，没有漂移。
+- **R2 之后做的两件（12-16）**：停电留下的 3 个卡住的占用清掉了（经过在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 12-06 停电那一条）；`mysql_inspect` 认 Pod 名了（设计 6b 的 5.6），`tmp/agent-eval/agent` 是改完之后重建的，留出集直接用它。
+- 22 个场景都是 recovered，压测停了，三个备份的 CronJob 恢复了并补了一份，没有 Pod 被 OOM 杀。记录在 NAS 的 `~/oppenheimer-backup/2026-12-16/`（里面多出来的 `._*` 是 macOS 打包带的，没有用）。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-16 约 00:30 UTC 被改写之前的那一版）
 
 **写于 2026-12-15 约 12:45 UTC，停机 8 天后开机恢复完。** R2 定在当晚跑：补完 MySQL 备份、告警消掉之后启动，到没到注入那一步看 `tail tmp/agent-eval/r2-launch.log`。

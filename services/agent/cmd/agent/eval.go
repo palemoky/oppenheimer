@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/palemoky/oppenheimer/pkg/logx"
+	"github.com/palemoky/oppenheimer/retrieval"
 	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
@@ -245,19 +247,41 @@ const istioGroup = "istio"
 // mysqlGroup 是评测里 mysql_inspect 的组名（变体清单的 tool_groups）。
 const mysqlGroup = "mysql"
 
+// knowledgeGroup 是评测里 knowledge_* 两个工具的组名（变体清单的 tool_groups）。
+const knowledgeGroup = "knowledge"
+
 // groupHint 是变体点了没有提供的组时的提示。
 const groupHint = `the "` + tempoGroup + `" group needs -tempo-url; the "` + istioGroup + `" group needs -kubeconfig or -in-cluster; ` +
-	`the "` + mysqlGroup + `" group needs -mysql-instances and $` + mysqlPasswordEnv
+	`the "` + mysqlGroup + `" group needs -mysql-instances and $` + mysqlPasswordEnv +
+	`; the "` + knowledgeGroup + `" group needs -knowledge-dir`
 
-// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_* 和 mysql_inspect，kube_* 也不认 Istio 的资源
+// answerMark 认出写着评测答案的文档：场景编号（s014）、运行编号（r20261124-105613）、场景目录、复盘里给评测用的标注。
+var answerMark = regexp.MustCompile(`(?i)\bs0\d\d\b|\br20\d{6}-\d{6}|chaos/scenarios|评测用标注`)
+
+// checkNoAnswers 在语料里有上面任何一种痕迹时返回错误。评测的语料是故障实验设计之前的快照，本来一处都没有；
+// 有就说明目录指错了（例如指到了现在的 docs/），这时要停下，不能得到一个虚高的命中率（设计 6b 接入检索第 3 节）。
+// 它只挡指错目录，不证明语料干净：从实验里学到、但没写编号的内容它认不出来，靠的是按时间切。
+func checkNoAnswers(docs []retrieval.Document) error {
+	for _, d := range docs {
+		for _, c := range d.Chunks {
+			if answerMark.MatchString(d.Source + "\n" + c.IndexText()) {
+				return fmt.Errorf("%s mentions an evaluation scenario: point -knowledge-dir at the snapshot taken before the experiments, not at the current docs", d.Source)
+			}
+		}
+	}
+	return nil
+}
+
+// evalTools 返回评测的基础工具和可选的工具组。基础工具和以前一样，不含 tempo_*、mysql_inspect 和 knowledge_*，kube_* 也不认 Istio 的资源
 // （不管给没给 -kube-mesh-kinds）：没有 tool_groups 的变体看到的工具定义一个字节都不变，旧的清单能原样重跑。
-// 给了 -tempo-url 才提供 "tempo" 组，给了 -mysql-instances（和密码）才提供 "mysql" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
+// 给了 -tempo-url 才提供 "tempo" 组，给了 -knowledge-dir 才提供 "knowledge" 组，给了 -mysql-instances（和密码）才提供 "mysql" 组；有 Kubernetes 的连接方式时提供 "istio" 组：打开了 Mesh 的 kube_* 四个工具，
 // 共用一个 kube 实例。
 func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string][]tool.Tool, error) {
 	base := cfg
 	base.tempoURL = ""
 	base.mysqlInstances = ""
 	base.kubeMeshKinds = false
+	base.knowledgeDir = ""
 	reg, err := buildTools(base, logger)
 	if err != nil {
 		return nil, nil, err
@@ -273,6 +297,16 @@ func evalTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, map[string
 	}
 	if len(mt) > 0 {
 		groups[mysqlGroup] = mt
+	}
+	kt, docs, err := knowledgeTools(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(kt) > 0 {
+		if err := checkNoAnswers(docs); err != nil {
+			return nil, nil, fmt.Errorf("-knowledge-dir: %w", err)
+		}
+		groups[knowledgeGroup] = kt
 	}
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {

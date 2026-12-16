@@ -10,6 +10,8 @@ func steps() map[string]Step {
 	return map[string]Step{
 		"s1": {ID: "s1", Tool: "prom_query", Input: jsontext.Value(`{"query":"up{job=\"mysql\"}"}`), Text: "up 0\n" + strings.Repeat("line\n", 30)},
 		"s2": {ID: "s2", Tool: "loki_query", Input: jsontext.Value(`{"logql":"{app=\"order\"}"}`), Text: "Error: bad", Failed: true},
+		"s3": {ID: "s3", Tool: "knowledge_search", Text: "a runbook", Reference: true},
+		"s4": {ID: "s4", Tool: "knowledge_read", Text: "a runbook", Reference: true},
 	}
 }
 
@@ -34,6 +36,7 @@ func TestValidate(t *testing.T) {
 		{"evidence without steps", func(r *Report) { r.Evidence[0].Steps = nil }, "evidence[0] cites no steps"},
 		{"unknown step", func(r *Report) { r.Evidence[0].Steps = []string{"s9"} }, `"s9", which does not exist`},
 		{"failed step", func(r *Report) { r.Evidence[0].Steps = []string{"s2"} }, `"s2", which returned an error`},
+		{"only documentation", func(r *Report) { r.Evidence[0].Steps = []string{"s3", "s4"} }, "evidence[0] cites only documentation (s3, s4)"},
 		{"ruled_out cites unknown", func(r *Report) { r.RuledOut[0].Steps = []string{"s8"} }, `ruled_out[0] cites step "s8"`},
 		{"bad confidence", func(r *Report) { r.Confidence = "certain" }, `confidence "certain"`},
 		{"empty root cause", func(r *Report) { r.RootCause = "  " }, "root_cause is empty"},
@@ -45,6 +48,16 @@ func TestValidate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want it to contain %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+// 文档和观测一起引用是可以的；排除一个猜测本来就不强制要步骤，只引用文档也放行。
+func TestValidateAllowsDocumentationNextToObservation(t *testing.T) {
+	r := valid()
+	r.Evidence[0].Steps = []string{"s3", "s1"}
+	r.RuledOut[0].Steps = []string{"s3"}
+	if err := r.Validate(steps()); err != nil {
+		t.Errorf("rejected: %v", err)
 	}
 }
 

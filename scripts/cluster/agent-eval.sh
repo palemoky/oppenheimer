@@ -26,6 +26,9 @@
 #   EVAL_MYSQL_PORT      MySQL 端口转发的第一个本机端口，默认 13306；三组（mysql-main、mysql-order-0、mysql-order-1）依次加一。
 #                        只在有变体点了工具组 mysql 时才起；密码从 Secret monitoring/agent-mysql-auth 读，
 #                        经环境变量 MYSQL_AGENT_PASSWORD 交给评测进程（不进命令行、不落盘）。账号由 monitoring.sh agentmysql 建
+#   EVAL_KNOWLEDGE_REF   工具组 knowledge 的语料取哪个提交时的 docs/，默认 ab31ad7（2026-11-24，故障实验的设计写出来之前）。
+#                        只在有变体点了工具组 knowledge 时才用：导出到 tmp/agent-eval/knowledge-<提交>/，提交号记进 pass.json。
+#                        现在的 docs/ 里写着场景的答案，换成更晚的提交会泄题（设计 6b 接入检索第 3 节）
 #   EVAL_PROM_SVC        Prometheus 的 Service（命名空间 monitoring，端口 9090），默认 kps-prometheus
 #                        （monitoring.sh 的 cmd_forward 里是 svc/$KPS_RELEASE-prometheus，KPS_RELEASE=kps）
 #   EVAL_LOKI_SVC        Loki 的 Service，默认 loki，端口 3100（monitoring.sh 里没有 Loki 的端口转发，
@@ -120,6 +123,10 @@ USE_MYSQL=0 # 1：变体清单里有变体点了工具组 mysql，cmd_run 里定
 mysql_instances() {
   echo "mysql-main=127.0.0.1:$MYSQL_PORT,mysql-order-0=127.0.0.1:$((MYSQL_PORT + 1)),mysql-order-1=127.0.0.1:$((MYSQL_PORT + 2))"
 }
+KNOWLEDGE_REF="${EVAL_KNOWLEDGE_REF:-ab31ad755ff2cc66582fbff069164ac5c4b685f5}"
+KNOWLEDGE_HEADINGS="历史,怎么人为触发它" # 快照里也去掉的节
+KNOWLEDGE_DIR=""
+USE_KNOWLEDGE=0 # 1：变体清单里有变体点了工具组 knowledge，cmd_run 里定
 MON_NS=monitoring
 IMPERSONATE="${EVAL_KUBE_IMPERSONATE:-system:serviceaccount:monitoring:agent}"
 
@@ -470,6 +477,17 @@ write_ops_notes() { # 场景编号 场景目录
   fi
 }
 
+# 把 KNOWLEDGE_REF 时的文档导出到 KNOWLEDGE_DIR。每次重新导出，不信任目录里已有的：被人改过的语料看不出来。
+export_knowledge() {
+  local parent="$ROOT/tmp/agent-eval" tmp
+  mkdir -p "$parent"
+  tmp="$(mktemp -d "$parent/knowledge.XXXXXX")"
+  git -C "$ROOT" archive "$KNOWLEDGE_REF" docs/runbooks docs/adr docs/postmortems | tar -x -C "$tmp" ||
+    die "cannot export the knowledge snapshot at $KNOWLEDGE_REF" 2
+  [[ ! -e "$KNOWLEDGE_DIR" ]] || command rm -r "$KNOWLEDGE_DIR"
+  mv "$tmp" "$KNOWLEDGE_DIR"
+}
+
 # diagnose 的参数（数组 DIAG_ARGS）。$3 是故障结束的时刻，对照场景不给。
 build_diag_args() { # 场景目录 [-fault-ends-at 的值]
   DIAG_ARGS=(eval diagnose -variants "$EVAL_DIR/$PASS/variants.json" -question-file "$1/trigger.json" -out "$1")
@@ -478,6 +496,7 @@ build_diag_args() { # 场景目录 [-fault-ends-at 的值]
     -kubeconfig "$KUBECONFIG" -impersonate "$IMPERSONATE" -concurrency "$EVAL_CONCURRENCY" -ops-notes-file "$1/ops-notes.txt")
   [[ "$USE_TEMPO" != 1 ]] || DIAG_ARGS+=(-tempo-url "http://127.0.0.1:$TEMPO_PORT")
   [[ "$USE_MYSQL" != 1 ]] || DIAG_ARGS+=(-mysql-instances "$(mysql_instances)")
+  [[ "$USE_KNOWLEDGE" != 1 ]] || DIAG_ARGS+=(-knowledge-dir "$KNOWLEDGE_DIR" -knowledge-exclude-headings "$KNOWLEDGE_HEADINGS")
   [[ "$FORCE_PEAK" != 1 ]] || DIAG_ARGS+=(-force)
 }
 
@@ -736,6 +755,13 @@ cmd_run() {
   check_variants "$VARIANTS"
   if jq -e '[.variants[].tool_groups // [] | .[]] | index("tempo") != null' "$VARIANTS" >/dev/null; then USE_TEMPO=1; fi
   if jq -e '[.variants[].tool_groups // [] | .[]] | index("mysql") != null' "$VARIANTS" >/dev/null; then USE_MYSQL=1; fi
+  if jq -e '[.variants[].tool_groups // [] | .[]] | index("knowledge") != null' "$VARIANTS" >/dev/null; then
+    USE_KNOWLEDGE=1
+    KNOWLEDGE_REF="$(git -C "$ROOT" rev-parse --verify --quiet "$KNOWLEDGE_REF^{commit}")" || die "EVAL_KNOWLEDGE_REF is not a commit" 2
+    KNOWLEDGE_DIR="$ROOT/tmp/agent-eval/knowledge-${KNOWLEDGE_REF:0:12}"
+  else
+    KNOWLEDGE_REF=""
+  fi
   for id in "${ids[@]}"; do check_scenario "$id"; done
   # 重复的编号
   local dups
@@ -775,11 +801,15 @@ cmd_run() {
   started_at="$(now)"
   if [[ -f "$pdir/pass.json" ]]; then
     started_at="$(jq -r '.started_at' "$pdir/pass.json")"
+    [[ "$(jq -r '.knowledge_ref // ""' "$pdir/pass.json")" == "$KNOWLEDGE_REF" ]] ||
+      die "pass $PASS already exists with a different knowledge snapshot; use a new --pass name" 2
   fi
+  [[ "$USE_KNOWLEDGE" != 1 ]] || export_knowledge
   jq -n --slurpfile v "$pdir/variants.json" --arg commit "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)" \
-    --arg started "$started_at" --arg ns "$TNS" --arg scen "$(printf '%s\n' "${ids[@]}")" --arg prev "$(jq -r '(.scenarios // [])[]' "$pdir/pass.json" 2>/dev/null || true)" \
+    --arg kref "$KNOWLEDGE_REF" --arg started "$started_at" --arg ns "$TNS" --arg scen "$(printf '%s\n' "${ids[@]}")" --arg prev "$(jq -r '(.scenarios // [])[]' "$pdir/pass.json" 2>/dev/null || true)" \
     '{variants: $v[0], git_commit: $commit, started_at: $started, namespace: $ns,
-      scenarios: ((($prev | split("\n")) + ($scen | split("\n"))) | map(select(. != "")) | unique)}' >"$pdir/pass.json.tmp"
+      scenarios: ((($prev | split("\n")) + ($scen | split("\n"))) | map(select(. != "")) | unique)}
+      + (if $kref == "" then {} else {knowledge_ref: $kref} end)' >"$pdir/pass.json.tmp"
   mv "$pdir/pass.json.tmp" "$pdir/pass.json"
 
   # 续跑的决定（动手之前全部看一遍）
@@ -843,6 +873,7 @@ dry_run() { # 编号...
   local diag2="-prometheus-url http://127.0.0.1:$PROM_PORT -loki-url http://127.0.0.1:$LOKI_PORT -kubeconfig $KUBECONFIG -impersonate $IMPERSONATE -concurrency $EVAL_CONCURRENCY -ops-notes-file chaos/eval/runs/$PASS/<id>/ops-notes.txt$fk"
   [[ "$USE_TEMPO" != 1 ]] || diag2+=" -tempo-url http://127.0.0.1:$TEMPO_PORT"
   [[ "$USE_MYSQL" != 1 ]] || diag2+=" -mysql-instances $(mysql_instances) (password: secret $MON_NS/agent-mysql-auth -> \$MYSQL_AGENT_PASSWORD)"
+  [[ "$USE_KNOWLEDGE" != 1 ]] || diag2+=" -knowledge-dir tmp/agent-eval/$(basename "$KNOWLEDGE_DIR") (docs/ at commit ${KNOWLEDGE_REF:0:12}) -knowledge-exclude-headings $KNOWLEDGE_HEADINGS"
   echo "[dry-run] nothing is executed; static checks passed (variants valid JSON; scenarios exist, blind: yes, risk 1 or 2; control scenarios c### need nothing)"
   echo "[dry-run] env: KUBECONFIG=$KUBECONFIG CHAOS_NS=${CHAOS_NS:-<unset, chaos-run.sh default>}"
   echo "[dry-run] pass dir: chaos/eval/runs/$PASS/ (variants.json = copy of $VARIANTS)"

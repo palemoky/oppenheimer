@@ -347,7 +347,7 @@ func TestRetrieversAndFilters(t *testing.T) {
 				}
 			}
 			h := hits[0]
-			if h.ChunkID == 0 || h.Title == "" || h.Body == "" || h.Kind == "" {
+			if h.ChunkID == 0 || h.Title == "" || h.Body == "" || h.Kind == "" || h.Meta["alerts"] != "A,B" {
 				t.Errorf("hit missing fields: %+v", h)
 			}
 
@@ -397,7 +397,7 @@ func TestRetrieversAndFilters(t *testing.T) {
 					t.Errorf("query %q: %v, %v", text, hits, err)
 				}
 			}
-			if _, err := r.Retrieve(ctx, retrieval.Query{Text: "x", Limit: 0}); !errors.Is(err, ErrBadLimit) {
+			if _, err := r.Retrieve(ctx, retrieval.Query{Text: "x", Limit: 0}); !errors.Is(err, retrieval.ErrBadLimit) {
 				t.Errorf("limit 0: %v", err)
 			}
 		})

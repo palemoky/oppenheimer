@@ -8,7 +8,7 @@ package bm25
 import (
 	"cmp"
 	"context"
-	"errors"
+	"fmt"
 	"math"
 	"slices"
 
@@ -21,9 +21,6 @@ const (
 	DefaultK1 = 1.2
 	DefaultB  = 0.75
 )
-
-// ErrBadLimit 表示 Query.Limit 不大于 0。
-var ErrBadLimit = errors.New("bm25: query limit must be positive")
 
 // Option 改打分的常数。
 type Option func(*Index)
@@ -70,7 +67,7 @@ func New(docs []retrieval.Document, opts ...Option) *Index {
 			idx.entries = append(idx.entries, entry{
 				hit: retrieval.Hit{
 					Kind: d.Kind, Source: d.Source, Title: d.Title,
-					Heading: c.Heading, Ord: c.Ord, Body: c.Body,
+					Heading: c.Heading, Ord: c.Ord, Body: c.Body, Meta: d.Meta,
 				},
 				tf:     tf,
 				length: len(tokens),
@@ -102,7 +99,7 @@ func (idx *Index) idf(term string) float64 {
 // 但 IDF 和平均长度仍按全部的块算：过滤是“这次不看”，不是“语料变了”。
 func (idx *Index) Retrieve(ctx context.Context, q retrieval.Query) ([]retrieval.Hit, error) {
 	if q.Limit <= 0 {
-		return nil, ErrBadLimit
+		return nil, fmt.Errorf("bm25: %w", retrieval.ErrBadLimit)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

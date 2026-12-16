@@ -7,6 +7,7 @@ require (
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/google/pprof v0.0.0-20261118010117-084b33a85f63
 	github.com/palemoky/oppenheimer/pkg v0.0.0-00010101000000-000000000000
+	github.com/palemoky/oppenheimer/retrieval v0.0.0-00010101000000-000000000000
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	k8s.io/api v0.37.2
@@ -99,3 +100,5 @@ require (
 )
 
 replace github.com/palemoky/oppenheimer/pkg => ../../pkg
+
+replace github.com/palemoky/oppenheimer/retrieval => ../../retrieval

@@ -24,9 +24,6 @@ const (
 	DefaultDepth = 50
 )
 
-// ErrBadLimit 表示 Query.Limit 不大于 0。
-var ErrBadLimit = errors.New("fusion: query limit must be positive")
-
 // Option 改融合的参数。
 type Option func(*Fusion)
 
@@ -84,7 +81,7 @@ func KeyOf(h retrieval.Hit) Key { return Key{h.Kind, h.Source, h.Ord} }
 // 少了一路的融合结果看起来完全正常，评测的数字却是另一种做法的。
 func (f *Fusion) Retrieve(ctx context.Context, q retrieval.Query) ([]retrieval.Hit, error) {
 	if q.Limit <= 0 {
-		return nil, ErrBadLimit
+		return nil, fmt.Errorf("fusion %s: %w", f.name, retrieval.ErrBadLimit)
 	}
 	sub := q
 	sub.Limit = max(f.depth, q.Limit)
