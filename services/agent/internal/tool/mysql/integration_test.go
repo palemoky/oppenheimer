@@ -214,6 +214,17 @@ func TestAgainstMySQL(t *testing.T) {
 	text = inspect(t, tl, "local", "replication")
 	wantAll(t, text, "This instance is not a replica", "Binlog dump sessions")
 
+	// 点名的服务器（实例名-序号）不是连到的那台：报错，并说出实际是哪台，不给别的服务器的数据。
+	var hostname string
+	if err := root.QueryRowContext(t.Context(), "SELECT @@hostname").Scan(&hostname); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.Call(t.Context(), jsontext.Value(`{"instance":"local-1","view":"sessions"}`)); err == nil {
+		t.Error("asking for local-1 while connected to another server must fail")
+	} else {
+		wantAll(t, err.Error(), "cannot look inside local-1", "served by "+hostname+" right now")
+	}
+
 	// 并发调用：连接池只有 2 条，其余的排队等，都能做完，账号的连接数不超过池的上限。
 	var wg sync.WaitGroup
 	errs := make(chan error, 12)

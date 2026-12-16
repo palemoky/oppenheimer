@@ -13,7 +13,9 @@ import (
 
 // header 是每种视图开头那一行的内容。
 type header struct {
-	Instance       string    `json:"instance"`
+	Instance string `json:"instance"`
+	// Hostname 是服务器自己报的主机名，在集群里就是 Pod 名。
+	Hostname       string    `json:"hostname"`
 	ReadOnly       bool      `json:"read_only"`
 	SuperReadOnly  bool      `json:"super_read_only"`
 	ServerTime     time.Time `json:"server_time_utc"`
@@ -25,7 +27,7 @@ type header struct {
 }
 
 const headerQuery = `SELECT @@global.read_only, @@global.super_read_only, UTC_TIMESTAMP(), CONNECTION_ID(),
-  @@global.max_connections, @@global.system_time_zone,
+  @@global.max_connections, @@global.system_time_zone, @@hostname,
   (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime')`
 
 func queryHeader(ctx context.Context, conn *sql.Conn) (header, error) {
@@ -33,7 +35,7 @@ func queryHeader(ctx context.Context, conn *sql.Conn) (header, error) {
 	var now string
 	var uptime sql.NullInt64
 	if err := conn.QueryRowContext(ctx, headerQuery).Scan(
-		&h.ReadOnly, &h.SuperReadOnly, &now, &h.ConnectionID, &h.MaxConnections, &h.SystemTimeZone, &uptime,
+		&h.ReadOnly, &h.SuperReadOnly, &now, &h.ConnectionID, &h.MaxConnections, &h.SystemTimeZone, &h.Hostname, &uptime,
 	); err != nil {
 		return header{}, fmt.Errorf("instance header: %w", err)
 	}

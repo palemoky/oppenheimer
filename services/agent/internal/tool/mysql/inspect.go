@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -85,6 +86,34 @@ func (t *inspectTool) Close() error {
 	return t.closeErr
 }
 
+// serverName 是“实例名-序号”，StatefulSet 的 Pod 名的样子。
+var serverName = regexp.MustCompile(`^(.+)-[0-9]+$`)
+
+// resolve 把模型给的名字变成配置里的实例名。模型在别的工具里看到的是 Pod 名（mysql-main-0），常常直接拿来用
+// （R2 里 13% 的调用因此报错），所以认不出原名时去掉末尾的序号再找一次，这时 server 是它点名的那台服务器，
+// 连上之后要用 checkServer 核对。先按原名找：mysql-order-0 本身就是实例名。
+func (t *inspectTool) resolve(name string) (instance, server string, ok bool) {
+	if _, ok := t.dbs[name]; ok {
+		return name, "", true
+	}
+	if m := serverName.FindStringSubmatch(name); m != nil {
+		if _, ok := t.dbs[m[1]]; ok {
+			return m[1], name, true
+		}
+	}
+	return "", "", false
+}
+
+// checkServer 核对连到的就是模型点名的那台（Pod 的主机名就是 Pod 名）。一个实例名背后只有一个地址，通常是主库：
+// 点名从库时不能把主库的数据当成从库的给出去。server 为空表示没有点名哪一台。
+func checkServer(instance, server, hostname string) error {
+	if server == "" || server == hostname {
+		return nil
+	}
+	return fmt.Errorf("this tool cannot look inside %s (which says nothing about its health): instance %s is served by %s right now, and only that server can be inspected; "+
+		"use instance %q to look at it (its replication view lists the connected replicas)", server, instance, hostname, instance)
+}
+
 type inspectArgs struct {
 	Instance string `json:"instance"`
 	View     string `json:"view"`
@@ -104,10 +133,11 @@ func (t *inspectTool) Call(ctx context.Context, input jsontext.Value) (tool.Resu
 	if err := tool.Decode(input, &args); err != nil {
 		return tool.Result{}, err
 	}
-	db, ok := t.dbs[args.Instance]
+	instance, server, ok := t.resolve(args.Instance)
 	if !ok {
 		return tool.Result{}, fmt.Errorf("unknown instance %q; the instances are: %s", args.Instance, strings.Join(t.names, ", "))
 	}
+	db := t.dbs[instance]
 	if !slices.Contains(views, args.View) {
 		return tool.Result{}, fmt.Errorf("unknown view %q; the views are: %s", args.View, strings.Join(views, ", "))
 	}
@@ -116,13 +146,16 @@ func (t *inspectTool) Call(ctx context.Context, input jsontext.Value) (tool.Resu
 	// 头和视图用同一条连接：CONNECTION_ID() 认出自己这个会话，视图里去掉它。
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return tool.Result{}, describeError(ctx, args.Instance, err, t.stmtTimeout)
+		return tool.Result{}, describeError(ctx, instance, err, t.stmtTimeout)
 	}
 	defer func() { _ = conn.Close() }()
 
 	h, err := queryHeader(ctx, conn)
 	if err != nil {
-		return tool.Result{}, describeError(ctx, args.Instance, err, t.stmtTimeout)
+		return tool.Result{}, describeError(ctx, instance, err, t.stmtTimeout)
+	}
+	if err := checkServer(instance, server, h.Hostname); err != nil {
+		return tool.Result{}, err
 	}
 	h.Instance = args.Instance
 
@@ -155,9 +188,9 @@ func (t *inspectTool) Call(ctx context.Context, input jsontext.Value) (tool.Resu
 		text, data = formatReplication(h, rep), rep
 	}
 	if err != nil {
-		return tool.Result{}, describeError(ctx, args.Instance, err, t.stmtTimeout)
+		return tool.Result{}, describeError(ctx, instance, err, t.stmtTimeout)
 	}
-	raw, err := json.Marshal(rawResult{Instance: args.Instance, View: args.View, QueriedAt: queriedAt, Header: h, Data: data})
+	raw, err := json.Marshal(rawResult{Instance: instance, View: args.View, QueriedAt: queriedAt, Header: h, Data: data})
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("encode the raw result: %w", err)
 	}

@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -37,6 +38,42 @@ func wantNone(t *testing.T, text string, parts ...string) {
 			t.Errorf("text contains %q:\n%s", p, text)
 		}
 	}
+}
+
+func TestResolveInstance(t *testing.T) {
+	tl := &inspectTool{dbs: map[string]*sql.DB{"mysql-main": nil, "mysql-order-0": nil, "mysql-order-1": nil}}
+	for _, c := range []struct {
+		name, instance, server string
+		ok                     bool
+	}{
+		{"mysql-main", "mysql-main", "", true},
+		{"mysql-main-0", "mysql-main", "mysql-main-0", true},
+		{"mysql-main-1", "mysql-main", "mysql-main-1", true},
+		{"mysql-order-0", "mysql-order-0", "", true}, // 本身就是实例名，不能当成 mysql-order 的 0 号
+		{"mysql-order-1-0", "mysql-order-1", "mysql-order-1-0", true},
+		{"mysql-order-2", "", "", false},
+		{"mysql-main-0-0", "", "", false},
+		{"mysql-main-primary", "", "", false},
+		{"", "", "", false},
+	} {
+		instance, server, ok := tl.resolve(c.name)
+		if instance != c.instance || server != c.server || ok != c.ok {
+			t.Errorf("resolve(%q) = %q, %q, %v; want %q, %q, %v", c.name, instance, server, ok, c.instance, c.server, c.ok)
+		}
+	}
+}
+
+func TestCheckServer(t *testing.T) {
+	for _, server := range []string{"", "mysql-main-0"} {
+		if err := checkServer("mysql-main", server, "mysql-main-0"); err != nil {
+			t.Errorf("checkServer(%q) = %v, want nil", server, err)
+		}
+	}
+	err := checkServer("mysql-main", "mysql-main-1", "mysql-main-0")
+	if err == nil {
+		t.Fatal("asking for the replica while connected to the primary must fail")
+	}
+	wantAll(t, err.Error(), "cannot look inside mysql-main-1 (which says nothing about its health)", "served by mysql-main-0 right now", `use instance "mysql-main"`)
 }
 
 func TestFormatHeader(t *testing.T) {
