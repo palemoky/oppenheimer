@@ -4,6 +4,14 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-16 约 00:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-15 约 12:45 UTC，停机 8 天后开机恢复完。** R2 定在当晚跑：补完 MySQL 备份、告警消掉之后启动，到没到注入那一步看 `tail tmp/agent-eval/r2-launch.log`。
+
+- 照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”做完了，没有要重建或重做全量的。经过在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”。手工跑的 `recon-daily` 差异 0，探针每分钟 60 次全部成功。
+- **新发现：停机超过 7 天，Kafka 的消费位点会过期**（`offsets.retention.minutes` 默认 7 天），`orderindex` 因此从头重放了 8246 万条，12 分钟追平，没有写坏数据。手册补了这一步和半同步“有写入才翻回 ON”。
+- R2 要的东西都在：`tmp/agent-eval/r2-launch.sh`（不入库，NAS 有备份）、评测的二进制 `tmp/agent-eval/agent`（12-07 构建，带三组工具）。启动参数是“起压测的时刻、开始注入的时刻、SKU 起点”。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-15 约 13:00 UTC 被改写之前的那一版）
 
 **写于 2026-12-07 约 07:00 UTC，整机关机之前。** 主人要离开好几天，集群、NAS、Mac mini 都关机。**R2 没有跑**。

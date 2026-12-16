@@ -13,34 +13,36 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1 做完了，正在按 R1 补工具**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 设计好了但没有跑**（12-07 到 12-15 整机关机，时间要重新定）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2 都做完了，下一个是留出集**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
 | 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交见 `git log`（R2 改成四个 flash 变体那一个；`3dbdaa0` 的 CI 49 项全过）；提交时只 add 自己的文件 |
-| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1 |
-| 没做的 | （工具三样都做了）、两条“用法”的规则（提示词 v3）；R2；6a 留下的主人抽查判分器推后到跑留出集之前 |
+| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2 |
+| 没做的 | （工具三样都做了）、两条“用法”的规则（提示词 v3，都做了）；留出集；6a 留下的主人抽查判分器推后到跑留出集之前 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-15 约 12:45 UTC，停机 8 天后开机恢复完。** R2 定在当晚跑：补完 MySQL 备份、告警消掉之后启动，到没到注入那一步看 `tail tmp/agent-eval/r2-launch.log`。
+**写于 2026-12-16 约 00:30 UTC。R2 跑完、判分、读完了。**
 
-- 照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”做完了，没有要重建或重做全量的。经过在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”。手工跑的 `recon-daily` 差异 0，探针每分钟 60 次全部成功。
-- **新发现：停机超过 7 天，Kafka 的消费位点会过期**（`offsets.retention.minutes` 默认 7 天），`orderindex` 因此从头重放了 8246 万条，12 分钟追平，没有写坏数据。手册补了这一步和半同步“有写入才翻回 ON”。
-- R2 要的东西都在：`tmp/agent-eval/r2-launch.sh`（不入库，NAS 有备份）、评测的二进制 `tmp/agent-eval/agent`（12-07 构建，带三组工具）。启动参数是“起压测的时刻、开始注入的时刻、SKU 起点”。
+- **结果**：K 47/60、V 44/60、T 45/60、F 53/60。F 对 K 没有显出差别（4 比 1，p=0.375）；按登记的规矩（命中和费用）留出集的最终配置选 F。全文在[计划文件](plan/phase-6-agent.md) R2 那一项的结果，按场景的在 `chaos/eval/notes/r2-results.md`（主人盲测前不读）。
+- **两轮之间模型换了版本**：`deepseek-flash` 2026-12-14 从 V4.1-Flash-1017 换成 1214，同一个 K 从 57% 变成 78%。R1 和 R2 的绝对数不能比，以后每一轮都要带参照变体。判分器重判过 R1 的 A、K，没有漂移。
+- 22 个场景都是 recovered，压测停了，三个备份的 CronJob 恢复了并补了一份，没有 Pod 被 OOM 杀。记录在 NAS 的 `~/oppenheimer-backup/2026-12-16/`（里面多出来的 `._*` 是 macOS 打包带的，没有用）。
 
 ## 等主人定的
 
-1. 12-06 停电留下的 3 个卡住的占用（`gate:claimed`）要不要清：要先查这三张单在订单库里的状态。不急。
-2. PR #31 合不合。
+1. 12-06 停电留下的 3 个卡住的占用（`gate:claimed`）要不要清：建议跑留出集之前清，它们一直打 ERROR，R2 里 86 份报告提到、至少一份因此没中。先查这三张单在订单库里的状态（只读），再定怎么清。
+2. 留出集什么时候跑、是不是把 A 和 F 放进同一轮（建议是，8 个场景）。跑之前先要你抽查判分器（见“下一步”）。
+3. PR #31 合不合。
 
 主人已经定了的：
 
+- 12-16：R2 的文档提交并推送；3 个卡住的占用先只读查清、再问怎么清；留出集把 A 和 F 放进同一轮，跑之前主人抽查 12 份判分；`mysql_inspect` 改成也接受 Pod 名。
 - 12-15：R2 当晚跑（不等 12-16）；Kafka 的 `offsets.retention.minutes` 不调；开机恢复的文档提交并推送。
 - 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计；R2 的强模型三个选项里选了“这一轮不放模型这一维”，提交并推送后按计划跑 R2；**现在关机、停掉 R2、做手册的第 1 到 4 步、提交并推送**。
 - NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
 - 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
 - 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
 - 判分器的抽查推后到 6b 跑留出集之前，6b 先开始（12-06，记在计划变更里）。
-- 停机超过 binlog 保留期不改配置、不加告警，照手册手工处理（12-06）：[runbooks/planned-shutdown.md](runbooks/planned-shutdown.md)，还没有照着做过。
+- 停机超过 binlog 保留期不改配置、不加告警，照手册手工处理（12-06）：[runbooks/planned-shutdown.md](runbooks/planned-shutdown.md)，12-07、12-15 照着做过一遍。
 - 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
 - 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
 - 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
@@ -48,25 +50,24 @@
 
 ## 下一步
 
-1. **R2（12-15 晚）**：后台进程，不依赖会话，进程号 `tmp/agent-eval/r2-launch.pid`，SKU 从 14146 起 40 个。预计 12-15 23:30 UTC 前后跑完。看 `tail tmp/agent-eval/r2-launch.log`、`scripts/cluster/agent-eval.sh status --pass r2-v1`。**它没有进程了、日志最后也不是 `done`，就是中途停了**：先看压测停没停、三个备份的 CronJob 有没有恢复。压测在跑的时候不在本机跑测试、lint、构建，也不要退出启动它的终端程序 Rex（本地网络权限按启动者算）。
-2. `recon-daily`（21:30 UTC）会落在 R2 中间，和 R1 那天一样，不用管；跑完看一眼它成功没有。
-3. R2 跑完：核对 22 个场景都是 recovered、压测停了、CronJob 恢复了、有没有 Pod 被 OOM 杀（Loki、Tempo）；判分（要 `.env` 里的 `DEEPSEEK_API_KEY`，只在低谷价：工作日 UTC 10:00 到次日 01:00）、出报告、按计划 R2 第 8 条读；按场景的那一半写进 `chaos/eval/notes/`，记录备份到 NAS。
-4. 跑留出集时看一眼 `s013`：它按设计要 2.5 到 5 分钟才把池占满，提问在第 4 分钟。
-5. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
-6. 盲测（推后）。
+1. 查那 3 个卡住的占用（只读），把结论给主人，同意后清掉。
+2. 小改动：`mysql_inspect` 接受 Pod 名（`mysql-main-0` 当成 `mysql-main`），R2 里它 13% 的调用报错。改了它，留出集用的就不是 R2 里的 F 了，**改不改先和主人说**。
+3. 跑留出集之前：主人抽查判分器（12 份：s001、s002、s004、s027、s028，可以加上 `s022`），定下判分器两遍不一致（约一成）怎么处理。
+4. 跑留出集（故障注入和发压，要主人对具体时间点头；低谷价是工作日 UTC 10:00 到次日 01:00）。看一眼 `s013`：它按设计要 2.5 到 5 分钟才把池占满，提问在第 4 分钟。跑的前后各查一次 DeepSeek 的更新日志，确认中途没有换版本。
+5. 盲测（推后）。
 
 ## 集群现在
 
-**2026-12-15 约 12:45 UTC 看的：节点、服务、探针、MySQL、Redis、cdc、Kafka、告警；其余各条是 12-07 看的，没有重新核对。**
+**节点、Pod、告警、CronJob 是 2026-12-15 23:53 UTC（R2 跑完后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
-- **在响的告警**：Watchdog 和三条 `MySQLBackupStale`（停机期间没有备份，等 19:00 UTC 起的定时备份）。
+- **在响的告警**：只剩 Watchdog。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-06 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-15 23:47 到 23:52 UTC 手工的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **SKU 下次从 14186 起**（13986 到 14145 是 R1 用的，14146 到 14185 给 R2）。
+- **SKU 下次从 14186 起**（13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的）。
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
 - `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
