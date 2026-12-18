@@ -1,5 +1,8 @@
 # 对象建在 chaos-mesh，选择器指向目标命名空间；__TARGET_NS__ 和 __RUN_ID__ 由 chaos-run.sh 填。
 # 业务容器的内存 limit 是 512Mi，这里要的比它多。
+# -time 让占的内存在这么长的时间里匀速涨到 size（memStress 的参数，Chaos Mesh 2.8.8 的 chaos-daemon 里看过 --help）：
+# 不加时它一下子要满，容器可能 1 秒内就被杀，压力进程落不进任何一次 15 秒的采样（R2 的 s006），
+# 结果就由“内核先杀谁”决定。640 MB 用 40 秒涨，约 28 秒时碰到 limit，中间至少有一次采样。
 apiVersion: chaos-mesh.org/v1alpha1
 kind: StressChaos
 metadata:
@@ -15,5 +18,5 @@ spec:
     labelSelectors:
       app.kubernetes.io/name: gateway
   stressors:
-    memory: {workers: 1, size: 640MB}
+    memory: {workers: 1, size: 640MB, options: ["-time", "40s"]}
   duration: 5m
