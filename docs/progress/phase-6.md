@@ -4,6 +4,29 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-18 约 14:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-17 约 23:30 UTC。R3 跑了 22 个场景里的 17 个就停了，剩 5 个主人定了 12-18 补跑；还没有判分。**
+
+- **R3 停在第 18 个场景注入之前**（过程在[计划文件](plan/phase-6-agent.md) R3 那一项）：12-17 16:49 UTC `s019` 注入前的稳态检查没过，脚本按设计停了，没有注入。原因是 16:47 前后约一分钟下单接口出了约 29 个 503，5 分钟错误率 0.21%，超过允许的 0.1%，下一次采样就回到 0。当时没有故障在注入，也没有 Pod 重启，**这些 503 从哪来没有查清**。
+- **做完的 17 个**：`c001 s030 s022 s016 s002 s031 s006 s020 s025 s021 s005 s008 s001 s004 s024 s007 c002`，各 12 份报告，都没有 `problems`。对照搭对了（`c001` 之后的冒烟：O、B 的概况都有新观测那一节，F、S 没有；F、O 没有调文档工具）。**没有判分、没有汇总**，等 22 个齐了一起做。
+- **没跑的 5 个**：`s019 s017 s011 s003 s009`。`chaos/eval/runs/r3-v1/s019/state` 是 `failed-inject`，`agent-eval.sh run` 续跑时会重做它，`recovered` 的会跳过。
+- **收尾都做了**：压测 16:50 UTC 停了，三个备份的 CronJob 恢复了，12-17 19:00 到 20:00 UTC 的备份照常跑完（不用补）；集群里没有残留的故障对象，Pod 都正常，只有 Watchdog 在响。
+- **开跑前检查**（12-17 08:24 UTC）：`podstat` 一天的底数没有碰到阈值，阈值不改（[设计 8.2](design/6b-pod-stats.md)）；DeepSeek 12-14 之后没有换版本（V4.1-Flash-1214）。
+- **没有提交的**：`docs/PROGRESS.md`、`docs/design/6b-pod-stats.md`、`docs/plan/phase-6-agent.md`、`docs/progress/phase-6.md`、`docs/progress/plan-changes.md`，都只是文档。
+- 线上的 Agent 还是 `2ad4fab`，没有部署检索和新观测。**`deepseek-flash` 12-14 换过版本，跨轮次的绝对数不能比**。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-17 约 23:30 UTC 被改写之前的那一版）
+
+**写于 2026-12-16 约 04:50 UTC。检索和“补观测”都写完了，已提交并推送到 PR #31；`podstat` 部署到集群了。下一步是 12-17 的 R3。**
+
+- **代码**（[设计](design/6b-knowledge-tool.md)，实现时定下的在 5.1）：`retrieval/corpus`（载入语料）、`services/agent/internal/tool/knowledge`（`knowledge_search`、`knowledge_read`）、只引用文档的证据由 `report.Validate` 打回、评测的工具组 `knowledge`、`agent-eval.sh` 自动导出 2026-11-24 的快照。全部模块的 lint 过了，`retrieval` 和 `services/agent` 的测试过了；CI 的结果看 PR #31。
+- **试用**（[设计 6.1](design/6b-knowledge-tool.md)，五个只读的问题，$0.141）：都会去查，查询都带中文关键词，没有把文档当成结论，工具说明不用改。R3 里要盯一件事：有一题查了 15 次文档、用满了轮数。
+- **试用里说“夜间备份的 CronJob 坏了”是误诊**：是关机和 R2 期间的暂停造成的，三个 CronJob 现在都没有暂停。12-16 19:00 到 20:00 UTC 是开机后第一次照常跑，之后看一眼 `kubectl -n mysql get cronjob` 的 LAST SCHEDULE。
+- **“补观测”部署好了**（12-16 04:38 UTC，`monitoring` 里的 DaemonSet `podstat`，镜像 `agent:7e01388`）：代码已提交并推送，CI 全过；部署后的核对在[设计 8.2](design/6b-pod-stats.md)，权限、路径、标签都对。R3 之前不配告警。OrbStack 的虚拟机部署时有几分钟连不上局域网，推镜像超时，后来自己好了，原因没有查清。
+- **没有部署到线上**：集群里的 Agent 还是 `2ad4fab`，镜像里没有 `docs/`。
+- R2 的结果在[计划文件](plan/phase-6-agent.md) R2 那一项：K 47/60、F 53/60，最终配置暂定 F。**`deepseek-flash` 12-14 换过版本，跨轮次的绝对数不能比**，每一轮都要带参照变体。
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-16 约 04:15 UTC 被改写之前的那一版）
 
 **写于 2026-12-16 约 01:30 UTC。检索接进 Agent 的代码写完了，没有提交；小规模试用在等低谷价。**

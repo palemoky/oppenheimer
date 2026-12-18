@@ -45,6 +45,8 @@
 #                        刚撤掉注入、刚滚动重启时它还没有反应，马上查会 1 秒就过）
 #   CHAOS_RECON_WAIT     等 recon-check 核对到结束时刻最多多少秒，默认 1800（reveal 等后台的逐行对账也是这个上限）
 #   CHAOS_STEADY_MIN_AGE 注入时压测至少已经跑了多少秒，默认 1800
+#   CHAOS_STEADY_RETRIES 注入前的稳态检查没过时最多再查几次，默认 3（0 是一次不过就拒绝）
+#   CHAOS_STEADY_RETRY_WAIT 两次稳态检查之间等多少秒，默认 120
 #   CHAOS_FILE_SYNC_WAIT fault-switch 场景写了 persist: yes 时，写完 Secret 之后等多少秒再打开开关，默认 120
 #                        （kubelet 把 Secret 的变更同步进已经在跑的 Pod 的卷要一个同步周期；容器原地重启读的是卷里的文件）
 #
@@ -72,6 +74,8 @@ RECOVER_WAIT="${CHAOS_RECOVER_WAIT:-1200}"
 RECOVER_SETTLE="${CHAOS_RECOVER_SETTLE:-180}"
 RECON_WAIT="${CHAOS_RECON_WAIT:-1800}"
 STEADY_MIN_AGE="${CHAOS_STEADY_MIN_AGE:-1800}"
+STEADY_RETRIES="${CHAOS_STEADY_RETRIES:-3}"
+STEADY_RETRY_WAIT="${CHAOS_STEADY_RETRY_WAIT:-120}"
 # 盲测的排查时限（设计 4b 第 2 节第 7 项）。脚本不掐表，只用它检查 soak 加时限装不装得进故障的时长。
 BLIND_LIMIT_S=1800
 FILE_SYNC_WAIT="${CHAOS_FILE_SYNC_WAIT:-120}"
@@ -678,11 +682,19 @@ undo_run() {
 }
 
 # ---- 稳态 ----
+# 没过时等一会儿再查，一共最多查 1 + STEADY_RETRIES 次：稳态看的是 5 分钟窗口的比例，一阵几十个错误
+# 会让它短暂越线，下一次采样就回去了（R3 的 s019，2026-12-17）。持续的不稳态每次都不过，照样拒绝注入。
 check_steady() {
+  local n=0
   echo "==> steady state check"
-  if ! "$HERE/chaos-steady.sh" check; then
-    die "not in steady state: refusing to inject (fix it, or start the load with: make chaos-steady ARGS=start)" 1
-  fi
+  until "$HERE/chaos-steady.sh" check; do
+    if [[ $n -ge $STEADY_RETRIES ]]; then
+      die "not in steady state after $((n + 1)) checks: refusing to inject (fix it, or start the load with: make chaos-steady ARGS=start)" 1
+    fi
+    n=$((n + 1))
+    echo "==> not in steady state at $(date -u +%H:%M:%SZ): waiting ${STEADY_RETRY_WAIT}s, then retry $n of $STEADY_RETRIES"
+    sleep "$STEADY_RETRY_WAIT"
+  done
 }
 
 # ---- 注入之前的两道闸：压测跑够了没有；前面的运行有没有没看过的对账不通过 ----
@@ -828,7 +840,7 @@ do_inject() { # blind(true|false) 编号 池描述 dry confirm skip_warmup
       echo "would: refuse unless the steady load has run at least ${STEADY_MIN_AGE}s (start time in $STEADY_STARTED_AT; --skip-warmup to skip), record steady_age_s in state.json"
     fi
     echo "would: refuse while an earlier run's row-level reconciliation (or its recon metrics) failed and is not acknowledged (make chaos-recon-ack RUN=<run>); a running one only prints a note"
-    echo "would: check the steady state (chaos-steady.sh check), namespace $TNS"
+    echo "would: check the steady state (chaos-steady.sh check; if it fails, wait ${STEADY_RETRY_WAIT}s and retry, at most $STEADY_RETRIES times), namespace $TNS"
     if [[ "$blind" == true ]]; then
       echo "would: pick one scenario from the pool (not shown), write chaos/runs/<run>/sealed.json, print only the run id and its SHA-256"
       echo "would: annotate namespace $TNS with $ANNOT=enabled, record the start time, inject, return"

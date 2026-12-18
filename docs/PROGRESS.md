@@ -13,30 +13,36 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2 都做完了，下一个是留出集**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
+| 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，按条件选 O，等主人确认），下一个是留出集**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
 | 分支 | `phase-6b`，PR #31（基于 `main`），推上去的最后一个提交见 `git log`（R2 改成四个 flash 变体那一个；`3dbdaa0` 的 CI 49 项全过）；提交时只 add 自己的文件 |
-| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2 |
+| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3 |
 | 没做的 | （工具三样都做了）、两条“用法”的规则（提示词 v3，都做了）；留出集；6a 留下的主人抽查判分器推后到跑留出集之前 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-16 约 04:50 UTC。检索和“补观测”都写完了，已提交并推送到 PR #31；`podstat` 部署到集群了。下一步是 12-17 的 R3。**
+**写于 2026-12-18 约 14:00 UTC。R3 跑完、判分、汇总了；按登记的条件最终配置选 O（F 加新观测），等主人确认。**
 
-- **代码**（[设计](design/6b-knowledge-tool.md)，实现时定下的在 5.1）：`retrieval/corpus`（载入语料）、`services/agent/internal/tool/knowledge`（`knowledge_search`、`knowledge_read`）、只引用文档的证据由 `report.Validate` 打回、评测的工具组 `knowledge`、`agent-eval.sh` 自动导出 2026-11-24 的快照。全部模块的 lint 过了，`retrieval` 和 `services/agent` 的测试过了；CI 的结果看 PR #31。
-- **试用**（[设计 6.1](design/6b-knowledge-tool.md)，五个只读的问题，$0.141）：都会去查，查询都带中文关键词，没有把文档当成结论，工具说明不用改。R3 里要盯一件事：有一题查了 15 次文档、用满了轮数。
-- **试用里说“夜间备份的 CronJob 坏了”是误诊**：是关机和 R2 期间的暂停造成的，三个 CronJob 现在都没有暂停。12-16 19:00 到 20:00 UTC 是开机后第一次照常跑，之后看一眼 `kubectl -n mysql get cronjob` 的 LAST SCHEDULE。
-- **“补观测”部署好了**（12-16 04:38 UTC，`monitoring` 里的 DaemonSet `podstat`，镜像 `agent:7e01388`）：代码已提交并推送，CI 全过；部署后的核对在[设计 8.2](design/6b-pod-stats.md)，权限、路径、标签都对。R3 之前不配告警。OrbStack 的虚拟机部署时有几分钟连不上局域网，推镜像超时，后来自己好了，原因没有查清。
-- **没有部署到线上**：集群里的 Agent 还是 `2ad4fab`，镜像里没有 `docs/`。
-- R2 的结果在[计划文件](plan/phase-6-agent.md) R2 那一项：K 47/60、F 53/60，最终配置暂定 F。**`deepseek-flash` 12-14 换过版本，跨轮次的绝对数不能比**，每一轮都要带参照变体。
+- **R3 的结果**在[计划文件](plan/phase-6-agent.md) R3 那一项的第 8 条：F 56/60、O 56/60、B 54/60、S 47/60，对照都是 6/6。B、S 不满足登记的条件，O 满足，**选 O，检索不进最终配置**。
+- **结论要打折扣**：R2 里拿不下的 `s006`、`s007`，这一轮 F 自己就是 3/3（R2 是 0/3、1/3），所以新观测没有被证明有用；F 为什么变好了**没有查**。O 入选的理由只是“不变差、便宜一成、多一类观测”。
+- **补跑**（12-18 09:30 到 13:32 UTC）：剩下的 5 个场景都是 `recovered`、各 12 份报告；压测停了，集群没有残留；DeepSeek 没有换版本（12-14 之后没有新条目），两天的可以合。诊断 10.65 美元，判分 0.33 美元。记录备份在 NAS 的 `~/oppenheimer-backup/2026-12-18/`。
+- **稳态检查加了重试**：`scripts/cluster/chaos-run.sh` 的 `check_steady` 没过时等 `CHAOS_STEADY_RETRY_WAIT`（120 秒）再查，最多再查 `CHAOS_STEADY_RETRIES`（3）次。shellcheck 和 dry-run 过了；补跑时没有触发。
+- **12-17 那约 29 个 503**查到了存储一侧（计划文件 R3 第 7 条）：MySQL 半同步等应答超时、Redis 的 AOF 刷盘延迟、三台虚拟机的磁盘写延迟同时出现，约一分钟；推断是宿主机那块共用的 NVMe 卡了几秒，**没有证实**。
+- **没有提交的**：`scripts/cluster/chaos-run.sh`、`docs/PROGRESS.md`、`docs/design/6b-pod-stats.md`、`docs/plan/phase-6-agent.md`、`docs/progress/phase-6.md`、`docs/progress/plan-changes.md`。
+- 线上的 Agent 还是 `2ad4fab`，没有部署检索和新观测。**`deepseek-flash` 12-14 换过版本，跨轮次的绝对数不能比**。
 
 ## 等主人定的
 
-1. 抽查 12 份判分，有时间再做（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）；它挡着留出集，不挡别的。
-2. PR #31 合不合。
+1. 最终配置定不定 O（按登记的条件算出来的；折扣见上）。定了之后留出集跑 A 和 O。
+2. 留出集之前要不要先查 F 在 `s006`、`s007` 上为什么从 R2 的 0/3、1/3 变成 3/3（不查的话，“新观测有没有用”一直是悬着的）。
+3. 检索接下去怎么办：放着，还是读完 S 丢的那 13 份再改用法。
+4. 这一批（稳态检查的重试、R3 的文档）提交并推送。
+5. 抽查 12 份判分，有时间再做（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）；它挡着留出集，不挡别的。
+6. PR #31 合不合。
 
 主人已经定了的：
 
+- 12-18：R3 剩下的 5 个场景 12-18 补跑，写进同一轮 `r3-v1`；稳态检查没过时等 2 分钟重试、最多 3 次（都做了）。
 - 12-16：部署 `podstat`；R3 12-17 UTC 09:30 起压测、10:00 开始注入，期间暂停三个备份的 CronJob。
 - 12-16：“补观测”的四件事都按建议（[设计](design/6b-pod-stats.md)第 10 节）：自己写 `podstat`；不报进程名；R3 跑 F、S、O、B 四个变体；R3 之前不配告警。
 - 12-16：接入检索这一批提交并推送；R3 除了检索放“补观测”（按进程的内存、TCP 重传），先写设计给主人看，模型分层往后放。
@@ -56,25 +62,25 @@
 
 ## 下一步
 
-主人暂时没有时间抽查判分（12-16），**留出集因此往后排，先做不依赖它的**：
+R3 做完了，**下面几件都要主人先定**（见上一节），没有哪件可以不问就做：
 
-1. **R3 12-17 UTC 09:30 起压测、10:00 开始注入**（主人 12-16 同意）：做法登记在[计划文件](plan/phase-6-agent.md)“按 Pod 的 TCP 重传”那一项下面，清单 `chaos/eval/variants/r3-v1.json`，四个变体的条件在[设计](design/6b-pod-stats.md)第 9 节。跑之前：看 `podstat` 一天的底数（重传率的最高值、`other` 的最高值），定要不要改阈值；照 `tmp/agent-eval/r2-launch.sh` 写 R3 的启动脚本。`tmp/agent-eval/agent` 12-16 重建过，带 `podstat` 组。故障注入和发压要主人对具体时间点头；低谷价是工作日 UTC 10:00 到次日 01:00。**留出集在最终配置定了之后才跑**，现在定的 F 到时可能变。
+1. 主人定了最终配置之后：把结论写进 ADR 或设计文档的结论一节；要查 F 在 `s006`、`s007` 上的变化的话，先对比 R2 和 R3 这两个场景里 F 的报告和工具调用（`chaos/eval/runs/r2-v1`、`r3-v1`，不用再注入）。
 2. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份，不入库；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）。填完和 `chaos/eval/labels/`、`chaos/eval/agree/` 对，定下判分器两遍不一致（约一成）怎么处理。
-3. 跑留出集（A 和 F 或新的最终配置放在同一轮，8 个场景）。看一眼 `s013`：它按设计要 2.5 到 5 分钟才把池占满，提问在第 4 分钟。每一轮评测的前后各查一次 DeepSeek 的更新日志，确认中途没有换版本。
+3. 跑留出集（A 和最终配置放在同一轮，8 个场景；启动脚本照 `tmp/agent-eval/r3b-launch.sh` 改）。看一眼 `s013`：它按设计要 2.5 到 5 分钟才把池占满，提问在第 4 分钟。每一轮评测的前后各查一次 DeepSeek 的更新日志，确认中途没有换版本。
 4. 盲测（推后）。主人要参加，**和主人说话时不要讲没揭晓的场景的内容**。
 
 ## 集群现在
 
-**节点、Pod、告警、CronJob 是 2026-12-15 23:53 UTC（R2 跑完后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
+**节点、Pod、告警、CronJob 是 2026-12-18 13:35 UTC（R3 补跑结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着，**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-15 23:47 到 23:52 UTC 手工的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
+- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **SKU 下次从 14186 起**（13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的）。
+- **SKU 下次从 14266 起**（13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的）。
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
 - `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
