@@ -196,3 +196,88 @@ func TestQuestionCanceled(t *testing.T) {
 		}
 	})
 }
+
+// pendingAlerts 按开始等之后过了多久返回告警：firingAt 之后 P 在响，goneAt 之后 P 消失，其余时候 P 在 pending。
+// 负数表示不会发生。另外总带着两条不值得等的 pending：注入之前就有的和 severity 为 info 的。
+func pendingAlerts(start time.Time, firingAt, goneAt time.Duration) func(context.Context) ([]prom.Alert, error) {
+	return func(context.Context) ([]prom.Alert, error) {
+		el := time.Since(start)
+		out := []prom.Alert{
+			{Labels: map[string]string{"alertname": "OldPending", "severity": "critical"}, State: "pending", ActiveAt: start.Add(-time.Second)},
+			{Labels: map[string]string{"alertname": "InfoPending", "severity": "info"}, State: "pending", ActiveAt: start.Add(time.Second)},
+		}
+		p := prom.Alert{Labels: map[string]string{"alertname": "P", "severity": "critical"}, State: "pending", ActiveAt: start.Add(30 * time.Second)}
+		switch {
+		case el < 30*time.Second, goneAt >= 0 && el >= goneAt:
+			return out, nil
+		case firingAt >= 0 && el >= firingAt:
+			p.State = "firing"
+		}
+		return append(out, p), nil
+	}
+}
+
+func TestQuestionPendingWait(t *testing.T) {
+	// Wait 1 分钟、Poll 15 秒：0、15、30、45、60 秒各查一次，30 秒起 P 在 pending。
+	for _, tc := range []struct {
+		name        string
+		pendingWait time.Duration
+		firingAt    time.Duration
+		goneAt      time.Duration
+		source      string
+		after       time.Duration
+	}{
+		// 多等的时候 P 在 100 秒响了：105 秒那次查到，照常出告警的问题。
+		{name: "fires", pendingWait: 2 * time.Minute, firingAt: 100 * time.Second, goneAt: -1, source: SourceAlert, after: 105 * time.Second},
+		// P 在 100 秒消失：105 秒那次查不到 pending 的了，不再等。
+		{name: "gone", pendingWait: 2 * time.Minute, firingAt: -1, goneAt: 100 * time.Second, source: SourceReport, after: 105 * time.Second},
+		// P 一直 pending：等满 Wait 之后再等满 PendingWait。
+		{name: "still pending", pendingWait: 2 * time.Minute, firingAt: -1, goneAt: -1, source: SourceReport, after: 3 * time.Minute},
+		// PendingWait 为 0：和以前一样，等满 Wait 就退。
+		{name: "no pending wait", firingAt: -1, goneAt: -1, source: SourceReport, after: time.Minute},
+		// 只有不值得等的 pending（注入之前的、info 的）：不多等。
+		{name: "only undiagnosable pending", pendingWait: 2 * time.Minute, firingAt: -1, goneAt: 0, source: SourceReport, after: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				tr, err := DecideQuestion(t.Context(), QuestionConfig{
+					Since: start, Wait: time.Minute, Poll: 15 * time.Second, PendingWait: tc.pendingWait,
+					Report: "orders are slow", Alerts: pendingAlerts(start, tc.firingAt, tc.goneAt),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tr.Source != tc.source || time.Since(start) != tc.after {
+					t.Errorf("source %s after %s, want %s after %s", tr.Source, time.Since(start), tc.source, tc.after)
+				}
+				if tc.source == SourceAlert && (len(tr.Alerts) != 1 || tr.Alerts[0].Name != "P") {
+					t.Errorf("alerts = %+v, want only P", tr.Alerts)
+				}
+			})
+		})
+	}
+}
+
+// 多等的时候查询失败，按最近一次成功的查询算：P 还在 pending，接着等。
+func TestQuestionPendingWaitSurvivesFailedPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ok := pendingAlerts(start, 100*time.Second, -1)
+		tr, err := DecideQuestion(t.Context(), QuestionConfig{
+			Since: start, Wait: time.Minute, Poll: 15 * time.Second, PendingWait: 2 * time.Minute,
+			Alerts: func(ctx context.Context) ([]prom.Alert, error) {
+				if el := time.Since(start); el > time.Minute && el < 100*time.Second {
+					return nil, errors.New("connection refused")
+				}
+				return ok(ctx)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr.Source != SourceAlert || time.Since(start) != 105*time.Second {
+			t.Errorf("source %s after %s, want alert after 105s", tr.Source, time.Since(start))
+		}
+	})
+}

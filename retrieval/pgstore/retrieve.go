@@ -21,8 +21,6 @@ var (
 	// ErrModelMismatch 表示库里的向量和查询用的不是同一个模型。不同模型的向量之间算距离没有意义，
 	// 而且不会有任何错误提示，所以报错（设计 6.2 节最后一条）。
 	ErrModelMismatch = errors.New("pgstore: embedding model mismatch")
-	// ErrBadLimit 表示 Query.Limit 不大于 0。
-	ErrBadLimit = errors.New("pgstore: query limit must be positive")
 )
 
 // filterSQL 是两个检索器共用的过滤条件，参数从 $2 起依次是 kinds、排除的节、排除的来源。
@@ -31,7 +29,7 @@ const filterSQL = `(cardinality($2::text[]) = 0 OR d.kind = ANY($2::text[]))
 	AND NOT (c.heading = ANY($3::text[]))
 	AND NOT (d.source = ANY($4::text[]))`
 
-const hitColumns = `c.id, d.kind, d.source, d.title, c.heading, c.ord, c.body`
+const hitColumns = `c.id, d.kind, d.source, d.title, c.heading, c.ord, c.body, d.meta`
 
 func filterArgs(q retrieval.Query) []any {
 	return []any{kindStrings(q.Kinds), nonNil(q.ExcludeHeadings), nonNil(q.ExcludeSources)}
@@ -59,7 +57,7 @@ func scanHits(rows pgx.Rows) ([]retrieval.Hit, error) {
 			h    retrieval.Hit
 			kind string
 		)
-		if err := rows.Scan(&h.ChunkID, &kind, &h.Source, &h.Title, &h.Heading, &h.Ord, &h.Body, &h.Score); err != nil {
+		if err := rows.Scan(&h.ChunkID, &kind, &h.Source, &h.Title, &h.Heading, &h.Ord, &h.Body, &h.Meta, &h.Score); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan hit: %w", err)
 		}
@@ -89,7 +87,7 @@ func (k *Keyword) Name() string { return "keyword" }
 // Retrieve 实现 retrieval.Retriever。查询切不出词（空的、全是标点）时返回空结果。
 func (k *Keyword) Retrieve(ctx context.Context, q retrieval.Query) ([]retrieval.Hit, error) {
 	if q.Limit <= 0 {
-		return nil, ErrBadLimit
+		return nil, fmt.Errorf("pgstore: %w", retrieval.ErrBadLimit)
 	}
 	tsq := tsqueryText(tokenize.Tokens(q.Text))
 	if tsq == "" {
@@ -142,7 +140,7 @@ func (v *Vector) Name() string { return "vector" }
 // 查询是空白时返回空结果。
 func (v *Vector) Retrieve(ctx context.Context, q retrieval.Query) ([]retrieval.Hit, error) {
 	if q.Limit <= 0 {
-		return nil, ErrBadLimit
+		return nil, fmt.Errorf("pgstore: %w", retrieval.ErrBadLimit)
 	}
 	if strings.TrimSpace(q.Text) == "" {
 		return nil, nil

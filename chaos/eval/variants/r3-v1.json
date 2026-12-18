@@ -1,0 +1,6 @@
+{"variants":[
+  {"name":"F","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v3.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"tool_groups":["tempo","istio","mysql"],"repeats":3},
+  {"name":"S","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v3.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"tool_groups":["tempo","istio","mysql","knowledge"],"repeats":3},
+  {"name":"O","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v3.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"tool_groups":["tempo","istio","mysql","podstat"],"repeats":3},
+  {"name":"B","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v3.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"tool_groups":["tempo","istio","mysql","knowledge","podstat"],"repeats":3}
+]}

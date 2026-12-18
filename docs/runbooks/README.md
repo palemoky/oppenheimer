@@ -130,6 +130,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [kafka-brokers.md](kafka-brokers.md) | `KafkaBrokerMissing` |
 | [kafka-operator.md](kafka-operator.md) | `KafkaOperatorNotReconciling`、`KafkaOperatorMetricsMissing` |
 | [otel-collector.md](otel-collector.md) | `OtelGatewayDown`、`OtelCollectorRefusing`、`OtelCollectorExportFailing`、`OtelCollectorExportQueueFull` |
+| [tempo.md](tempo.md) | `TempoBlocklistPollFailing` |
 
 ### 节点、Kubernetes、监控自己（`rules/platform.yaml`）
 

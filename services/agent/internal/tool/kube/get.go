@@ -18,19 +18,19 @@ import (
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 )
 
-func kindProp() map[string]any {
-	return str("Resource kind, case-insensitive; singular, plural and short names work (pod, pods, po). Allowed: " + allowedKinds + ".")
+func kindProp(ks *kindSet) map[string]any {
+	return str("Resource kind, case-insensitive; singular, plural and short names work (pod, pods, po). Allowed: " + ks.allowed + ".")
 }
 
-func getDef() llm.ToolDef {
+func getDef(ks *kindSet) llm.ToolDef {
 	return llm.ToolDef{
 		Name: "kube_get",
 		Description: "Get a one-line summary of Kubernetes objects, like `kubectl get -o wide`: one object by name, or a list. " +
-			"Read-only; only these kinds can be read: " + allowedKinds + ". " +
+			"Read-only; only these kinds can be read: " + ks.allowed + ". " +
 			"Lists are capped at 50 items (pods that are not ready or have restarted come first) and the result states the total. " +
 			"Use kube_describe for details of one object.",
 		Schema: schema(map[string]any{
-			"kind":      kindProp(),
+			"kind":      kindProp(ks),
 			"namespace": str("Namespace. Omit to search all namespaces. Ignored for Node."),
 			"name":      str("Object name. Omit to list."),
 			"selector":  str("Label selector, e.g. app=order or app in (order,stock)."),
@@ -38,15 +38,16 @@ func getDef() llm.ToolDef {
 	}
 }
 
-func describeDef() llm.ToolDef {
+func describeDef(ks *kindSet) llm.ToolDef {
 	return llm.ToolDef{
 		Name: "kube_describe",
 		Description: "Describe one Kubernetes object, like a trimmed `kubectl describe`, followed by its recent events. " +
 			"For a Pod this includes the node, phase, conditions, and per container: image, ready, restart count, current state, " +
 			"the last termination (reason such as OOMKilled or Error, exit code, finish time) and resource requests/limits. " +
-			"Environment variable values are never shown, only their names. Only these kinds can be read: " + allowedKinds + ".",
+			"Environment variable values are never shown, only their names. Only these kinds can be read: " + ks.allowed + "." +
+			ks.describeNote,
 		Schema: schema(map[string]any{
-			"kind":      kindProp(),
+			"kind":      kindProp(ks),
 			"namespace": str("Namespace. If omitted, the object is looked up by name in all namespaces."),
 			"name":      str("Object name."),
 		}, "kind", "name"),
@@ -65,7 +66,7 @@ func (k *kube) get(ctx context.Context, input jsontext.Value) (tool.Result, erro
 	if err := tool.Decode(input, &args); err != nil {
 		return tool.Result{}, err
 	}
-	s, err := lookupKind(args.Kind)
+	s, err := k.kinds.lookup(args.Kind)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -127,7 +128,7 @@ func (k *kube) list(ctx context.Context, s *spec, ns, name, selector string) (it
 	if name != "" {
 		opts.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
 	}
-	p, err := s.list(ctx, k.client, ns, opts)
+	p, err := s.list(ctx, k.clients, ns, opts)
 	if err != nil {
 		return nil, false, nil, apiError(err, where(s.kind, ns, ""))
 	}
@@ -143,7 +144,7 @@ func (k *kube) getOne(ctx context.Context, s *spec, ns, name string) (object, er
 	if k.hidden.Namespace(ns) {
 		return nil, notFound(what)
 	}
-	o, err := s.get(ctx, k.client, ns, name)
+	o, err := s.get(ctx, k.clients, ns, name)
 	if err != nil {
 		return nil, apiError(err, what)
 	}
@@ -226,7 +227,7 @@ func (k *kube) describe(ctx context.Context, input jsontext.Value) (tool.Result,
 	if err := tool.Decode(input, &args); err != nil {
 		return tool.Result{}, err
 	}
-	s, err := lookupKind(args.Kind)
+	s, err := k.kinds.lookup(args.Kind)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -245,11 +246,14 @@ func (k *kube) describe(ctx context.Context, input jsontext.Value) (tool.Result,
 	now := k.now()
 
 	var b strings.Builder
-	writeMeta(&b, s.kind, o, now)
+	if !s.mesh {
+		writeMeta(&b, s.kind, o, now)
+	}
 	s.describe(&b, o, now)
 
 	// 附上这个对象的事件。事件读不到不影响 describe 本身，写明就行；超时了就整个返回错误。
-	if s.kind != "Event" {
+	// Istio 的资源不附（见 mesh.go）：要的证据是 spec 和创建时间，不是事件。
+	if s.kind != "Event" && !s.mesh {
 		b.WriteString("Events")
 		evs, more, err := k.fetchEvents(ctx, o.GetNamespace(), s.kind, o.GetName())
 		switch {

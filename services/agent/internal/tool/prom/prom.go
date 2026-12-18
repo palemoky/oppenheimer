@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,9 @@ type Config struct {
 	Now func() time.Time
 	// Hidden 是对模型不存在的命名空间（故障注入工具），nil 时什么都不隐藏。见 tool.Hidden。
 	Hidden *tool.Hidden
+	// HiddenMetrics 是对模型不存在的指标名前缀，评测里用：新加的指标所有变体都查得到，就没有对照了。
+	// 查询里提到它就换成一条查不到东西的查询，结果里名字以它开头的序列去掉；聚合掉了名字的正则查询认不出来。
+	HiddenMetrics []string
 }
 
 // New 返回四个工具：prom_query、prom_query_range、prom_alerts、prom_rule。
@@ -48,7 +52,7 @@ func New(cfg Config) []tool.Tool {
 }
 
 func newClient(cfg Config) *client {
-	c := &client{base: strings.TrimRight(cfg.BaseURL, "/"), http: cfg.HTTP, now: cfg.Now, hidden: cfg.Hidden}
+	c := &client{base: strings.TrimRight(cfg.BaseURL, "/"), http: cfg.HTTP, now: cfg.Now, hidden: cfg.Hidden, hiddenMetrics: cfg.HiddenMetrics}
 	if c.http == nil {
 		c.http = http.DefaultClient
 	}
@@ -64,6 +68,26 @@ type client struct {
 	http   *http.Client
 	now    func() time.Time
 	hidden *tool.Hidden
+
+	hiddenMetrics []string
+}
+
+// noSeries 是一条合法、结果必然为空的查询。
+const noSeries = "vector(1) < 0"
+
+// visible 返回真正发给 Prometheus 的查询。提到了隐藏的指标时换成 noSeries 而不是报错：
+// 回答要和指标名写错时一模一样，“不允许查”等于告诉模型有这个指标。
+func (c *client) visible(query string) string {
+	if slices.ContainsFunc(c.hiddenMetrics, func(p string) bool { return strings.Contains(query, p) }) {
+		return noSeries
+	}
+	return query
+}
+
+// hides 报告一条序列是不是对模型不存在。
+func (c *client) hides(labels map[string]string) bool {
+	return c.hidden.Labels(labels) ||
+		slices.ContainsFunc(c.hiddenMetrics, func(p string) bool { return strings.HasPrefix(labels["__name__"], p) })
 }
 
 // envelope 是 Prometheus API 响应的外层。

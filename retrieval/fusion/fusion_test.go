@@ -99,7 +99,7 @@ func TestRetrieve(t *testing.T) {
 	if a.limit.Load() != 10 || b.limit.Load() != 10 {
 		t.Errorf("depth not used: %d %d", a.limit.Load(), b.limit.Load())
 	}
-	if _, err := f.Retrieve(t.Context(), retrieval.Query{Text: "q"}); !errors.Is(err, ErrBadLimit) {
+	if _, err := f.Retrieve(t.Context(), retrieval.Query{Text: "q"}); !errors.Is(err, retrieval.ErrBadLimit) {
 		t.Errorf("limit 0: %v", err)
 	}
 }

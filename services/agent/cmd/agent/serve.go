@@ -23,20 +23,27 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/retrieval"
+	"github.com/palemoky/oppenheimer/retrieval/corpus"
+	"github.com/palemoky/oppenheimer/services/agent/internal/brief"
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/knowledge"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/kube"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/loki"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/mysql"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/pprof"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool/prom"
+	"github.com/palemoky/oppenheimer/services/agent/internal/tool/tempo"
 	"github.com/palemoky/oppenheimer/services/agent/internal/trigger"
 )
 
@@ -83,8 +90,16 @@ type serveConfig struct {
 
 	prometheusURL string
 	lokiURL       string
+	tempoURL      string
 	kubeconfig    string
 	inCluster     bool
+	// kubeMeshKinds 打开 kube_get、kube_describe 对 Istio 六种资源的读取（kube.Config.Mesh）。线上默认关：
+	// ServiceAccount 的权限要先下发。评测的基础工具永远关着，打开的版本在 "istio" 组里（evalTools）。
+	kubeMeshKinds bool
+	// podStat 表示集群里部署了 podstat：概况多一节（brief.Config.PodStat）。评测里不看它，由变体的工具组决定。
+	podStat bool
+	// hiddenMetrics 见 prom.Config.HiddenMetrics。只有评测设它。
+	hiddenMetrics []string
 	// impersonate 不为空时以这个身份访问 apiserver（本机用 kubeconfig 时，让权限和集群里的 Agent 一样）。
 	impersonate string
 	// pprofNamespace、pprofPort 是 pprof_capture 能连的命名空间和 Pod 回环上的调试端口。
@@ -92,6 +107,19 @@ type serveConfig struct {
 	pprofPort      int
 	// pprofCPUWait 是同一个 Pod 的 CPU 剖析排队等多久，见 pprof.Config.CPUWait。只有 agent eval diagnose 设它。
 	pprofCPUWait time.Duration
+	// lokiMaxInFlight、lokiQueueWait 见 loki.Config。只有 agent eval diagnose 设它们。
+	lokiMaxInFlight int
+	lokiQueueWait   time.Duration
+	// tempoMaxInFlight、tempoQueueWait 见 tempo.Config。只有 agent eval diagnose 设它们。
+	tempoMaxInFlight int
+	tempoQueueWait   time.Duration
+	// mysqlInstances 是 mysql_inspect 能查的实例（名字=主机:端口,…），空的不登记。mysqlUser、mysqlPassword 是只读的诊断账号；
+	// 密码只从环境变量 MYSQL_AGENT_PASSWORD 读，不做成命令行参数（会出现在进程列表里）。
+	mysqlInstances string
+	// knowledgeDir 是文档语料的根目录（下面有 docs/runbooks 等），空的不登记 knowledge_*。knowledgeExclude 是不载入的节（逗号分隔）。
+	knowledgeDir, knowledgeExclude string
+	mysqlUser                      string
+	mysqlPassword                  string
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -268,11 +296,25 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 	hidden := tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)
 	var tools []tool.Tool
 	if cfg.prometheusURL != "" {
-		tools = append(tools, prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: client, Hidden: hidden})...)
+		tools = append(tools, prom.New(prom.Config{BaseURL: cfg.prometheusURL, HTTP: client, Hidden: hidden, HiddenMetrics: cfg.hiddenMetrics})...)
 	}
 	if cfg.lokiURL != "" {
-		tools = append(tools, loki.New(loki.Config{BaseURL: cfg.lokiURL, HTTP: client, Hidden: hidden})...)
+		tools = append(tools, loki.New(loki.Config{
+			BaseURL: cfg.lokiURL, HTTP: client, Hidden: hidden,
+			MaxInFlight: cfg.lokiMaxInFlight, QueueWait: cfg.lokiQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
+		})...)
 	}
+	tools = append(tools, tempoTools(cfg, client, hidden)...)
+	mt, err := mysqlTools(cfg)
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, mt...)
+	kt, _, err := knowledgeTools(cfg)
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, kt...)
 	kubeCfg, err := kubeConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -282,7 +324,11 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes client: %w", err)
 		}
-		tools = append(tools, kube.New(kube.Config{Client: cs, Hidden: hidden})...)
+		dyn, err := dynamic.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes dynamic client: %w", err)
+		}
+		tools = append(tools, kube.New(kube.Config{Client: cs, Dynamic: dyn, Mesh: cfg.kubeMeshKinds, Hidden: hidden})...)
 		tools = append(tools, pprof.New(pprof.Config{
 			Pods:      cs,
 			Forwarder: pprof.NewKubeForwarder(kubeCfg, cs),
@@ -293,6 +339,86 @@ func buildTools(cfg serveConfig, logger *slog.Logger) (*tool.Registry, error) {
 		}))
 	}
 	return tool.NewRegistry(tools...)
+}
+
+// tempoTools 返回 tempo_* 两个工具，没有给地址时返回 nil。线上（serve、agent tool）跟着别的工具一起登记；
+// 评测里它们是可选的工具组（eval.PrepareConfig.Groups），不在基础工具里，见 evalTools。
+func tempoTools(cfg serveConfig, client *http.Client, hidden *tool.Hidden) []tool.Tool {
+	if cfg.tempoURL == "" {
+		return nil
+	}
+	return tempo.New(tempo.Config{
+		BaseURL: cfg.tempoURL, HTTP: client, Hidden: hidden,
+		MaxInFlight: cfg.tempoMaxInFlight, QueueWait: cfg.tempoQueueWait, RequestTimeout: cfg.limits.ToolTimeout,
+	})
+}
+
+// knowledgeTools 返回 knowledge_* 两个工具和它们载入的文档，没有给目录时返回 nil。线上跟着别的工具一起登记；
+// 评测里它们是可选的工具组，文档还要先过 checkNoAnswers，见 evalTools。
+func knowledgeTools(cfg serveConfig) ([]tool.Tool, []retrieval.Document, error) {
+	if cfg.knowledgeDir == "" {
+		return nil, nil, nil
+	}
+	var exclude []string
+	for h := range strings.SplitSeq(cfg.knowledgeExclude, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			exclude = append(exclude, h)
+		}
+	}
+	docs, err := corpus.Load(cfg.knowledgeDir, corpus.Options{ExcludeHeadings: exclude})
+	if err != nil {
+		return nil, nil, fmt.Errorf("-knowledge-dir: %w", err)
+	}
+	tools, err := knowledge.New(docs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("-knowledge-dir: %w", err)
+	}
+	return tools, docs, nil
+}
+
+// mysqlPasswordEnv 是诊断账号的密码所在的环境变量。
+const mysqlPasswordEnv = "MYSQL_AGENT_PASSWORD" //nolint:gosec // G101：这是环境变量的名字，不是密码
+
+// mysqlTools 返回 mysql_inspect，没有给实例时返回 nil。给了实例没有密码是配置错误。线上（serve、agent tool）跟着别的工具一起登记；
+// 评测里它是可选的工具组，不在基础工具里，见 evalTools。连接是懒的：实例连不上不挡启动。
+// 连接池跟着进程走，不单独关：serve 和 agent tool 退出时进程就结束了。
+func mysqlTools(cfg serveConfig) ([]tool.Tool, error) {
+	instances, err := mysql.ParseInstances(cfg.mysqlInstances)
+	if err != nil {
+		return nil, fmt.Errorf("-mysql-instances: %w", err)
+	}
+	if len(instances) == 0 {
+		return nil, nil
+	}
+	if cfg.mysqlPassword == "" {
+		return nil, fmt.Errorf("-mysql-instances is set but $%s is empty: mysql_inspect needs the password of the read-only account %q", mysqlPasswordEnv, cfg.mysqlUser)
+	}
+	return mysql.New(mysql.Config{Instances: instances, User: cfg.mysqlUser, Password: cfg.mysqlPassword})
+}
+
+// buildBrief 返回查概况的函数（loop.Runner.Brief）；没有给 Prometheus 的地址时返回 nil。
+// 没有给 Kubernetes 的连接方式时概况里少“最近的变更”那一节。
+func buildBrief(cfg serveConfig) (func(context.Context) []loop.BriefSection, error) {
+	if cfg.prometheusURL == "" {
+		return nil, nil
+	}
+	bc := brief.Config{
+		Prom:      prom.Config{BaseURL: cfg.prometheusURL, HTTP: &http.Client{}, Hidden: tool.NewHidden(cfg.hiddenNamespaces, cfg.hiddenAPIGroups)},
+		Namespace: cfg.pprofNamespace,
+		PodStat:   cfg.podStat,
+	}
+	kubeCfg, err := kubeConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if kubeCfg != nil {
+		cs, err := kubernetes.NewForConfig(kubeCfg)
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		bc.Kube = cs
+	}
+	return brief.New(bc), nil
 }
 
 // kubeConfig 返回连 apiserver 的配置；两种方式都没有给时返回 nil（不登记 kube_* 工具）。

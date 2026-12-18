@@ -11,7 +11,7 @@ import (
 
 func docs() []retrieval.Document {
 	return []retrieval.Document{
-		{Kind: retrieval.KindRunbook, Source: "a.md", Title: "A", Chunks: []retrieval.Chunk{
+		{Kind: retrieval.KindRunbook, Source: "a.md", Title: "A", Meta: map[string]string{"alerts": "X"}, Chunks: []retrieval.Chunk{
 			{Ord: 0, Heading: "h1", Body: "alpha beta"},
 			{Ord: 1, Heading: "h2", Body: "alpha gamma gamma"},
 		}},
@@ -127,9 +127,12 @@ func TestFilters(t *testing.T) {
 			if h.ChunkID != 0 || h.Title == "" || h.Body == "" {
 				t.Errorf("%s: hit = %+v", c.name, h)
 			}
+			if want := map[string]string{"a.md": "X"}[h.Source]; h.Meta["alerts"] != want {
+				t.Errorf("%s: %s meta = %v", c.name, h.Source, h.Meta)
+			}
 		}
 	}
-	if _, err := idx.Retrieve(ctx, retrieval.Query{Text: "alpha"}); !errors.Is(err, ErrBadLimit) {
+	if _, err := idx.Retrieve(ctx, retrieval.Query{Text: "alpha"}); !errors.Is(err, retrieval.ErrBadLimit) {
 		t.Errorf("limit 0: %v", err)
 	}
 	if New(nil).Len() != 0 {

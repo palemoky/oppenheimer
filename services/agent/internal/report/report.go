@@ -117,9 +117,12 @@ type Step struct {
 	Text string
 	// Failed 表示这一步出错了；出错的步骤不能当证据。
 	Failed bool
+	// Reference 表示这一步读的是文档，不是观测；一条证据不能只靠它（见 tool.Result.Reference）。
+	Reference bool
 }
 
-// Validate 核对报告能不能溯源：有证据，每条证据至少引用一步，引用的步骤都存在并且没有失败。
+// Validate 核对报告能不能溯源：有证据，每条证据至少引用一步，引用的步骤都存在并且没有失败，
+// 而且不全是文档。
 // 返回的错误是写给模型看的（它会据此改一次）。
 func (r *Report) Validate(steps map[string]Step) error {
 	var problems []string
@@ -151,6 +154,10 @@ func (r *Report) Validate(steps map[string]Step) error {
 	}
 	for i, e := range r.Evidence {
 		check(fmt.Sprintf("evidence[%d]", i), e.Steps, true)
+		if onlyReference(e.Steps, steps) {
+			problems = append(problems, fmt.Sprintf("evidence[%d] cites only documentation (%s): a document says what is generally true, not what is happening now; "+
+				"also cite a step that observed it in the system, or drop the claim", i, strings.Join(e.Steps, ", ")))
+		}
 	}
 	for i, ro := range r.RuledOut {
 		// 排除一个猜测可以是推理出来的，不强制要求步骤；但引用了就得是真的。
@@ -160,6 +167,11 @@ func (r *Report) Validate(steps map[string]Step) error {
 		return errors.New("report rejected: " + strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// onlyReference 报告 cited 是不是非空、并且每一步都是读文档。不存在的步骤不算文档，它有自己的错误。
+func onlyReference(cited []string, steps map[string]Step) bool {
+	return len(cited) > 0 && !slices.ContainsFunc(cited, func(id string) bool { return !steps[id].Reference })
 }
 
 // Stats 是渲染在报告末尾的运行统计。

@@ -59,12 +59,12 @@ func (t *queryTool) Call(ctx context.Context, input jsontext.Value) (tool.Result
 	if err != nil {
 		return tool.Result{}, err
 	}
-	resp, err := t.c.get(ctx, "/api/v1/query", url.Values{"query": {a.Query}, "time": {unixParam(at)}})
+	resp, err := t.c.get(ctx, "/api/v1/query", url.Values{"query": {t.c.visible(a.Query)}, "time": {unixParam(at)}})
 	if err != nil {
 		return tool.Result{}, err
 	}
 	var b strings.Builder
-	if err := formatData(&b, resp.data, "at "+at.UTC().Format(time.RFC3339), t.c.hidden); err != nil {
+	if err := formatData(&b, resp.data, "at "+at.UTC().Format(time.RFC3339), t.c.hides); err != nil {
 		return tool.Result{}, err
 	}
 	appendNotes(&b, resp.notes)
@@ -135,7 +135,7 @@ func (t *rangeTool) Call(ctx context.Context, input jsontext.Value) (tool.Result
 	}
 
 	q := url.Values{
-		"query": {a.Query},
+		"query": {t.c.visible(a.Query)},
 		"start": {unixParam(start)},
 		"end":   {unixParam(end)},
 		"step":  {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)},
@@ -146,7 +146,7 @@ func (t *rangeTool) Call(ctx context.Context, input jsontext.Value) (tool.Result
 	}
 	var b strings.Builder
 	header := fmt.Sprintf("from %s to %s, %s", start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), stepNote)
-	if err := formatData(&b, resp.data, header, t.c.hidden); err != nil {
+	if err := formatData(&b, resp.data, header, t.c.hides); err != nil {
 		return tool.Result{}, err
 	}
 	appendNotes(&b, resp.notes)
@@ -246,8 +246,8 @@ func (p *point) float() float64 {
 }
 
 // formatData 按结果的类型写出给模型看的文本。header 说明查的时间（即时查询的时刻或范围查询的区间）。
-// 标签指着隐藏的命名空间的序列当它不存在（tool.Hidden）；聚合掉了命名空间标签的结果认不出来，照常给。
-func formatData(b *strings.Builder, data jsontext.Value, header string, hidden *tool.Hidden) error {
+// hides 为真的序列当它不存在（client.hides）；聚合掉了命名空间标签的结果认不出来，照常给。
+func formatData(b *strings.Builder, data jsontext.Value, header string, hides func(map[string]string) bool) error {
 	var d queryData
 	if err := json.Unmarshal(data, &d); err != nil {
 		return fmt.Errorf("cannot parse the Prometheus query result: %w", err)
@@ -272,7 +272,7 @@ func formatData(b *strings.Builder, data jsontext.Value, header string, hidden *
 	if err := json.Unmarshal(d.Result, &ss); err != nil {
 		return fmt.Errorf("cannot parse the Prometheus %s result: %w", d.ResultType, err)
 	}
-	ss = slices.DeleteFunc(ss, func(s series) bool { return hidden.Labels(s.Metric) })
+	ss = slices.DeleteFunc(ss, func(s series) bool { return hides(s.Metric) })
 	if len(ss) == 0 {
 		fmt.Fprintf(b, "%s %s: %s\n", d.ResultType, header, emptyText)
 		return nil

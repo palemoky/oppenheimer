@@ -10,7 +10,14 @@
 // 这个包只有类型和接口，不依赖任何后端。
 package retrieval
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrBadLimit 表示 Query.Limit 不大于 0。各个 Retriever 都返回（包装）它，调用方用 errors.Is 认一种错误就够了，
+// 不用知道背后是哪一个实现。
+var ErrBadLimit = errors.New("retrieval: query limit must be positive")
 
 // Kind 是内容的类型。
 type Kind string
@@ -66,7 +73,7 @@ type Query struct {
 	Text string
 	// Kinds 限定内容的类型，空的是全部。
 	Kinds []Kind
-	// Limit 是最多返回几块，必须大于 0。
+	// Limit 是最多返回几块，必须大于 0，否则返回 ErrBadLimit。
 	Limit int
 	// ExcludeHeadings 里的节不参与检索，ExcludeSources 里的文档不参与检索。
 	ExcludeHeadings []string
@@ -84,6 +91,9 @@ type Hit struct {
 	Heading string
 	Ord     int
 	Body    string
+	// Meta 是这块所在文档的属性（Document.Meta），例如 runbook 覆盖的告警。只读：
+	// 进程内的实现（BM25）返回的是和索引共用的同一个 map，改了它就改了索引里所有同一篇文档的块。
+	Meta map[string]string
 	// Score 越大越相关。它的含义由 Retriever 定，只能在同一次结果里比大小，
 	// 不同 Retriever 的分数不能直接比，也不能直接相加（所以融合按名次做）。
 	Score float64

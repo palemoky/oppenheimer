@@ -18,6 +18,9 @@ metadata:
 # 只读的边界就划在这里：Agent 的 Kubernetes 查询工具只能 get、list、watch。
 # 故意不给：secrets、configmaps（里面可能有密钥和配置）、pods/exec、任何写动词、通配符。
 # pods/log 只给 get（读日志）。services/agent/deploy_test.go 核对这些规则，改这里要同步想一想为什么。
+# Istio 的六种流量和安全配置（VirtualService、DestinationRule、Sidecar、EnvoyFilter、PeerAuthentication、
+# AuthorizationPolicy）也只读：超时、重试、摘除、并发上限、mTLS、故障过滤器都在这些 CRD 里，Agent 看不到就查不出
+# “几分钟前有人加了一条流量配置”这一类原因。工具里要打开 -kube-mesh-kinds（KUBE_MESH_KINDS）才读它们。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -46,6 +49,12 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: [events.k8s.io]
     resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.istio.io]
+    resources: [virtualservices, destinationrules, sidecars, envoyfilters]
+    verbs: [get, list, watch]
+  - apiGroups: [security.istio.io]
+    resources: [peerauthentications, authorizationpolicies]
     verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

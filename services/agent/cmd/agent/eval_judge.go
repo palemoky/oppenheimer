@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 // judgeFlags 是两个子命令共有的参数。
 type judgeFlags struct {
 	scenariosDir string
+	controlsDir  string
 	provider     string
 	model        string
 	effort       string
@@ -37,6 +37,7 @@ type judgeFlags struct {
 
 func (f *judgeFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.scenariosDir, "scenarios-dir", "chaos/scenarios", "directory with <id>/truth.md")
+	fs.StringVar(&f.controlsDir, "controls-dir", judge.DefaultControlsDir, "directory with <id>/truth.md of the control scenarios (cNNN, no fault injected)")
 	fs.StringVar(&f.provider, "provider", llm.ProviderDeepSeek, "model backend of the judge: "+strings.Join(llm.Providers(), ", "))
 	fs.StringVar(&f.model, "model", "", "model id of the judge (default: the provider's default)")
 	fs.StringVar(&f.effort, "effort", "high", "thinking effort of the judge")
@@ -122,7 +123,7 @@ type job struct {
 }
 
 // gradeAll 并发判一批，返回每个 job 的结果（和 jobs 一一对应；失败的那一项 err 不为 nil）。
-func gradeAll(ctx context.Context, g *grader, scenariosDir string, jobs []job, concurrency int, stderr io.Writer) ([]judge.File, []error) {
+func gradeAll(ctx context.Context, g *grader, dirs judge.TruthDirs, jobs []job, concurrency int, stderr io.Writer) ([]judge.File, []error) {
 	files := make([]judge.File, len(jobs))
 	errs := make([]error, len(jobs))
 	truths := make(map[string]judge.Truth)
@@ -130,7 +131,7 @@ func gradeAll(ctx context.Context, g *grader, scenariosDir string, jobs []job, c
 		if _, ok := truths[j.scenario]; ok {
 			continue
 		}
-		t, err := judge.LoadTruth(scenariosDir, j.scenario)
+		t, err := judge.LoadTruth(dirs, j.scenario)
 		if err != nil {
 			errs[i] = err
 			continue
@@ -164,8 +165,6 @@ func gradeAll(ctx context.Context, g *grader, scenariosDir string, jobs []job, c
 	return files, errs
 }
 
-var scenarioDirName = regexp.MustCompile(`^s[0-9]{3}$`)
-
 // evalJudgeCmd 给一轮评测里每个参赛者的报告判分，写到它的运行目录下的 verdict.json。
 func evalJudgeCmd(args []string, stdout, stderr io.Writer) int {
 	var f judgeFlags
@@ -187,7 +186,7 @@ func evalJudgeCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	// 布局：<pass>/<场景>/<变体>-<第几遍>/report.json。场景目录按名字认，改过名留着的旧目录（.old-…）不算。
+	// 布局：<pass>/<场景>/<变体>-<第几遍>/report.json。场景目录按名字认（故障场景 sNNN、对照场景 cNNN），改过名留着的旧目录（.old-…）不算。
 	var jobs []job
 	var noReport, kept int
 	scenarios, err := os.ReadDir(passDir)
@@ -196,7 +195,7 @@ func evalJudgeCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for _, s := range scenarios {
-		if !s.IsDir() || !scenarioDirName.MatchString(s.Name()) {
+		if !s.IsDir() || !judge.ValidID(s.Name()) {
 			continue
 		}
 		runs, err := os.ReadDir(filepath.Join(passDir, s.Name()))
@@ -236,7 +235,7 @@ func evalJudgeCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	_, errs := gradeAll(ctx, g, f.scenariosDir, jobs, f.concurrency, stderr)
+	_, errs := gradeAll(ctx, g, judge.TruthDirs{Scenarios: f.scenariosDir, Controls: f.controlsDir}, jobs, f.concurrency, stderr)
 	failed := 0
 	for _, err := range errs {
 		if err != nil {
@@ -310,7 +309,7 @@ func evalAgreeCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		files, errs := gradeAll(ctx, g, f.scenariosDir, jobs, f.concurrency, stderr)
+		files, errs := gradeAll(ctx, g, judge.TruthDirs{Scenarios: f.scenariosDir, Controls: f.controlsDir}, jobs, f.concurrency, stderr)
 		for k, s := range slots {
 			if errs[k] == nil {
 				verdicts[s.label][s.n] = files[k].Verdict.RootCause

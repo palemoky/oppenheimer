@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,6 +118,9 @@ func (t *queryTool) Call(ctx context.Context, input jsontext.Value) (tool.Result
 	logql := strings.TrimSpace(args.LogQL)
 	if logql == "" {
 		return tool.Result{}, errors.New(`logql is required, e.g. {app="order"} |= "error"`)
+	}
+	if err := checkUnwrap(logql); err != nil {
+		return tool.Result{}, err
 	}
 	info := queryInfo{limit: args.Limit, backward: true}
 	switch args.Direction {
@@ -586,4 +590,24 @@ func formatMatrix(raw []series, info queryInfo) (string, error) {
 
 func fmtValue(v float64) string {
 	return strconv.FormatFloat(v, 'g', 4, 64)
+}
+
+// unwrap 的区间聚合不带分组时，解析器（json、logfmt）从每一行提出来的标签都留在序列上，每一行日志成了一条序列：
+// Loki 要先把它们全建出来才发现超过了序列数上限。2026-12-06 实测，对 gateway 五分钟的日志做一次这样的
+// quantile_over_time，Loki 的内存从 0.5 GiB 涨到 2.7 GiB，10 秒后以“序列数超限”失败；评测时两条并发就把它
+// 撑到被 OOM 杀掉（设计 6b 的 5.2）。带上分组（或者 unwrap 之前用 keep 只留几个标签）只涨 0.3 GiB。
+// Loki 自己没有能挡住它的限额（按字节的那个管不到），所以在这里不发出去。
+var (
+	unwrapRe        = regexp.MustCompile(`\|\s*unwrap\s`)
+	unwrapGroupedRe = regexp.MustCompile(`\]\s*(offset\s+\S+\s*)?\)\s*(by|without)\s*\(`)
+	keepStageRe     = regexp.MustCompile(`\|\s*keep\s`)
+)
+
+func checkUnwrap(logql string) error {
+	if !unwrapRe.MatchString(logql) || unwrapGroupedRe.MatchString(logql) || keepStageRe.MatchString(logql) {
+		return nil
+	}
+	return errors.New(`this query was not run: an unwrap aggregation without a grouping turns every log line into its own series and exhausts the Loki server's memory. ` +
+		`Put the grouping right after the range aggregation, e.g. quantile_over_time(0.99, {app="order"} | json | unwrap duration [5m]) by (service_name), ` +
+		`or keep only a few labels before unwrap (| keep service_name | unwrap duration)`)
 }

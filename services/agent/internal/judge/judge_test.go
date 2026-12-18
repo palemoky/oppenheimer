@@ -261,7 +261,7 @@ func TestFilesRoundTripAndLabels(t *testing.T) {
 		t.Error("a verdict judged with another prompt must not count as current")
 	}
 
-	if _, err := LoadTruth(dir, "../etc"); err == nil {
+	if _, err := LoadTruth(TruthDirs{Scenarios: dir, Controls: dir}, "../etc"); err == nil {
 		t.Error("LoadTruth must reject an id that is not sNNN")
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "s999"), 0o755); err != nil {
@@ -270,7 +270,7 @@ func TestFilesRoundTripAndLabels(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "s999", "truth.md"), []byte(truthMD), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if loaded, err := LoadTruth(dir, "s999"); err != nil || len(loaded.Evidence) != 3 {
+	if loaded, err := LoadTruth(TruthDirs{Scenarios: dir}, "s999"); err != nil || len(loaded.Evidence) != 3 {
 		t.Errorf("LoadTruth = %+v, %v", loaded, err)
 	}
 	if _, err := LoadReport(filepath.Join(dir, "missing.json")); !errors.Is(err, os.ErrNotExist) {

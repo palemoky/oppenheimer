@@ -430,8 +430,8 @@ agent-eval-build: ## 构建评测用的 agent 二进制到 tmp/agent-eval/agent�
 	@scripts/cluster/agent-eval.sh build
 
 .PHONY: agent-eval
-agent-eval: ## 一轮诊断评测：make agent-eval PASS=<名字> VARIANTS=<变体清单.json> SCENARIOS="s001 s002"；对每个场景依次注入、等、让各变体并发诊断、恢复（输出在 chaos/eval/runs/<名字>/）；高峰价时段（UTC 工作日 01-04、06-10）拒绝，FORCE_PEAK=1 放行；SKIP_WARMUP=1 透传；REDO=1 重做已完成的场景；DRY_RUN=1 不连集群，只做静态检查并打印将要做什么
-	@scripts/cluster/agent-eval.sh run --pass "$(PASS)" --variants "$(VARIANTS)" $(if $(SKIP_WARMUP),--skip-warmup) $(if $(FORCE_PEAK),--force-peak) $(if $(REDO),--redo) $(if $(DRY_RUN),--dry-run) $(SCENARIOS)
+agent-eval: ## 一轮诊断评测：make agent-eval PASS=<名字> VARIANTS=<变体清单.json> SCENARIOS="s001 s002"；对每个场景依次注入、等、让各变体并发诊断、恢复（输出在 chaos/eval/runs/<名字>/）；高峰价时段（UTC 工作日 01-04、06-10）拒绝，FORCE_PEAK=1 放行；SKIP_WARMUP=1 透传；SKIP_GATE=1 不做注入前的告警闸（e2e 没有告警规则时用）；REDO=1 重做已完成的场景；DRY_RUN=1 不连集群，只做静态检查并打印将要做什么
+	@scripts/cluster/agent-eval.sh run --pass "$(PASS)" --variants "$(VARIANTS)" $(if $(SKIP_WARMUP),--skip-warmup) $(if $(FORCE_PEAK),--force-peak) $(if $(SKIP_GATE),--skip-gate) $(if $(REDO),--redo) $(if $(DRY_RUN),--dry-run) $(SCENARIOS)
 
 .PHONY: agent-eval-status
 agent-eval-status: ## 一轮评测里每个场景做到哪一步：make agent-eval-status PASS=<名字>（只打印编号和状态）

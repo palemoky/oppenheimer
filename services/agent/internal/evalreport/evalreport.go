@@ -5,6 +5,7 @@
 package evalreport
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -12,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -46,15 +46,59 @@ type Row struct {
 	EvidenceCovered, EvidenceTotal int
 	// FaultActive 是交报告时故障还在不在；不知道时为 nil。
 	FaultActive *bool
+	// Control 表示对照场景（cNNN，不注入故障）：它的 hit 是“正确地说了没有故障”。
+	// 对照场景不进按故障场景算的表，见 Write。
+	Control bool
+	// Residual 是注入前一刻还有哪类残留告警（ResidualNone 等）；场景目录里没有 residual.json 时为空。
+	Residual string
+}
+
+// 残留告警的分组，见 residualGroup。
+const (
+	// ResidualNone 是注入前一刻除 Watchdog 以外没有 firing 或 pending 的告警。
+	ResidualNone = "none"
+	// ResidualSlowBurn 是残留的全是慢速燃烧的告警：上一个场景留下的长窗口告警，往往还要响很久，和这次的故障无关。
+	ResidualSlowBurn = "slow burn only"
+	// ResidualOther 是有别的残留告警：上一个场景可能没恢复干净，这次的诊断会被它带偏。
+	ResidualOther = "other"
+	// residualUnknown 是有的场景有 residual.json、这个场景没有时的分组。
+	residualUnknown = "unknown"
+)
+
+// ResidualFile 是编排脚本在每个场景目录里写的 residual.json（可选）：注入前一刻的残留告警。
+type ResidualFile struct {
+	CheckedAt     time.Time `json:"checked_at"`
+	WaitedSeconds int       `json:"waited_seconds"`
+	Clean         bool      `json:"clean"`
+	// Alerts 是除 Watchdog 以外还在 firing 或 pending 的告警，可以为空。
+	Alerts []ResidualAlert `json:"alerts"`
+}
+
+// ResidualAlert 是一条残留告警。
+type ResidualAlert struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// Burn 是多窗口燃烧率告警的快慢（fast、slow），别的告警为空。
+	Burn string `json:"burn"`
+}
+
+// residualGroup 把残留告警归成三组。只按告警分组，不看 clean：clean 是编排脚本自己的判断，口径可能会变。
+func residualGroup(f ResidualFile) string {
+	switch {
+	case len(f.Alerts) == 0:
+		return ResidualNone
+	case !slices.ContainsFunc(f.Alerts, func(a ResidualAlert) bool { return a.Burn != "slow" }):
+		return ResidualSlowBurn
+	}
+	return ResidualOther
 }
 
 // Hit 报告这次运行是不是命中。
 func (r Row) Hit() bool { return r.Class == judge.Hit }
 
-var scenarioDir = regexp.MustCompile(`^s[0-9]{3}$`)
-
 // Load 读一轮评测。warnings 是不致命的问题：交了报告但没有按现在的口径判过的运行（不计入，要先 agent eval judge）、
 // 场景目录里没有 diagnose.json 的（那个场景没有诊断成）。
+// 对照场景（cNNN）没有 scenario.yaml，它的 Risk、Category 为空。
 func Load(passDir, scenariosDir string) (rows []Row, warnings []string, err error) {
 	entries, err := os.ReadDir(passDir)
 	if err != nil {
@@ -62,7 +106,7 @@ func Load(passDir, scenariosDir string) (rows []Row, warnings []string, err erro
 	}
 	for _, e := range entries {
 		id := e.Name()
-		if !e.IsDir() || !scenarioDir.MatchString(id) {
+		if !e.IsDir() || !judge.ValidID(id) {
 			continue
 		}
 		dir := filepath.Join(passDir, id)
@@ -78,9 +122,21 @@ func Load(passDir, scenariosDir string) (rows []Row, warnings []string, err erro
 		if err != nil {
 			return nil, nil, err
 		}
-		risk, category, err := scenarioMeta(filepath.Join(scenariosDir, id, "scenario.yaml"))
-		if err != nil {
+		control := judge.IsControl(id)
+		var risk, category string
+		if !control {
+			if risk, category, err = scenarioMeta(filepath.Join(scenariosDir, id, "scenario.yaml")); err != nil {
+				return nil, nil, err
+			}
+		}
+		var residual string
+		var rf ResidualFile
+		switch err := readJSON(filepath.Join(dir, "residual.json"), &rf); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
 			return nil, nil, err
+		default:
+			residual = residualGroup(rf)
 		}
 		for _, r := range sum.Runs {
 			if r.Outcome == eval.OutcomeSkipped || r.Outcome == eval.OutcomeRecordError {
@@ -91,6 +147,7 @@ func Load(passDir, scenariosDir string) (rows []Row, warnings []string, err erro
 				Scenario: id, Variant: r.Variant, Repeat: r.Repeat, Risk: risk, Category: category, Source: tr.Source,
 				Outcome: r.Outcome, LimitHit: r.LimitHit, Turns: r.Turns, ToolCalls: r.ToolCalls, CostUSD: r.CostUSD,
 				Duration: time.Duration(r.DurationMS) * time.Millisecond, FaultActive: r.FaultActiveAtEnd,
+				Control: control, Residual: residual,
 			}
 			runDir := filepath.Join(dir, r.Dir)
 			var rs runlog.Summary
@@ -151,11 +208,21 @@ func scenarioMeta(path string) (risk, category string, err error) {
 }
 
 // Write 打印汇总（Markdown）。
-func Write(w io.Writer, rows []Row, warnings []string) error {
+//
+// 对照场景（Row.Control）只出现在最后单独的一节：其余的表和成对比较的口径是“开发集的 N 个故障场景”，
+// 加不加对照场景不能改变它们的数。
+func Write(w io.Writer, all []Row, warnings []string) error {
 	var b strings.Builder
+	rows := filter(all, func(r Row) bool { return !r.Control })
+	controls := filter(all, func(r Row) bool { return r.Control })
 	variants := distinct(rows, func(r Row) string { return r.Variant })
 	scenarios := distinct(rows, func(r Row) string { return r.Scenario })
-	fmt.Fprintf(&b, "judge %s, %d scenarios, %d runs, %d variants\n\n", judge.Version, len(scenarios), len(rows), len(variants))
+	fmt.Fprintf(&b, "judge %s, %d scenarios, %d runs, %d variants", judge.Version, len(scenarios), len(rows), len(variants))
+	if len(controls) > 0 {
+		fmt.Fprintf(&b, " (plus %d control scenarios, %d runs, reported separately)",
+			len(distinct(controls, func(r Row) string { return r.Scenario })), len(controls))
+	}
+	b.WriteString("\n\n")
 
 	b.WriteString("## By variant\n\n")
 	b.WriteString("| variant | runs | hit | 95% CI (runs) | hit or partial | scenarios mostly hit | 95% CI (scenarios) | truncated | no report | unverified | turns p50/p90 | tool calls p50/p90 | duration p50/p90 | cost per run | key evidence covered |\n")
@@ -190,7 +257,7 @@ func Write(w io.Writer, rows []Row, warnings []string) error {
 	b.WriteString("\nThe interval over runs treats the repeats of one scenario as independent, which they are not, so it is too narrow; " +
 		"the interval over scenarios (a scenario counts when at least half of its repeats hit) is the honest one.\n")
 
-	for _, dim := range []struct {
+	dims := []struct {
 		title string
 		key   func(Row) string
 	}{
@@ -207,7 +274,15 @@ func Write(w io.Writer, rows []Row, warnings []string) error {
 			}
 			return "ended"
 		}},
-	} {
+	}
+	// 残留告警：只有编排脚本写了 residual.json 的轮次才有。
+	if slices.ContainsFunc(rows, func(r Row) bool { return r.Residual != "" }) {
+		dims = append(dims, struct {
+			title string
+			key   func(Row) string
+		}{"residual alerts at injection", func(r Row) string { return cmp.Or(r.Residual, residualUnknown) }})
+	}
+	for _, dim := range dims {
 		fmt.Fprintf(&b, "\n## Hit rate by %s\n\n| %s |", dim.title, dim.title)
 		for _, v := range variants {
 			fmt.Fprintf(&b, " %s |", v)
@@ -233,14 +308,20 @@ func Write(w io.Writer, rows []Row, warnings []string) error {
 
 	if len(variants) > 1 {
 		b.WriteString("\n## Variants compared scenario by scenario\n\n" +
-			"A scenario is a win for the variant with more hits among its repeats; ties are left out. p is the two-sided sign test.\n\n" +
-			"| pair | first wins | second wins | ties | p |\n|---|---|---|---|---|\n")
+			"A scenario is a win for the variant with more hits among its repeats; ties are left out. p is the two-sided sign test. " +
+			"The sign test only counts who won each scenario, so 3 to 0 and 2 to 1 weigh the same; " +
+			"the paired permutation test also weighs by how much: it takes the per-scenario differences in hits (first minus second), " +
+			"and its p is the share of the ways to flip their signs whose absolute sum is at least the observed one.\n\n" +
+			"| pair | first wins | second wins | ties | p | hit difference (sum) | permutation p |\n|---|---|---|---|---|---|---|\n")
 		for i, x := range variants {
 			for _, y := range variants[i+1:] {
-				var wx, wy, ties int
+				var wx, wy, ties, sum int
+				var diffs []int
 				for _, s := range scenarios {
 					hx := count(rows, func(r Row) bool { return r.Scenario == s && r.Variant == x && r.Hit() })
 					hy := count(rows, func(r Row) bool { return r.Scenario == s && r.Variant == y && r.Hit() })
+					diffs = append(diffs, hx-hy)
+					sum += hx - hy
 					switch {
 					case hx > hy:
 						wx++
@@ -251,13 +332,19 @@ func Write(w io.Writer, rows []Row, warnings []string) error {
 					}
 				}
 				p := evalstat.SignTest(wx, wy)
-				verdict := "no difference shown"
-				if p < 0.05 {
-					verdict = "differs"
+				pp, exact := evalstat.PairedPermutation(diffs)
+				method := ""
+				if !exact {
+					method = ", Monte Carlo"
 				}
-				fmt.Fprintf(&b, "| %s vs %s | %d | %d | %d | %.3f (%s) |\n", x, y, wx, wy, ties, p, verdict)
+				fmt.Fprintf(&b, "| %s vs %s | %d | %d | %d | %.3f (%s) | %+d | %.3f (%s%s) |\n",
+					x, y, wx, wy, ties, p, verdict(p), sum, pp, verdict(pp), method)
 			}
 		}
+	}
+
+	if len(controls) > 0 {
+		writeControls(&b, controls)
 	}
 
 	if len(warnings) > 0 {
@@ -270,6 +357,35 @@ func Write(w io.Writer, rows []Row, warnings []string) error {
 		return fmt.Errorf("write report: %w", err)
 	}
 	return nil
+}
+
+// verdict 是 p 值旁边的标注：双侧 0.05。
+func verdict(p float64) string {
+	if p < 0.05 {
+		return "differs"
+	}
+	return "no difference shown"
+}
+
+// writeControls 写对照场景那一节：每个变体一行，各类判法的数。对照场景里 hit 是“正确地说了没有故障”，
+// 其余的是在没有故障的系统里报了一个根因（或者没给结论），看的是误报。
+func writeControls(b *strings.Builder, controls []Row) {
+	b.WriteString("\n## Controls (no fault injected)\n\n" +
+		"No fault was injected in these scenarios; a hit means the report correctly said nothing is wrong. " +
+		"They are not part of any table above.\n\n| variant | runs | hit |")
+	others := slices.DeleteFunc(slices.Clone(judge.Classes), func(c string) bool { return c == judge.Hit })
+	for _, c := range others {
+		fmt.Fprintf(b, " %s |", c)
+	}
+	b.WriteString("\n|---|---|---|" + strings.Repeat("---|", len(others)) + "\n")
+	for _, v := range distinct(controls, func(r Row) string { return r.Variant }) {
+		rs := filter(controls, func(r Row) bool { return r.Variant == v })
+		fmt.Fprintf(b, "| %s | %d | %s |", v, len(rs), pct(count(rs, Row.Hit), len(rs)))
+		for _, c := range others {
+			fmt.Fprintf(b, " %d |", count(rs, func(r Row) bool { return r.Class == c }))
+		}
+		b.WriteString("\n")
+	}
 }
 
 // mostlyHit 返回“至少一半的遍数命中”的场景数和场景总数。

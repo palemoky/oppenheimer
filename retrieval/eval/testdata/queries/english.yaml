@@ -1,0 +1,207 @@
+# D 类：英文。从 symptoms.yaml 里取 30 条改写成诊断 Agent 会用的英文（它用英文工作，语料是中文），编号后三位对应 b- 的那一条。
+# 主会话 2026-12-16 写的。只写英文时 BM25 明显变差，见 docs/notes/6b-retrieval.md 的最后一节；改分词时看这一组有没有变好。
+- id: en-001
+  type: english
+  author: agent
+  query: "payment succeeded but order stays pending payment"
+  relevant:
+    - source: docs/runbooks/outbox.md
+    - source: docs/runbooks/payment-backlog.md
+    - source: docs/runbooks/slo-order-payment-delay.md
+    - source: docs/runbooks/payment-totals.md
+    - source: docs/runbooks/consumer-blocked.md
+- id: en-002
+  type: english
+  author: agent
+  query: "order accepted with an order id but later the order does not exist"
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: en-004
+  type: english
+  author: agent
+  query: "order create latency high without errors"
+  relevant:
+    - source: docs/runbooks/slo-order-create-latency.md
+    - source: docs/runbooks/node-resources.md
+- id: en-006
+  type: english
+  author: agent
+  query: "order create returns many 5xx errors"
+  relevant:
+    - source: docs/runbooks/slo-order-create-availability.md
+    - source: docs/runbooks/ingress-gateway-5xx.md
+- id: en-008
+  type: english
+  author: agent
+  query: "merchant order list is stale, not updating"
+  relevant:
+    - source: docs/runbooks/cdc.md
+    - source: docs/runbooks/recon-changes.md
+    - source: docs/runbooks/mysql-replication.md
+- id: en-009
+  type: english
+  author: agent
+  query: "insufficient stock returned although stock is available"
+  relevant:
+    - source: docs/runbooks/inventory-anomaly.md
+    - source: docs/runbooks/recon-stock.md
+- id: en-011
+  type: english
+  author: agent
+  query: "stock holds never released, available quantity too low"
+  relevant:
+    - source: docs/runbooks/recon-stock.md
+- id: en-013
+  type: english
+  author: agent
+  query: "consumer stuck on one message, partition blocked, lag growing"
+  relevant:
+    - source: docs/runbooks/consumer-blocked.md
+- id: en-014
+  type: english
+  author: agent
+  query: "messages sent to dead letter topic, how to handle"
+  relevant:
+    - source: docs/runbooks/consumer-dead-letter.md
+- id: en-016
+  type: english
+  author: agent
+  query: "metrics of one service are missing"
+  relevant:
+    - source: docs/runbooks/service-metrics-missing.md
+    - source: docs/runbooks/otel-collector.md
+- id: en-019
+  type: english
+  author: agent
+  query: "MySQL replica is lagging behind the primary"
+  relevant:
+    - source: docs/runbooks/mysql-replication.md
+- id: en-021
+  type: english
+  author: agent
+  query: "mysqld was killed and restarted"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+    - source: docs/runbooks/mysql-down.md
+- id: en-022
+  type: english
+  author: agent
+  query: "container OOMKilled, memory climbs to the limit"
+  relevant:
+    - source: docs/runbooks/container-memory.md
+- id: en-024
+  type: english
+  author: agent
+  query: "node disk almost full"
+  relevant:
+    - source: docs/runbooks/node-disk.md
+- id: en-026
+  type: english
+  author: agent
+  query: "one Kafka broker down, can producers still write"
+  relevant:
+    - source: docs/runbooks/kafka-brokers.md
+    - source: docs/runbooks/kafka-partitions.md
+- id: en-029
+  type: english
+  author: agent
+  query: "cache cluster partially down, database read load jumped"
+  relevant:
+    - source: docs/runbooks/redis-cluster.md
+    - source: docs/runbooks/redis-down.md
+- id: en-030
+  type: english
+  author: agent
+  query: "Redis replica not syncing with its master"
+  relevant:
+    - source: docs/runbooks/redis-replication.md
+- id: en-032
+  type: english
+  author: agent
+  query: "all new orders rejected while existing orders are processed"
+  relevant:
+    - source: docs/runbooks/order-gate-memory.md
+    - source: docs/runbooks/redis-gate-memory.md
+    - source: docs/runbooks/breaker.md
+    - source: docs/runbooks/degrade.md
+- id: en-034
+  type: english
+  author: agent
+  query: "rate limiter lets more requests through than configured"
+  relevant:
+    - source: docs/runbooks/ratelimit-fallback.md
+- id: en-036
+  type: english
+  author: agent
+  query: "one slow replica of a downstream, callers time out"
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+- id: en-037
+  type: english
+  author: agent
+  query: "one of two pods receives no traffic, ejected"
+  relevant:
+    - source: docs/runbooks/mesh-ejection.md
+- id: en-039
+  type: english
+  author: agent
+  query: "accepted orders queue keeps growing, persistence cannot keep up"
+  relevant:
+    - source: docs/runbooks/order-backlog.md
+    - source: docs/runbooks/slo-order-persist-delay.md
+- id: en-043
+  type: english
+  author: agent
+  query: "circuit breaker keeps opening and closing"
+  relevant:
+    - source: docs/runbooks/breaker.md
+- id: en-044
+  type: english
+  author: agent
+  query: "reconciliation job reports differences"
+  relevant:
+    - source: docs/runbooks/recon.md
+- id: en-050
+  type: english
+  author: agent
+  query: "outbox events written but not published"
+  relevant:
+    - source: docs/runbooks/outbox.md
+- id: en-052
+  type: english
+  author: agent
+  query: "too many connections, database connections exhausted"
+  relevant:
+    - source: docs/runbooks/mysql-connections.md
+    - source: docs/runbooks/mysql-down.md
+- id: en-053
+  type: english
+  author: agent
+  query: "MySQL primary down, all writes fail"
+  relevant:
+    - source: docs/runbooks/mysql-down.md
+    - source: docs/runbooks/mysql-replication.md
+- id: en-057
+  type: english
+  author: agent
+  query: "503 at the ingress gateway while backends log no errors"
+  relevant:
+    - source: docs/runbooks/ingress-gateway-5xx.md
+    - source: docs/runbooks/mesh-overflow.md
+    - source: docs/runbooks/mesh-ejection.md
+- id: en-058
+  type: english
+  author: agent
+  query: "only one Redis sentinel left"
+  relevant:
+    - source: docs/runbooks/redis-sentinel.md
+- id: en-060
+  type: english
+  author: agent
+  query: "order closed and refunded on payment timeout although the user paid"
+  relevant:
+    - source: docs/runbooks/outbox.md
+    - source: docs/runbooks/payment-backlog.md
+    - source: docs/runbooks/slo-order-payment-delay.md
+    - source: docs/runbooks/payment-totals.md

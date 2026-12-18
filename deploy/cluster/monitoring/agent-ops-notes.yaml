@@ -1,0 +1,16 @@
+# 给诊断 Agent 的运维备注：“计划内的事”（比如现在有一条合成的稳态压测在跑），免得 Agent 把它当成故障的原因。
+# 内容是运行时写的，不在这份清单里：压测脚本（chaos-steady.sh）起停时写、删键 steady-load，人也可以手工往里加键。
+# 评测脚本（agent-eval.sh）在每个场景诊断前读它的 data，按键名排序、空行隔开，作为 -ops-notes-file 交给 Agent。
+# 注入故障的脚本（chaos-run.sh）永远不写它：备注只说计划内的背景，不能透露故障。
+#
+# 清单故意不带 data，只声明这个 ConfigMap 存在。monitoring.sh opsnotes 用服务端 apply（不加 --force-conflicts）：
+# 字段归属按字段算，apply 的人只拥有清单里写了的字段，data 里的键是脚本和人用 kubectl patch 写的，归他们，再 apply 不会冲掉。
+# 不要改成 kubectl create / replace 或客户端 apply 带 data 的写法。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-ops-notes
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: agent
+    app.kubernetes.io/part-of: oppenheimer

@@ -198,9 +198,9 @@ func TestParseRealRunbooks(t *testing.T) {
 		if e.Name() == "README.md" || filepath.Ext(e.Name()) != ".md" {
 			continue
 		}
-		// symptoms.md 是从现象反查的速查表，不是照模板写的 runbook：没有“覆盖的告警”一行，也没有固定的七节。
-		// 它能解析就行（照样入库，按它自己的小节分块）。
-		if e.Name() == "symptoms.md" {
+		// symptoms.md 是从现象反查的速查表，planned-shutdown.md 是计划内停机的操作步骤，都不是照模板写的 runbook：
+		// 没有“覆盖的告警”一行，也没有固定的七节。它们能解析就行（照样入库，按各自的小节分块）。
+		if e.Name() == "symptoms.md" || e.Name() == "planned-shutdown.md" {
 			md, err := os.ReadFile(filepath.Join(dir, e.Name()))
 			if err != nil {
 				t.Fatal(err)

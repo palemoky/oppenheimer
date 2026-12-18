@@ -58,7 +58,7 @@ func (k *kube) events(ctx context.Context, input jsontext.Value) (tool.Result, e
 	// kind 在这里只是事件的过滤条件，不会去读那个对象，所以名单外的 kind 也照原样拿来过滤；
 	// 名单里的别名（po、deploy）换成正式的名字，因为事件里记的是正式的。
 	kind := strings.TrimSpace(args.Kind)
-	if s, err := lookupKind(kind); err == nil {
+	if s, err := k.kinds.lookup(kind); err == nil {
 		kind = s.kind
 	}
 	evs, more, err := k.fetchEvents(ctx, args.Namespace, kind, args.Name)

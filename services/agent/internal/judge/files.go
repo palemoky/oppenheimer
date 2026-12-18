@@ -81,14 +81,42 @@ func ReadFile(path string) (File, error) {
 	return f, nil
 }
 
-var scenarioID = regexp.MustCompile(`^s[0-9]{3}$`)
+var (
+	scenarioID = regexp.MustCompile(`^s[0-9]{3}$`)
+	controlID  = regexp.MustCompile(`^c[0-9]{3}$`)
+)
 
-// LoadTruth 读一个场景的答案。编号先校验格式：它会被拼进路径。
-func LoadTruth(scenariosDir, id string) (Truth, error) {
-	if !scenarioID.MatchString(id) {
+// DefaultControlsDir 是对照场景的答案所在的目录（相对仓库根）。对照场景不注入故障，没有 scenario.yaml，
+// 不放在 chaos/scenarios 下：那里的每一个目录都是一个要注入的故障，编排脚本按目录挑场景。
+const DefaultControlsDir = "chaos/eval/controls"
+
+// IsControl 回答 id 是不是对照场景（cNNN）：不注入故障，正确的回答是“没有故障”。
+// 汇总时它不进按故障场景算的那些表，单独出一节。
+func IsControl(id string) bool { return controlID.MatchString(id) }
+
+// ValidID 回答 id 是不是合法的场景号：故障场景 sNNN 或对照场景 cNNN。
+func ValidID(id string) bool { return scenarioID.MatchString(id) || controlID.MatchString(id) }
+
+// TruthDirs 是两种场景的答案各在哪个目录下：<目录>/<场景号>/truth.md。
+type TruthDirs struct {
+	// Scenarios 是故障场景（sNNN）的目录，通常是 chaos/scenarios。
+	Scenarios string
+	// Controls 是对照场景（cNNN）的目录，通常是 DefaultControlsDir。
+	Controls string
+}
+
+// LoadTruth 读一个场景的答案，按场景号是故障场景还是对照场景去对应的目录找。编号先校验格式：它会被拼进路径。
+func LoadTruth(dirs TruthDirs, id string) (Truth, error) {
+	var base string
+	switch {
+	case scenarioID.MatchString(id):
+		base = dirs.Scenarios
+	case controlID.MatchString(id):
+		base = dirs.Controls
+	default:
 		return Truth{}, fmt.Errorf("bad scenario id %q", id)
 	}
-	path := filepath.Join(scenariosDir, id, "truth.md")
+	path := filepath.Join(base, id, "truth.md")
 	md, err := os.ReadFile(path)
 	if err != nil {
 		return Truth{}, fmt.Errorf("read truth: %w", err)
@@ -149,7 +177,7 @@ func ReadLabels(path string) ([]Label, error) {
 		switch {
 		case l.Run == "" || filepath.Base(l.Run) != l.Run:
 			return nil, fmt.Errorf("%s line %d: bad run %q", path, n, l.Run)
-		case !scenarioID.MatchString(l.Scenario):
+		case !ValidID(l.Scenario):
 			return nil, fmt.Errorf("%s line %d: bad scenario %q", path, n, l.Scenario)
 		case rank(l.Reference) < 0:
 			return nil, fmt.Errorf("%s line %d: reference %q is not a known class", path, n, l.Reference)

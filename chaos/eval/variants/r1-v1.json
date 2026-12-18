@@ -1,0 +1,6 @@
+{"variants":[
+  {"name":"A","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"","repeats":3},
+  {"name":"N","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"","ops_notes":true,"repeats":3},
+  {"name":"K","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v2.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"repeats":3},
+  {"name":"K0","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v2.md","question_suffix":"","ops_notes":true,"turn_notice":true,"repeats":3}
+]}

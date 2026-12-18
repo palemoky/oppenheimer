@@ -29,6 +29,9 @@ type Result struct {
 	Raw []byte
 	// RawExt 是 Raw 落盘时的扩展名（带点，例如 ".pb.gz"），空的是 ".json"。
 	RawExt string
+	// Reference 为真表示内容是文档（runbook、ADR），不是对现在系统的观测。
+	// 只引用这样的步骤的证据会被打回（report.Validate）：文档说的是一般情况，证明不了这一次。
+	Reference bool
 }
 
 // RawFile 返回步骤 step 的原始结果落盘的文件名（运行记录的 raw/ 下）。

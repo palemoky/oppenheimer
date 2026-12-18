@@ -14,6 +14,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	typedappsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
 	typedautoscalingv2 "k8s.io/client-go/kubernetes/typed/autoscaling/v2"
@@ -35,19 +36,28 @@ type page struct {
 	remaining *int64
 }
 
+// clients 是读取用的两个客户端。dynamic 只给 Istio 的六种资源用（mesh.go），可以为 nil。
+type clients struct {
+	client  kubernetes.Interface
+	dynamic dynamic.Interface
+}
+
 // spec 是白名单里的一种资源：怎么取、怎么列、列表里一行给什么、describe 给什么。
-// 只能通过 define 建，读取都走 client-go 的强类型客户端，没有按资源名反射的通用路径。
+// 只能通过 define（内置类型，走 client-go 的强类型客户端）或 defineMesh（Istio 的资源，mesh.go）建，
+// 没有按资源名反射的通用路径。
 type spec struct {
 	kind       string
 	namespaced bool
 	aliases    []string
 	header     []string
-	get        func(ctx context.Context, c kubernetes.Interface, ns, name string) (object, error)
-	list       func(ctx context.Context, c kubernetes.Interface, ns string, opts metav1.ListOptions) (page, error)
+	get        func(ctx context.Context, c clients, ns, name string) (object, error)
+	list       func(ctx context.Context, c clients, ns string, opts metav1.ListOptions) (page, error)
 	row        func(o object, now time.Time) []string
 	describe   func(b *strings.Builder, o object, now time.Time)
 	// order 给列表排序，nil 时按命名空间、名字。
 	order func(a, b object) int
+	// mesh 为真的是 Istio 的资源：describe 自己写开头（不用 writeMeta，不给标签和注解），也不附事件。见 mesh.go。
+	mesh bool
 }
 
 // getter 是 client-go 强类型客户端里这里用到的两个方法（都是读）。
@@ -71,15 +81,15 @@ func define[T any, P interface {
 		namespaced: namespaced,
 		aliases:    aliases,
 		header:     header,
-		get: func(ctx context.Context, c kubernetes.Interface, ns, name string) (object, error) {
-			o, err := client(c, ns).Get(ctx, name, metav1.GetOptions{})
+		get: func(ctx context.Context, c clients, ns, name string) (object, error) {
+			o, err := client(c.client, ns).Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				return nil, err
 			}
 			return o, nil
 		},
-		list: func(ctx context.Context, c kubernetes.Interface, ns string, opts metav1.ListOptions) (page, error) {
-			l, err := client(c, ns).List(ctx, opts)
+		list: func(ctx context.Context, c clients, ns string, opts metav1.ListOptions) (page, error) {
+			l, err := client(c.client, ns).List(ctx, opts)
 			if err != nil {
 				return page{}, err
 			}
@@ -185,39 +195,53 @@ func withOrder(s *spec, order func(a, b object) int) *spec {
 	return s
 }
 
-// byAlias 是小写的名字（单数、复数、简写）到 spec。
-var byAlias = func() map[string]*spec {
-	m := make(map[string]*spec)
-	for _, s := range specs {
-		for _, a := range s.aliases {
-			if _, dup := m[a]; dup {
-				panic("kube: duplicate kind alias " + a)
+// kindSet 是一份 kind 的白名单：名字（单数、复数、简写，小写）到 spec，以及写进工具说明和错误信息里的名单。
+type kindSet struct {
+	byAlias map[string]*spec
+	allowed string
+	// describeNote 接在 kube_describe 的说明后面，默认的白名单是空的。
+	describeNote string
+}
+
+func newKindSet(lists ...[]*spec) *kindSet {
+	ks := &kindSet{byAlias: make(map[string]*spec)}
+	var names []string
+	for _, l := range lists {
+		for _, s := range l {
+			for _, a := range s.aliases {
+				if _, dup := ks.byAlias[a]; dup {
+					panic("kube: duplicate kind alias " + a)
+				}
+				ks.byAlias[a] = s
 			}
-			m[a] = s
+			names = append(names, s.kind)
 		}
 	}
-	return m
-}()
+	ks.allowed = strings.Join(names, ", ")
+	return ks
+}
 
-// allowedKinds 是写进工具说明和错误信息里的白名单。
-var allowedKinds = func() string {
-	names := make([]string, len(specs))
-	for i, s := range specs {
-		names[i] = s.kind
-	}
-	return strings.Join(names, ", ")
-}()
+// baseKinds 是默认的白名单；withMeshKinds 再加上 Istio 的六种（Config.Mesh）。
+var (
+	baseKinds     = newKindSet(specs)
+	withMeshKinds = func() *kindSet {
+		ks := newKindSet(specs, meshSpecs)
+		ks.describeNote = " For the Istio kinds the result is the creation time, the generation and the spec as YAML, " +
+			"without labels, annotations or events."
+		return ks
+	}()
+)
 
-// lookupKind 按白名单解析 kind，大小写不敏感。名单外的（包括 Secret、ConfigMap）一律拒绝。
-func lookupKind(kind string) (*spec, error) {
+// lookup 按白名单解析 kind，大小写不敏感。名单外的（包括 Secret、ConfigMap）一律拒绝。
+func (ks *kindSet) lookup(kind string) (*spec, error) {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	if k == "" {
-		return nil, fmt.Errorf("kind is required; allowed kinds: %s", allowedKinds)
+		return nil, fmt.Errorf("kind is required; allowed kinds: %s", ks.allowed)
 	}
-	if s, ok := byAlias[k]; ok {
+	if s, ok := ks.byAlias[k]; ok {
 		return s, nil
 	}
-	return nil, fmt.Errorf("kind %q is not allowed: this agent can only read %s", kind, allowedKinds)
+	return nil, fmt.Errorf("kind %q is not allowed: this agent can only read %s", kind, ks.allowed)
 }
 
 // byNamespaceName 是默认的列表顺序。
