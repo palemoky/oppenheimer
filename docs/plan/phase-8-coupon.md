@@ -123,10 +123,29 @@
     - order：下单请求加 `user_coupon_ids`，`Order` 加 `coupons`（每张券和各自的优惠）。事件：`OrderEvent`、`OrderSubmitted` 各加 `user_coupon_ids`，`user_coupon_id` 仍然填券号小的那一张。
     - OpenAPI：下单请求的 `user_coupon_ids`、`Order.coupons`、券的 `layer` 和 `exclusive`、`POST /api/v1/coupons/quote`。
     - **这几个 RPC 和字段现在只有定义，服务端还没有实现**（`Quote`、`GetPrices` 答 `UNIMPLEMENTED`；coupon 不填 `layer`，对外显示 `unspecified`）。gateway 为了不让规范说的和实际做的不一样，先做了三件事：一张券写在 `user_coupon_ids` 里时照样按 8a 的字段带给 order；两张券答 503 `FEATURE_DISABLED`（现在的 order 不认识新字段，带下去会被悄悄忽略、订单按不用券成交）；试算接口登记了开关（`coupon_quote`）和限额，handler 先答 503 `FEATURE_DISABLED`。order 接入和试算实现时把这两处换掉。
-  - [ ] coupon：迁移 `00002`（模板加 `layer`、`exclusive`，新表 `coupon_lock_item` 并回填）、`Lock` 多券、`Quote`；并发测试（交叉的两组券不死锁、正好一笔成功）
-  - [ ] inventory 的 `GetPrices`
-  - [ ] order 接入：请求和哈希、`advance`、订单表加 `coupons` 列、事件
-  - [ ] gateway 的试算接口、recon、e2e
+  - [x] coupon：迁移 `00002`（模板加 `layer`、`exclusive`，新表 `coupon_lock_item` 并回填）、`Lock` 多券、`Quote`；并发测试（2026-12-19）
+    - **`Lock`**（`internal/service/lock.go`）：券号从两个字段里取（只能给一个，1 到 2 张，不重复），排成从小到大。一个事务里先拿订单的锁定记录，再**按券号从小到大**逐张加锁、检查，然后 `rule.ApplyStack`，都过了才把每张券改成 `LOCKED`、写 `coupon_lock`（合计）和 `coupon_lock_item`（每张券一行，带它在各行上的分摊）。有一张不过，事务回滚，一张都不锁、不留记录。
+    - **请求摘要**：只有一张券时写出的字节和 8a 完全一样（升级前锁的订单重放时对得上）；`user_coupon_id` 和只有一个元素的 `user_coupon_ids` 是同一个请求。
+    - **核销、释放**：拿到锁定记录之后读明细，按券号从小到大逐张改，有一张对不上就整个回滚。**没有明细的锁定记录**（迁移之后、旧实例退出之前旧版本写的）按“只有 `coupon_lock.user_coupon_id` 那一张”处理，重放也是。
+    - **`Quote`**（`quote.go`）：只读，不开事务。取最先到期的 100 张可用的券（多取一张判断 `truncated`），每张单独算、`rule.Best` 出推荐；指定的一组单独读（它可能已经被占或者排在 100 张之外），不能用时答 `selected_error`。“券此刻能不能用”（`unusableReason`）和“`ApplyStack` 的错误是哪个原因码”（`stackError`）两个函数 `Lock` 和 `Quote` 共用；测试里把试算说不能用的每一组交给 `Lock`，原因码相同。
+    - **命令行**：`coupon template` 加 `-layer shop|platform`（不给时限一个商家的是店铺券，其余是平台券）、`-exclusive`。
+    - 并发测试（带 `-race`，关掉死锁重试，连跑 5 遍通过）：两笔订单要同一对券、次序相反，40 轮每轮正好一笔成功、两张券都在它名下；三笔订单两两共用一张券，成功的订单占的券互不重叠、失败的一张没占；同一笔两张券的订单 20 个 `Lock` 同时到（次序一半相反）每张券只锁一次；`Lock` 和 `Release` 抢同一笔订单 30 轮，结局都是两张券可用。
+  - [x] inventory 的 `GetPrices`（2026-12-19，`internal/service/prices.go`）
+    - 一条按主键的 `IN` 查询直接读库，答复的次序跟请求走。**不经过库存查询的缓存**（那个缓存存的是 `GetStock` 的答复，里面没有商家），所以库不通时答降级、不答旧数：`stale` 现在恒为 `false`。压测时如果试算的量大，再看要不要给它加缓存。
+  - [x] order 接入：请求和哈希、`advance`、订单表加 `coupons` 列、事件（2026-12-19）
+    - **表**：热库 `00007_coupons.sql`（`orders_S` 加 `coupons JSON NULL`，`ALGORITHM=INSTANT`）；冷库 `migrations_archive/00003_coupons.sql`（压缩行格式，会重建表）。归档的 bundle 带上这一列，摘要的版本换成 v3。
+    - **`coupons` 列怎么读**（`store.orderCoupons`）：落库时写券号（优惠是 0），锁券成功时改成按计算的先后、带各自的优惠。`NULL` 而 `user_coupon_id` 不是 0 的行是旧数据，按“只有那一张、优惠是 `discount_amount`”读。**只有一张券时一律用 `discount_amount`，不看 JSON 里记的**：升级途中新实例落的库、旧实例做的锁券，JSON 里的优惠会停在 0。
+    - **受理**：`user_coupon_id` 和 `user_coupon_ids` 只能给一个，最多 2 张、不重复；算哈希前排序，一张券的哈希和 8a 一样。`order.submit` 两个字段都填。
+    - **落库**：一张券时发给券服务的仍然是 8a 的字段（还没升级的券服务也认得）。`checkLocked` 多核对：答复里的券正是请求的那几张、不重复，每张减的大于 0，加起来等于总优惠；券服务没有给按券的明细而只有一张券时（旧版本）按总优惠算。`COUPON_NOT_STACKABLE` 和别的“券不能用”一样把订单置为失败。
+    - **事件**：`transition` 和 `paid` 都带全部券号（从小到大），`user_coupon_id` 是最小的那张。
+    - **部署的先后是 coupon、order、gateway**：两张券的请求由 gateway 放进来，那时 order 必须已经全部是新版本（旧的 order 落库时只认 `user_coupon_id`，会只锁一张）；order 发两张券的 `Lock` 时 coupon 必须是新版本（旧的会答参数不合法，订单进死信）。
+    - 测试（带 `-race`）：`coupon_stack_test.go` 8 组（落库和金额、支付后两张都核销、取消后两张都退回并能再用、四种“有一张不能用”、受理的参数、哈希、八种不自洽的答复、六种不合法的消息、12 笔订单消息重复投递的同时取消）；store 层补了两张券的读写和事务里读券号。
+  - [x] gateway 的试算接口、recon、e2e（2026-12-19）
+    - **gateway**：`POST /api/v1/coupons/quote` 向 inventory 要单价和商家、算出各行金额、交给 `coupon.Quote`；不同商家的商品是 400；`payable` 是商品金额减总优惠。两张券的下单请求原样用 `user_coupon_ids` 带给 order（一张的仍然用 `user_coupon_id`）。
+    - **recon**：订单对券多比一列“券号:优惠”的列表（订单侧从 `coupons` 展开，券侧从 `coupon_lock_item` 聚合，两侧没有明细的旧行都退回行上的券号和总优惠）；热对冷的列清单加 `coupons`。`coupon/held` **和设计不一样**：设计写“左边换成 `coupon_lock_item`、一张券一行”，实际键仍然是订单号，右边把 `user_coupon` 按订单号聚合成一行（券号列表；几张券状态不一样或者不是同一个用户的时 `state` 是 0）。这样没有明细的旧行不会被报成差异，修复按订单重放的做法也不用动。新增 6 种两张券的改动，都报得出来。
+    - **recon 没做的**：CDC 映像对从库和冷库的那一处列清单（`changes/targets.go`）没有加 `coupons`。映像里 JSON 列的文本和从库里读出来的文本不一定逐字节相同，没有核实过，先不比这一列。
+    - **e2e**（`test/e2e/coupon_stack_test.go`，`make e2e` 全部通过）：试算说的应付就是订单的应付，两张券一起锁、支付后一起核销、支付单按应付扣款；取消后两张都退回并能再一起用；同一层的两张，试算答 `COUPON_NOT_STACKABLE`、下单整笔失败、库存和券都不留占用；有一张被别的订单占着，整笔失败、另一张没被占。
+  - 顺带修的：**几个实例同时在空库上迁移会报 `missing zero version migration`**（PR #36 的 CI 上 `TestMigrateConcurrentOnEmptyDB` 失败了一次）。goose v3.30.0 的 `Up` 先不加锁地查一次有没有没应用的版本，这一步会建版本表再插 0 号版本；MySQL 的 DDL 隐式提交，两步之间表是空的，拿着迁移锁的另一个实例读到空表就报错。改成迁移锁包住整个 `Up`（`pkg/mysqlx` 的 `migrate`），代价是锁和迁移不在同一条连接上，连接池至少要两条连接。**本机 40 遍没有复现出原来的失败**，原因是读 goose 的源码定的；改完之后迁移的测试连跑 15 遍通过。
   - [ ] 部署到集群（`coupon_db` 的迁移和订单表加列，**先登记、先问主人**）
 - [ ] 部分退款时的券与金额分摊（要先定退款的入口，动工前另写设计）
 - [ ] 券过期处理：批量过期任务、到期提醒
@@ -143,6 +162,14 @@
 ## 面试考点
 
 多资源的分布式事务编排；金额分摊与精度；规则引擎的初步设计；营销系统的防刷。
+
+8b（一）做下来的几条：
+
+- **一次锁几样东西怎么不死锁**：给资源定一个全序（券号从小到大），所有事务都按它加锁。两笔订单要 {A, B} 和 {B, A} 时都先去拿小的那张，后到的在它上面等，不会各拿一张等另一张。能讲清为什么“靠死锁检测加重试”是兜底而不是方案（重试放大负载，而且测试里关掉重试才证明得了没有死锁）。
+- **滚动升级时新旧版本并存要想哪些事**：请求的摘要不能变（一张券的摘要和旧版本逐字节相同）；新字段加在旁边、旧字段继续填（`user_coupon_id` 填券号最小的那张）；新版本要读得了旧版本刚写的行（没有明细的锁定记录、`coupons` 是 `NULL` 的订单）；有先后依赖的功能靠部署次序把关（coupon、order、gateway）。
+- **试算和下单为什么不会各算各的**：两边调同一个纯函数（`rule.ApplyStack`），判断“券能不能用”也是同一个函数；试算不作数，下单不核对“期望的应付”。数不一样只可能是输入变了（价格或者券的状态）。
+- **最优组合为什么不能贪心**：店铺券减得越多，平台券的门槛越难满足（110 元的订单：店铺券减 20 之后满 100 的平台券就用不上了）。组合最多 2600 个，直接枚举。
+- **“先不加锁地看一眼，再加锁去做”的坑**：goose 的 `Up` 就是这样，看一眼的那一步自己有副作用（建表），而且在 MySQL 里不是原子的。
 
 8a 做下来的几条：
 

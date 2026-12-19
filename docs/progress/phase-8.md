@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-19 约 15:15 UTC 写的（8b 第一项的纯计算和接口定义做完之后）
+
+**写于 2026-12-19 约 15:15 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项做完了两步：`rule` 的纯计算、proto 和 OpenAPI；gateway 修了一处并部署到了集群。都提交并推送了。**
+
+- **8b 第一项**（[设计 8b（一）](design/8b-coupon-stacking.md)，[ADR-0067](adr/0067-coupon-stacking-by-layer.md)）：`rule` 的 `CheckStack`、`ApplyStack`、`Best` 写完并对着穷举核对过；proto 和 OpenAPI 改完（多券的 `Lock`、`Quote`、`GetPrices`、下单请求和订单上的券、试算接口）。**新的 RPC 和字段只有定义，服务端还没有实现**；gateway 先把两张券的下单和试算接口答成 503 `FEATURE_DISABLED`，细节和要换掉的两处在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面。**下一步是 coupon：迁移 `00002`、`Lock` 多券、`Quote`。**
+- **gateway：没配下游的功能不再报成“被人关掉”**（`degrade.Set.Absent`，`pkg/degrade` 和 gateway 的 `main.go`）。起因：13:08 部署的 gateway 第一次带阶段 10a 的代码，集群上没有 location，9 个开关启动时被关上，`DegradeSwitchLeftOff` 14:09 起响了 9 条。14:26 UTC 部署 gateway `ba71933-p4`（渲染结果只差镜像 tag），14:33 告警消失，这些接口照旧答 503。
+- **coupon 的看板和告警** 14:18 UTC 下发：业务总览加一行“优惠券”；`ServiceMetricsMissing`、`ConsumerNotConsuming` 的清单补上 coupon；`BreakerOpen` 对 `coupon` 只看“打开”（细节在计划文件 8a 最后一项）。
+- **`BreakerOpen`（order 的 `coupon`）13:23 到 14:01 UTC 响过**：上次验证之后一个 order 实例停在半开 39 分钟；14:01 用两个测试用户各下一笔带券订单再取消，闭合了。
+- PR #36 的 CI 第一次只有 `faults` 失败（order 的 `TestPinExpires`，50 毫秒的真实时限，和改动无关），用例改稳了。`make test`（`pkg`）有一次失败没有看到是哪个用例，之后三遍都通过。
+- **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-19 约 14:30 UTC 写的（PR #35 合并、看板和告警下发之后）
 
 **写于 2026-12-19 约 14:30 UTC。PR #35 合并了，从 `main` 开了分支 `phase-8b-coupon`；coupon 的看板和告警提交并下发到了集群；8b 第一项的设计草稿等主人确认，代码没有动。分支没有推送。**
