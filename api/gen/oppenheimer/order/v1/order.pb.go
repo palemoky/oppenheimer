@@ -91,10 +91,12 @@ func (OrderStatus) EnumDescriptor() ([]byte, []int) {
 }
 
 type OrderItem struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SkuId         int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
-	Quantity      int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
-	UnitPrice     *v1.Money              `protobuf:"bytes,3,opt,name=unit_price,json=unitPrice,proto3" json:"unit_price,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SkuId     int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	Quantity  int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	UnitPrice *v1.Money              `protobuf:"bytes,3,opt,name=unit_price,json=unitPrice,proto3" json:"unit_price,omitempty"`
+	// 这一行分摊到的优惠。没有用券的订单为空。
+	Discount      *v1.Money `protobuf:"bytes,4,opt,name=discount,proto3" json:"discount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -150,18 +152,30 @@ func (x *OrderItem) GetUnitPrice() *v1.Money {
 	return nil
 }
 
+func (x *OrderItem) GetDiscount() *v1.Money {
+	if x != nil {
+		return x.Discount
+	}
+	return nil
+}
+
 type Order struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	OrderId    int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	UserId     int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	Status     OrderStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=oppenheimer.order.v1.OrderStatus" json:"status,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	OrderId int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId  int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Status  OrderStatus            `protobuf:"varint,3,opt,name=status,proto3,enum=oppenheimer.order.v1.OrderStatus" json:"status,omitempty"`
+	// 应付金额 = 商品金额 - discount。支付单的金额以它为准。
 	Total      *v1.Money              `protobuf:"bytes,4,opt,name=total,proto3" json:"total,omitempty"`
 	Items      []*OrderItem           `protobuf:"bytes,5,rep,name=items,proto3" json:"items,omitempty"`
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// 支付截止时间，过期未支付会被关闭。
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 仅已支付的订单有值。
-	PayTime       *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=pay_time,json=payTime,proto3" json:"pay_time,omitempty"`
+	PayTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=pay_time,json=payTime,proto3" json:"pay_time,omitempty"`
+	// 用的券。没有用券的订单是 0。
+	UserCouponId int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
+	Discount      *v1.Money `protobuf:"bytes,10,opt,name=discount,proto3" json:"discount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -252,6 +266,20 @@ func (x *Order) GetPayTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *Order) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
+}
+
+func (x *Order) GetDiscount() *v1.Money {
+	if x != nil {
+		return x.Discount
+	}
+	return nil
+}
+
 type SubmitOrderItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	SkuId int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
@@ -314,7 +342,10 @@ type SubmitOrderRequest struct {
 	Items []*SubmitOrderItem `protobuf:"bytes,3,rep,name=items,proto3" json:"items,omitempty"`
 	// 可选。带上它的订单付款后会派给骑手配送；不带的订单和以前完全一样。
 	// 算在幂等键对应的请求内容里：同一个幂等键换了门店或收货地址是另一个请求（IDEMPOTENCY_KEY_REUSED）。
-	Delivery      *Delivery `protobuf:"bytes,4,opt,name=delivery,proto3" json:"delivery,omitempty"`
+	Delivery *Delivery `protobuf:"bytes,4,opt,name=delivery,proto3" json:"delivery,omitempty"`
+	// 可选。这笔订单要用的券（用户自己的一张券）；0 表示不用券，订单和以前完全一样。
+	// 算在幂等键对应的请求内容里：同一个幂等键换了券是另一个请求（IDEMPOTENCY_KEY_REUSED）。
+	UserCouponId  int64 `protobuf:"varint,5,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -375,6 +406,13 @@ func (x *SubmitOrderRequest) GetDelivery() *Delivery {
 		return x.Delivery
 	}
 	return nil
+}
+
+func (x *SubmitOrderRequest) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
 }
 
 // Delivery 是下单时给的配送信息。
@@ -904,12 +942,13 @@ var File_oppenheimer_order_v1_order_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\n" +
-	" oppenheimer/order/v1/order.proto\x12\x14oppenheimer.order.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"{\n" +
+	" oppenheimer/order/v1/order.proto\x12\x14oppenheimer.order.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\xb5\x01\n" +
 	"\tOrderItem\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\x12;\n" +
 	"\n" +
-	"unit_price\x18\x03 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\"\x92\x03\n" +
+	"unit_price\x18\x03 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x128\n" +
+	"\bdiscount\x18\x04 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"\xf2\x03\n" +
 	"\x05Order\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x129\n" +
@@ -920,15 +959,19 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"createTime\x12;\n" +
 	"\vexpire_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"expireTime\x125\n" +
-	"\bpay_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\apayTime\"D\n" +
+	"\bpay_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\apayTime\x12$\n" +
+	"\x0euser_coupon_id\x18\t \x01(\x03R\fuserCouponId\x128\n" +
+	"\bdiscount\x18\n" +
+	" \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"D\n" +
 	"\x0fSubmitOrderItem\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\xcf\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\xf5\x01\n" +
 	"\x12SubmitOrderRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\x03R\x06userId\x12'\n" +
 	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12;\n" +
 	"\x05items\x18\x03 \x03(\v2%.oppenheimer.order.v1.SubmitOrderItemR\x05items\x12:\n" +
-	"\bdelivery\x18\x04 \x01(\v2\x1e.oppenheimer.order.v1.DeliveryR\bdelivery\"I\n" +
+	"\bdelivery\x18\x04 \x01(\v2\x1e.oppenheimer.order.v1.DeliveryR\bdelivery\x12$\n" +
+	"\x0euser_coupon_id\x18\x05 \x01(\x03R\fuserCouponId\"I\n" +
 	"\bDelivery\x12\x19\n" +
 	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12\x10\n" +
 	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +
@@ -1013,37 +1056,39 @@ var file_oppenheimer_order_v1_order_proto_goTypes = []any{
 }
 var file_oppenheimer_order_v1_order_proto_depIdxs = []int32{
 	14, // 0: oppenheimer.order.v1.OrderItem.unit_price:type_name -> oppenheimer.common.v1.Money
-	0,  // 1: oppenheimer.order.v1.Order.status:type_name -> oppenheimer.order.v1.OrderStatus
-	14, // 2: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
-	1,  // 3: oppenheimer.order.v1.Order.items:type_name -> oppenheimer.order.v1.OrderItem
-	15, // 4: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
-	15, // 5: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
-	15, // 6: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
-	3,  // 7: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
-	5,  // 8: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
-	2,  // 9: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	2,  // 10: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	0,  // 11: oppenheimer.order.v1.ListUserOrdersRequest.status:type_name -> oppenheimer.order.v1.OrderStatus
-	11, // 12: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
-	0,  // 13: oppenheimer.order.v1.OrderSummary.status:type_name -> oppenheimer.order.v1.OrderStatus
-	14, // 14: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
-	15, // 15: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
-	15, // 16: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
-	15, // 17: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
-	2,  // 18: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	4,  // 19: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
-	7,  // 20: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
-	9,  // 21: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
-	12, // 22: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
-	6,  // 23: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
-	8,  // 24: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
-	10, // 25: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
-	13, // 26: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
-	23, // [23:27] is the sub-list for method output_type
-	19, // [19:23] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	14, // 1: oppenheimer.order.v1.OrderItem.discount:type_name -> oppenheimer.common.v1.Money
+	0,  // 2: oppenheimer.order.v1.Order.status:type_name -> oppenheimer.order.v1.OrderStatus
+	14, // 3: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
+	1,  // 4: oppenheimer.order.v1.Order.items:type_name -> oppenheimer.order.v1.OrderItem
+	15, // 5: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
+	15, // 6: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
+	15, // 7: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
+	14, // 8: oppenheimer.order.v1.Order.discount:type_name -> oppenheimer.common.v1.Money
+	3,  // 9: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
+	5,  // 10: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
+	2,  // 11: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	2,  // 12: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	0,  // 13: oppenheimer.order.v1.ListUserOrdersRequest.status:type_name -> oppenheimer.order.v1.OrderStatus
+	11, // 14: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
+	0,  // 15: oppenheimer.order.v1.OrderSummary.status:type_name -> oppenheimer.order.v1.OrderStatus
+	14, // 16: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
+	15, // 17: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
+	15, // 18: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
+	15, // 19: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
+	2,  // 20: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	4,  // 21: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
+	7,  // 22: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
+	9,  // 23: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
+	12, // 24: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
+	6,  // 25: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
+	8,  // 26: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
+	10, // 27: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
+	13, // 28: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
+	25, // [25:29] is the sub-list for method output_type
+	21, // [21:25] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_order_v1_order_proto_init() }

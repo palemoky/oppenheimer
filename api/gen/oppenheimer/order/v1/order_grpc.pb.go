@@ -51,6 +51,10 @@ type OrderServiceClient interface {
 	//   FAILED_PRECONDITION  reason=OUT_OF_DELIVERY_RANGE   收货地址不在门店的配送范围里
 	// location 问不到（不可用、超时）或者校验被关掉时照常受理，订单上记着“没有校验”。
 	// 门店不属于商品所在的商家要到预占之后才知道：订单置为 FAILED，原因 STORE_MERCHANT_MISMATCH。
+	//
+	// 带 user_coupon_id 的请求在受理时不查券（设计文档 8a 第 5 节）：券要到落库、预占成功之后才锁定。
+	// 券不能用的订单置为 FAILED，原因是券服务给的那一个：COUPON_NOT_FOUND、COUPON_ALREADY_USED、
+	// COUPON_EXPIRED、COUPON_NOT_APPLICABLE。
 	SubmitOrder(ctx context.Context, in *SubmitOrderRequest, opts ...grpc.CallOption) (*SubmitOrderResponse, error)
 	// GetOrder 查询订单。订单不属于该用户时等同于不存在。
 	//
@@ -148,6 +152,10 @@ type OrderServiceServer interface {
 	//   FAILED_PRECONDITION  reason=OUT_OF_DELIVERY_RANGE   收货地址不在门店的配送范围里
 	// location 问不到（不可用、超时）或者校验被关掉时照常受理，订单上记着“没有校验”。
 	// 门店不属于商品所在的商家要到预占之后才知道：订单置为 FAILED，原因 STORE_MERCHANT_MISMATCH。
+	//
+	// 带 user_coupon_id 的请求在受理时不查券（设计文档 8a 第 5 节）：券要到落库、预占成功之后才锁定。
+	// 券不能用的订单置为 FAILED，原因是券服务给的那一个：COUPON_NOT_FOUND、COUPON_ALREADY_USED、
+	// COUPON_EXPIRED、COUPON_NOT_APPLICABLE。
 	SubmitOrder(context.Context, *SubmitOrderRequest) (*SubmitOrderResponse, error)
 	// GetOrder 查询订单。订单不属于该用户时等同于不存在。
 	//

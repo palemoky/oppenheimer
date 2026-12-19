@@ -27,6 +27,10 @@ service OrderService {
   //   FAILED_PRECONDITION  reason=OUT_OF_DELIVERY_RANGE   收货地址不在门店的配送范围里
   // location 问不到（不可用、超时）或者校验被关掉时照常受理，订单上记着“没有校验”。
   // 门店不属于商品所在的商家要到预占之后才知道：订单置为 FAILED，原因 STORE_MERCHANT_MISMATCH。
+  //
+  // 带 user_coupon_id 的请求在受理时不查券（设计文档 8a 第 5 节）：券要到落库、预占成功之后才锁定。
+  // 券不能用的订单置为 FAILED，原因是券服务给的那一个：COUPON_NOT_FOUND、COUPON_ALREADY_USED、
+  // COUPON_EXPIRED、COUPON_NOT_APPLICABLE。
   rpc SubmitOrder(SubmitOrderRequest) returns (SubmitOrderResponse);
 
   // GetOrder 查询订单。订单不属于该用户时等同于不存在。
@@ -73,12 +77,15 @@ message OrderItem {
   int64 sku_id = 1;
   int32 quantity = 2;
   oppenheimer.common.v1.Money unit_price = 3;
+  // 这一行分摊到的优惠。没有用券的订单为空。
+  oppenheimer.common.v1.Money discount = 4;
 }
 
 message Order {
   int64 order_id = 1;
   int64 user_id = 2;
   OrderStatus status = 3;
+  // 应付金额 = 商品金额 - discount。支付单的金额以它为准。
   oppenheimer.common.v1.Money total = 4;
   repeated OrderItem items = 5;
   google.protobuf.Timestamp create_time = 6;
@@ -86,6 +93,10 @@ message Order {
   google.protobuf.Timestamp expire_time = 7;
   // 仅已支付的订单有值。
   google.protobuf.Timestamp pay_time = 8;
+  // 用的券。没有用券的订单是 0。
+  int64 user_coupon_id = 9;
+  // 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
+  oppenheimer.common.v1.Money discount = 10;
 }
 
 message SubmitOrderItem {
@@ -103,6 +114,9 @@ message SubmitOrderRequest {
   // 可选。带上它的订单付款后会派给骑手配送；不带的订单和以前完全一样。
   // 算在幂等键对应的请求内容里：同一个幂等键换了门店或收货地址是另一个请求（IDEMPOTENCY_KEY_REUSED）。
   Delivery delivery = 4;
+  // 可选。这笔订单要用的券（用户自己的一张券）；0 表示不用券，订单和以前完全一样。
+  // 算在幂等键对应的请求内容里：同一个幂等键换了券是另一个请求（IDEMPOTENCY_KEY_REUSED）。
+  int64 user_coupon_id = 5;
 }
 
 // Delivery 是下单时给的配送信息。

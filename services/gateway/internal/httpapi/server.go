@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel/trace"
 
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
@@ -50,6 +51,9 @@ type Deps struct {
 	// Dispatch 是派单（和 Location 在同一个进程、同一条连接上），同样可选：为 nil 时派单的接口答 503 FEATURE_DISABLED。
 	// 字段是接口类型，调用方只在配置了的时候赋值：把一个 nil 的具体类型的指针赋给它，接口就不是 nil 了，判断会失效。
 	Dispatch locationv1.DispatchServiceClient
+	// Coupon 是券服务，同样可选：为 nil 时（没配 COUPON_ADDR）领券和“我的券”答 503 FEATURE_DISABLED。
+	// 下单用券不经过它：券号原样带给 order，由 order 在落库时去锁。
+	Coupon couponv1.CouponServiceClient
 }
 
 // Config 是 HTTP 层的可调参数，零值取默认。

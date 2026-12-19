@@ -12,6 +12,54 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// Defines values for CouponKind.
+const (
+	CouponKindFixed       CouponKind = "fixed"
+	CouponKindPercent     CouponKind = "percent"
+	CouponKindThreshold   CouponKind = "threshold"
+	CouponKindUnspecified CouponKind = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the CouponKind enum.
+func (e CouponKind) Valid() bool {
+	switch e {
+	case CouponKindFixed:
+		return true
+	case CouponKindPercent:
+		return true
+	case CouponKindThreshold:
+		return true
+	case CouponKindUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CouponScope.
+const (
+	CouponScopeAll         CouponScope = "all"
+	CouponScopeMerchant    CouponScope = "merchant"
+	CouponScopeSkus        CouponScope = "skus"
+	CouponScopeUnspecified CouponScope = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the CouponScope enum.
+func (e CouponScope) Valid() bool {
+	switch e {
+	case CouponScopeAll:
+		return true
+	case CouponScopeMerchant:
+		return true
+	case CouponScopeSkus:
+		return true
+	case CouponScopeUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DispatchStatus.
 const (
 	DispatchStatusAccepted    DispatchStatus = "accepted"
@@ -120,6 +168,40 @@ func (e SimulatedOutcome) Valid() bool {
 	}
 }
 
+// Defines values for UserCouponStatus.
+const (
+	UserCouponStatusAvailable   UserCouponStatus = "available"
+	UserCouponStatusExpired     UserCouponStatus = "expired"
+	UserCouponStatusLocked      UserCouponStatus = "locked"
+	UserCouponStatusRedeemed    UserCouponStatus = "redeemed"
+	UserCouponStatusUnspecified UserCouponStatus = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the UserCouponStatus enum.
+func (e UserCouponStatus) Valid() bool {
+	switch e {
+	case UserCouponStatusAvailable:
+		return true
+	case UserCouponStatusExpired:
+		return true
+	case UserCouponStatusLocked:
+		return true
+	case UserCouponStatusRedeemed:
+		return true
+	case UserCouponStatusUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
+// CouponKind 券的类型。`threshold` 满减（适用商品的金额达到门槛，减固定面额）；`percent` 折扣（按比例减，可以封顶）；
+// `fixed` 无门槛（减固定面额）。
+type CouponKind string
+
+// CouponScope 适用范围。`all` 全场；`merchant` 只限一个商家的订单；`skus` 只限列出的商品（门槛和折扣只按这些商品的金额算）。
+type CouponScope string
+
 // CreateOrderItem defines model for CreateOrderItem.
 type CreateOrderItem struct {
 	Quantity int32 `json:"quantity"`
@@ -137,6 +219,11 @@ type CreateOrderRequest struct {
 	// Delivery 配送信息。带上它的订单付款后会派给骑手。
 	Delivery *OrderDelivery    `json:"delivery,omitempty"`
 	Items    []CreateOrderItem `json:"items"`
+
+	// UserCouponId 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。
+	//
+	// Examples: 9007199254741994
+	UserCouponId *Id `json:"user_coupon_id,omitempty"`
 }
 
 // Delivery 一笔订单的配送进展（用户看的），没有任何坐标。
@@ -304,6 +391,9 @@ type NearbyStoreList struct {
 type Order struct {
 	CreateTime time.Time `json:"create_time"`
 
+	// Discount 券减掉的金额。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
+	Discount *Money `json:"discount,omitempty"`
+
 	// ExpireTime 支付截止时间，过期未支付的订单会被关闭
 	ExpireTime time.Time   `json:"expire_time"`
 	Items      []OrderItem `json:"items"`
@@ -322,8 +412,13 @@ type Order struct {
 	// `cancelled` 用户取消；`closed` 超时未支付关单；`failed` 下单失败。
 	Status OrderStatus `json:"status"`
 
-	// Total 一笔金额。`amount` 的单位是该币种的最小货币单位（人民币为分）。
+	// Total 应付金额：商品金额减去 `discount`。
 	Total Money `json:"total"`
+
+	// UserCouponId 这笔订单用的券，没有用券时不出现
+	//
+	// Examples: 9007199254741994
+	UserCouponId *Id `json:"user_coupon_id,omitempty"`
 
 	// UserId 64 位 ID 的十进制字符串。
 	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
@@ -348,7 +443,9 @@ type OrderDelivery struct {
 
 // OrderItem defines model for OrderItem.
 type OrderItem struct {
-	Quantity int32 `json:"quantity"`
+	// Discount 这一行分摊到的优惠，没有用券时不出现。各行加起来等于订单的 `discount`。
+	Discount *Money `json:"discount,omitempty"`
+	Quantity int32  `json:"quantity"`
 
 	// SkuId 64 位 ID 的十进制字符串。
 	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
@@ -543,6 +640,82 @@ type Stock struct {
 	UnitPrice Money `json:"unit_price"`
 }
 
+// UserCoupon defines model for UserCoupon.
+type UserCoupon struct {
+	// BatchId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	BatchId   Id        `json:"batch_id"`
+	ClaimTime time.Time `json:"claim_time"`
+
+	// FaceValue 面额。满减券和无门槛券有
+	FaceValue *Money `json:"face_value,omitempty"`
+
+	// Kind 券的类型。`threshold` 满减（适用商品的金额达到门槛，减固定面额）；`percent` 折扣（按比例减，可以封顶）；
+	// `fixed` 无门槛（减固定面额）。
+	Kind CouponKind `json:"kind"`
+
+	// MaxDiscount 折扣券的优惠封顶，不封顶时不出现
+	MaxDiscount *Money `json:"max_discount,omitempty"`
+
+	// MerchantId 适用范围是 `merchant` 时有
+	//
+	// Examples: 9007199254741994
+	MerchantId *Id `json:"merchant_id,omitempty"`
+
+	// OrderId 锁定或核销这张券的订单，`available` 和 `expired` 时不出现
+	//
+	// Examples: 9007199254741994
+	OrderId *Id `json:"order_id,omitempty"`
+
+	// PayRateBps 折扣券付的比例，万分比：8000 表示打八折。只有折扣券有
+	PayRateBps *int32 `json:"pay_rate_bps,omitempty"`
+
+	// Scope 适用范围。`all` 全场；`merchant` 只限一个商家的订单；`skus` 只限列出的商品（门槛和折扣只按这些商品的金额算）。
+	Scope CouponScope `json:"scope"`
+
+	// SkuIds 适用范围是 `skus` 时有
+	SkuIds *[]Id `json:"sku_ids,omitempty"`
+
+	// Status 券的状态。`available` 可用；`locked` 被一笔待支付的订单占着；`redeemed` 已核销；`expired` 已过期。
+	Status UserCouponStatus `json:"status"`
+
+	// Threshold 门槛：适用商品的金额不低于它才能用。没有门槛时不出现
+	Threshold *Money `json:"threshold,omitempty"`
+
+	// Title 券的名字
+	Title string `json:"title"`
+
+	// UserCouponId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	UserCouponId Id `json:"user_coupon_id"`
+
+	// ValidFrom 有效期的开始（含）
+	ValidFrom time.Time `json:"valid_from"`
+
+	// ValidUntil 有效期的结束（不含）
+	ValidUntil time.Time `json:"valid_until"`
+}
+
+// UserCouponList defines model for UserCouponList.
+type UserCouponList struct {
+	Coupons []UserCoupon `json:"coupons"`
+
+	// NextCursor 下一页的游标，没有下一页时不出现
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// UserCouponStatus 券的状态。`available` 可用；`locked` 被一笔待支付的订单占着；`redeemed` 已核销；`expired` 已过期。
+type UserCouponStatus string
+
+// BatchId defines model for BatchId.
+type BatchId = string
+
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
@@ -584,6 +757,24 @@ type TooManyRequests = Error
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
+
+// ClaimCouponParams defines parameters for ClaimCoupon.
+type ClaimCouponParams struct {
+	// IdempotencyKey 幂等键，由客户端生成，1 到 64 个字符。
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListCouponsParams defines parameters for ListCoupons.
+type ListCouponsParams struct {
+	// Status 只返回这个状态的券；不传表示不筛选。
+	Status *UserCouponStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Limit 每页条数，1 到 100，默认 20。
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor 不透明的分页游标，传上一页响应里的 `next_cursor`。不传表示从最新的开始。
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
 
 // ListMerchantOrdersParams defines parameters for ListMerchantOrders.
 type ListMerchantOrdersParams struct {
@@ -656,6 +847,12 @@ type ReportRiderLocationJSONRequestBody = RiderLocationReport
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ClaimCoupon 领一张券
+	// (POST /api/v1/coupon-batches/{batch_id}/claim)
+	ClaimCoupon(c *gin.Context, batchId BatchId, params ClaimCouponParams)
+	// ListCoupons 列出当前用户的券
+	// (GET /api/v1/coupons)
+	ListCoupons(c *gin.Context, params ListCouponsParams)
 	// ListMerchantOrders 列出商家的订单
 	// (GET /api/v1/merchants/{merchant_id}/orders)
 	ListMerchantOrders(c *gin.Context, merchantId MerchantId, params ListMerchantOrdersParams)
@@ -717,6 +914,101 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(c *gin.Context)
+
+// ClaimCoupon operation middleware
+func (siw *ServerInterfaceWrapper) ClaimCoupon(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "batch_id" -------------
+	var batchId BatchId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "batch_id", c.Param("batch_id"), &batchId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter batch_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ClaimCouponParams
+
+	headers := c.Request.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for Idempotency-Key, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter Idempotency-Key: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		siw.ErrorHandler(c, fmt.Errorf("Header parameter Idempotency-Key is required, but not found"), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ClaimCoupon(c, batchId, params)
+}
+
+// ListCoupons operation middleware
+func (siw *ServerInterfaceWrapper) ListCoupons(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListCouponsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", c.Request.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter status: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", c.Request.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter cursor: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListCoupons(c, params)
+}
 
 // ListMerchantOrders operation middleware
 func (siw *ServerInterfaceWrapper) ListMerchantOrders(c *gin.Context) {
@@ -1249,6 +1541,8 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/pay", wrapper.PayOrder)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/payment", wrapper.GetPayment)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)
+	router.POST(options.BaseURL+"/api/v1/coupon-batches/:batch_id/claim", wrapper.ClaimCoupon)
+	router.GET(options.BaseURL+"/api/v1/coupons", wrapper.ListCoupons)
 	router.GET(options.BaseURL+"/api/v1/skus/:sku_id/stock", wrapper.GetStock)
 	router.GET(options.BaseURL+"/api/v1/stores/nearby", wrapper.ListNearbyStores)
 	router.GET(options.BaseURL+"/api/v1/stores/:store_id/deliverable", wrapper.CheckDelivery)

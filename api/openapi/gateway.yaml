@@ -36,6 +36,8 @@ tags:
     description: 支付
   - name: inventory
     description: 库存
+  - name: coupons
+    description: 优惠券：领券、我的券（下单用券在订单的接口里）
   - name: merchants
     description: 商家视角的查询
   - name: stores
@@ -127,6 +129,12 @@ paths:
         配送范围里，不在就直接返回错误（下单前可以用 `GET /api/v1/stores/{store_id}/deliverable` 先问一次）。
         位置服务暂时不可用时订单照常受理，不做这项判断。门店不属于商品所在的商家时，订单会在轮询中变成 `failed`。
         `delivery` 算在幂等键对应的请求内容里。不带 `delivery` 的订单没有任何变化。
+
+        用券：请求体带 `user_coupon_id`（自己的一张可用的券）。提交时**不检查券**，券在订单落库、价格确定之后才锁定：
+        券能用的订单变成 `pending_payment`，`discount` 是减掉的金额，`total` 是减完之后的应付；
+        券不能用（不存在、被别的订单占着、过期、不满足门槛或适用范围）的订单在轮询中变成 `failed`，券不受影响。
+        订单支付成功后券被核销；取消、超时关单、下单失败时券退回，可以再用。一个订单只能用一张券。
+        `user_coupon_id` 算在幂等键对应的请求内容里。不带它的订单没有任何变化。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -348,6 +356,117 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/coupon-batches/{batch_id}/claim:
+    post:
+      operationId: claimCoupon
+      tags: [coupons]
+      summary: 领一张券
+      description: |
+        从一个批次里领一张券给当前用户（`X-User-Id`）。
+
+        一个批次的总量和每人能领的张数都是有限的：领完了返回 `COUPON_SOLD_OUT`，
+        自己领到上限了返回 `COUPON_CLAIM_LIMIT_REACHED`。这两个结果都是确定的，重试不会变。
+
+        幂等：同一用户用相同的 `Idempotency-Key` 重复提交，只领到一张券，重复请求返回同一张。
+        超时或者 503 之后用同一个键重试，不会多领。
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 领到的券（或幂等重放返回上次领到的那张）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCoupon'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 批次不存在（`COUPON_BATCH_NOT_FOUND`）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: |
+            批次领完了（`COUPON_SOLD_OUT`）、当前用户在这个批次里领到上限了（`COUPON_CLAIM_LIMIT_REACHED`）、
+            不在领取时间里（`COUPON_BATCH_NOT_OPEN`），
+            或幂等键上次用在另一个批次上（`IDEMPOTENCY_KEY_REUSED`）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/coupons:
+    get:
+      operationId: listCoupons
+      tags: [coupons]
+      summary: 列出当前用户的券
+      description: |
+        按领取时间从新到旧列出当前用户（`X-User-Id`）的券，游标分页。用户没有券时返回空数组，不是错误。
+
+        `locked` 的券被一笔待支付的订单占着（`order_id` 是那笔订单），订单取消或关单之后回到 `available`。
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: 只返回这个状态的券；不传表示不筛选。
+          schema:
+            $ref: '#/components/schemas/UserCouponStatus'
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数，1 到 100，默认 20。
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: 不透明的分页游标，传上一页响应里的 `next_cursor`。不传表示从最新的开始。
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 一页券
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCouponList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -793,6 +912,14 @@ components:
       schema:
         type: string
         pattern: '^[1-9][0-9]*$'
+    BatchId:
+      name: batch_id
+      in: path
+      required: true
+      description: 券批次的 ID（正整数的十进制字符串）
+      schema:
+        type: string
+        pattern: '^[1-9][0-9]*$'
     MerchantId:
       name: merchant_id
       in: path
@@ -949,8 +1076,9 @@ components:
           - `PAYMENT_UNAVAILABLE`：支付服务暂时不可用，创建或查询支付单做不了；取消待支付的订单前要向它核对有没有已成功的支付，这时也取消不了。
           - `ORDER_INDEX_UNAVAILABLE`：商家订单列表暂时查不到。
           - `RIDER_LOCATION_UNAVAILABLE`：骑手的位置暂时存不进去也查不到，上报位置、下线做不了。
+          - `COUPON_UNAVAILABLE`：券服务的数据库暂时用不了，领券、查自己的券做不了；用同一个幂等键重试领券不会多领。
           - `FEATURE_DISABLED`：这个功能被暂时关掉了（维护或保护核心功能）。目前可能被关掉的是下单、
-            订单列表、商家订单列表、查库存、查附近的门店、判断配送范围、查配送进展，以及骑手的全部接口；
+            订单列表、商家订单列表、查库存、查附近的门店、判断配送范围、查配送进展、领券、查自己的券，以及骑手的全部接口；
             查单个订单、取消、支付不会被关掉。
       headers:
         X-Trace-Id:
@@ -1007,6 +1135,9 @@ components:
             $ref: '#/components/schemas/CreateOrderItem'
         delivery:
           $ref: '#/components/schemas/OrderDelivery'
+        user_coupon_id:
+          description: 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。
+          $ref: '#/components/schemas/Id'
 
     OrderDelivery:
       description: 配送信息。带上它的订单付款后会派给骑手。
@@ -1059,6 +1190,7 @@ components:
         status:
           $ref: '#/components/schemas/OrderStatus'
         total:
+          description: 应付金额：商品金额减去 `discount`。
           $ref: '#/components/schemas/Money'
         items:
           type: array
@@ -1075,6 +1207,12 @@ components:
           description: 支付成功的时间，未支付时不出现
           type: string
           format: date-time
+        user_coupon_id:
+          description: 这笔订单用的券，没有用券时不出现
+          $ref: '#/components/schemas/Id'
+        discount:
+          description: 券减掉的金额。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
+          $ref: '#/components/schemas/Money'
 
     OrderSummaryList:
       type: object
@@ -1161,6 +1299,95 @@ components:
           format: int32
         unit_price:
           $ref: '#/components/schemas/Money'
+        discount:
+          description: 这一行分摊到的优惠，没有用券时不出现。各行加起来等于订单的 `discount`。
+          $ref: '#/components/schemas/Money'
+
+    UserCouponStatus:
+      description: |
+        券的状态。`available` 可用；`locked` 被一笔待支付的订单占着；`redeemed` 已核销；`expired` 已过期。
+      type: string
+      enum: [unspecified, available, locked, redeemed, expired]
+
+    CouponKind:
+      description: |
+        券的类型。`threshold` 满减（适用商品的金额达到门槛，减固定面额）；`percent` 折扣（按比例减，可以封顶）；
+        `fixed` 无门槛（减固定面额）。
+      type: string
+      enum: [unspecified, threshold, percent, fixed]
+
+    CouponScope:
+      description: |
+        适用范围。`all` 全场；`merchant` 只限一个商家的订单；`skus` 只限列出的商品（门槛和折扣只按这些商品的金额算）。
+      type: string
+      enum: [unspecified, all, merchant, skus]
+
+    UserCoupon:
+      type: object
+      required: [user_coupon_id, batch_id, title, status, kind, scope, valid_from, valid_until, claim_time]
+      properties:
+        user_coupon_id:
+          $ref: '#/components/schemas/Id'
+        batch_id:
+          $ref: '#/components/schemas/Id'
+        title:
+          description: 券的名字
+          type: string
+        status:
+          $ref: '#/components/schemas/UserCouponStatus'
+        kind:
+          $ref: '#/components/schemas/CouponKind'
+        threshold:
+          description: 门槛：适用商品的金额不低于它才能用。没有门槛时不出现
+          $ref: '#/components/schemas/Money'
+        face_value:
+          description: 面额。满减券和无门槛券有
+          $ref: '#/components/schemas/Money'
+        pay_rate_bps:
+          description: 折扣券付的比例，万分比：8000 表示打八折。只有折扣券有
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 9999
+        max_discount:
+          description: 折扣券的优惠封顶，不封顶时不出现
+          $ref: '#/components/schemas/Money'
+        scope:
+          $ref: '#/components/schemas/CouponScope'
+        merchant_id:
+          description: 适用范围是 `merchant` 时有
+          $ref: '#/components/schemas/Id'
+        sku_ids:
+          description: 适用范围是 `skus` 时有
+          type: array
+          items:
+            $ref: '#/components/schemas/Id'
+        valid_from:
+          description: 有效期的开始（含）
+          type: string
+          format: date-time
+        valid_until:
+          description: 有效期的结束（不含）
+          type: string
+          format: date-time
+        claim_time:
+          type: string
+          format: date-time
+        order_id:
+          description: 锁定或核销这张券的订单，`available` 和 `expired` 时不出现
+          $ref: '#/components/schemas/Id'
+
+    UserCouponList:
+      type: object
+      required: [coupons]
+      properties:
+        coupons:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserCoupon'
+        next_cursor:
+          description: 下一页的游标，没有下一页时不出现
+          type: string
 
     PaymentStatus:
       description: 支付单状态。`refunded` 表示支付成功后因订单已关闭或金额不符而退款。
