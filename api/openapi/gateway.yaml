@@ -133,8 +133,13 @@ paths:
         用券：请求体带 `user_coupon_id`（自己的一张可用的券）。提交时**不检查券**，券在订单落库、价格确定之后才锁定：
         券能用的订单变成 `pending_payment`，`discount` 是减掉的金额，`total` 是减完之后的应付；
         券不能用（不存在、被别的订单占着、过期、不满足门槛或适用范围）的订单在轮询中变成 `failed`，券不受影响。
-        订单支付成功后券被核销；取消、超时关单、下单失败时券退回，可以再用。一个订单只能用一张券。
-        `user_coupon_id` 算在幂等键对应的请求内容里。不带它的订单没有任何变化。
+        订单支付成功后券被核销；取消、超时关单、下单失败时券退回，可以再用。
+
+        一个订单最多用两张券：店铺券和平台券各一张（券的 `layer`），写在 `user_coupon_ids` 里，次序无关。
+        先算店铺券，平台券的门槛和折扣按店铺券减过之后的金额算。标了 `exclusive` 的券只能单独用。
+        有一张券不能用，或者两张不能同用（`COUPON_NOT_STACKABLE`），整笔订单变成 `failed`，不会去掉一张继续下单；
+        下单之前可以用 `POST /api/v1/coupons/quote` 试算。只用一张券时写 `user_coupon_id` 或 `user_coupon_ids` 都可以，
+        两个都给返回 400。券号算在幂等键对应的请求内容里（和次序无关）。不带券的订单没有任何变化。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -467,6 +472,59 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/coupons/quote:
+    post:
+      operationId: quoteCoupons
+      tags: [coupons]
+      summary: 试算：这些商品用哪些券最划算
+      description: |
+        下单之前的试算。给出要买的商品，返回当前用户（`X-User-Id`）每张可用的券单独用能不能用、减多少，
+        以及减得最多的一组（`best`）。请求里带 `user_coupon_ids` 时另外返回这一组的结果（`selected`），
+        这一组不能用时返回 `selected_error` 说明原因，仍然是 200。
+
+        **只读，不锁券，结果不作数**：商品的价格可能是缓存里的值，券也可能在下单之前被别的订单占掉。
+        真正的优惠在下单之后、订单落库时计算，以订单上的 `discount` 为准。试算和下单用的是同一套计算，
+        价格和券的状态没有变时两边的数相同。
+
+        不要求幂等键：它不改变任何东西，可以随意重试。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CouponQuoteRequest'
+      responses:
+        '200':
+          description: 试算的结果
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CouponQuote'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 商品不存在（`SKU_NOT_FOUND`）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -1136,8 +1194,15 @@ components:
         delivery:
           $ref: '#/components/schemas/OrderDelivery'
         user_coupon_id:
-          description: 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。
+          description: 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。和 `user_coupon_ids` 只能给一个。
           $ref: '#/components/schemas/Id'
+        user_coupon_ids:
+          description: 这笔订单要用的券，最多两张（店铺券、平台券各一张），不能重复，次序无关。
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/Id'
 
     OrderDelivery:
       description: 配送信息。带上它的订单付款后会派给骑手。
@@ -1208,17 +1273,25 @@ components:
           type: string
           format: date-time
         user_coupon_id:
-          description: 这笔订单用的券，没有用券时不出现
+          description: 这笔订单用的券，没有用券时不出现。用了两张时是其中的第一张，完整的在 `coupons` 里
           $ref: '#/components/schemas/Id'
         discount:
-          description: 券减掉的金额。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
+          description: 券减掉的金额（用了两张时是合计）。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
           $ref: '#/components/schemas/Money'
+        coupons:
+          description: >-
+            用的每一张券和它各自减掉的金额，按计算的先后排列（店铺券在前），加起来等于 `discount`。
+            没有用券、或者订单还在 `creating` 时不出现
+          type: array
+          items:
+            $ref: '#/components/schemas/CouponDiscount'
         fail_reason:
           description: >-
             下单失败的原因码，只在 `failed` 时出现。下单接口先返回 `creating`，失败是之后才知道的，
             轮询到 `failed` 时靠它区分原因：例如 `INSUFFICIENT_STOCK`（库存不足）、
             `PURCHASE_LIMIT_EXCEEDED`（超过限购）、`COUPON_ALREADY_USED`（券已经被别的订单占用或用掉）、
             `COUPON_EXPIRED`（券过期）、`COUPON_NOT_APPLICABLE`（券不适用于这笔订单）、
+            `COUPON_NOT_STACKABLE`（两张券不能同用）、
             `COUPON_UNAVAILABLE`（券服务暂时不可用，可以不带券重新下单）、`CREATE_TIMEOUT`（下单超时）。
             取值和错误响应里的 `reason` 是同一套码，客户端遇到不认识的码按“下单失败”处理。
           type: string
@@ -1325,6 +1398,23 @@ components:
       type: string
       enum: [unspecified, threshold, percent, fixed]
 
+    CouponLayer:
+      description: |
+        券的层。`shop` 店铺券，`platform` 平台券。一笔订单每层最多用一张；两张同用时先算店铺券，
+        平台券按店铺券减过之后的金额算。层和适用范围是两回事：范围说减在哪些商品上，层说先后和互斥。
+      type: string
+      enum: [unspecified, shop, platform]
+
+    CouponDiscount:
+      description: 一张券和它减掉的金额。
+      type: object
+      required: [user_coupon_id, discount]
+      properties:
+        user_coupon_id:
+          $ref: '#/components/schemas/Id'
+        discount:
+          $ref: '#/components/schemas/Money'
+
     CouponScope:
       description: |
         适用范围。`all` 全场；`merchant` 只限一个商家的订单；`skus` 只限列出的商品（门槛和折扣只按这些商品的金额算）。
@@ -1333,7 +1423,7 @@ components:
 
     UserCoupon:
       type: object
-      required: [user_coupon_id, batch_id, title, status, kind, scope, valid_from, valid_until, claim_time]
+      required: [user_coupon_id, batch_id, title, status, kind, scope, layer, exclusive, valid_from, valid_until, claim_time]
       properties:
         user_coupon_id:
           $ref: '#/components/schemas/Id'
@@ -1363,6 +1453,11 @@ components:
           $ref: '#/components/schemas/Money'
         scope:
           $ref: '#/components/schemas/CouponScope'
+        layer:
+          $ref: '#/components/schemas/CouponLayer'
+        exclusive:
+          description: 为 true 时这张券只能单独用，不和别的券同用
+          type: boolean
         merchant_id:
           description: 适用范围是 `merchant` 时有
           $ref: '#/components/schemas/Id'
@@ -1385,6 +1480,99 @@ components:
         order_id:
           description: 锁定或核销这张券的订单，`available` 和 `expired` 时不出现
           $ref: '#/components/schemas/Id'
+
+    CouponQuoteRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          description: 要买的商品，规则同下单：至少一项，`sku_id` 不能重复，都属于同一个商家。
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CreateOrderItem'
+        user_coupon_ids:
+          description: 可选：自己选的一组券（最多两张，不能重复）。给了的话响应里另有这一组的结果。
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/Id'
+
+    QuotedCoupon:
+      description: 一张券单独用在这些商品上的结果。
+      type: object
+      required: [coupon, usable]
+      properties:
+        coupon:
+          $ref: '#/components/schemas/UserCoupon'
+        usable:
+          description: 单独用能不能用
+          type: boolean
+        discount:
+          description: 单独用减多少，不能用时不出现
+          $ref: '#/components/schemas/Money'
+        reason:
+          description: 不能用的原因码（例如 `COUPON_NOT_APPLICABLE`），能用时不出现
+          type: string
+
+    CouponStackQuote:
+      description: 一组券一起用的结果。
+      type: object
+      required: [coupons, discount, payable]
+      properties:
+        coupons:
+          description: 每张券各自减掉的金额，按计算的先后排列（店铺券在前）
+          type: array
+          items:
+            $ref: '#/components/schemas/CouponDiscount'
+        discount:
+          description: 总优惠
+          $ref: '#/components/schemas/Money'
+        payable:
+          description: 应付：商品金额减去总优惠
+          $ref: '#/components/schemas/Money'
+
+    CouponQuote:
+      type: object
+      required: [goods_amount, coupons, truncated, stale]
+      properties:
+        goods_amount:
+          description: 商品金额（各行单价乘数量之和）
+          $ref: '#/components/schemas/Money'
+        coupons:
+          description: 当前用户此刻可用的券，按到期时间从近到远，各自单独用的结果
+          type: array
+          items:
+            $ref: '#/components/schemas/QuotedCoupon'
+        best:
+          description: >-
+            减得最多的一组券；没有一张能用时不出现。一样多时张数少的优先，再先到期的优先，再券号小的优先，
+            所以同样的输入总是推荐同一组。它不一定是“每层各取减得最多的那张”：店铺券减得越多，平台券的门槛越难满足
+          $ref: '#/components/schemas/CouponStackQuote'
+        selected:
+          description: 请求里的 `user_coupon_ids` 这一组的结果。没给，或者这一组不能用时不出现
+          $ref: '#/components/schemas/CouponStackQuote'
+        selected_error:
+          description: 请求里的 `user_coupon_ids` 这一组不能用时出现
+          type: object
+          required: [reason]
+          properties:
+            reason:
+              description: >-
+                原因码：`COUPON_NOT_FOUND`、`COUPON_ALREADY_USED`、`COUPON_EXPIRED`、`COUPON_NOT_APPLICABLE`，
+                或 `COUPON_NOT_STACKABLE`（两张不能同用）
+              type: string
+            user_coupon_id:
+              description: 是哪一张券不能用；`COUPON_NOT_STACKABLE` 时不出现
+              $ref: '#/components/schemas/Id'
+        truncated:
+          description: 可用的券太多，只看了最先到期的 100 张
+          type: boolean
+        stale:
+          description: 商品的价格里有缓存的旧值（库存服务的库暂时不通）
+          type: boolean
 
     UserCouponList:
       type: object

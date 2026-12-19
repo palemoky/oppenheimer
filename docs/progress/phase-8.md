@@ -53,3 +53,8 @@
 - **order 还不认识券**：下单请求里的 `user_coupon_id` 现在被 order 忽略（proto 字段加了，order 的代码没动）。在 order 接入之前不要部署 gateway 的这一版。
 - **提交并推送了**（12-19）：分支 `phase-8-coupon`（从 `main` 开的），三个提交（设计和计划、接口定义和 gateway、券服务），还没开 PR。`go work sync` 会顺手改 `services/gateway/go.mod`，和这件事无关，不要带进提交。本机的 compose 可能还起着（`make up-core`），`coupon_db` 里有冒烟留下的一个模板、一个批次、两张券。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。
+
+## 从进度文件的“阻塞项与待确认”搬来的（2026-12-19，都是已经了结的）
+
+- （已定）1 亿数据量：主人 2026-11-22 定了不做，理由在 `docs/notes/3b-capacity.md` 第 8 节。
+- 内存测试已做完：memtest86+ 完整跑了两轮没有错误（2026-11-17，主人在开机菜单里跑的），之后已卸载。

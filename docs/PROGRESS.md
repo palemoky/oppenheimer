@@ -13,27 +13,27 @@
 
 | | |
 |---|---|
-| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券）设计已确认（[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067），纯计算写完，接着改 proto**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-coupon`（2026-12-19 从 `main` 开的，没有推送）；PR #35 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
+| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券）设计已确认（[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067），纯计算、proto 和 OpenAPI 做完，接着做 coupon**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 分支 | `phase-8b-coupon`（2026-12-19 从 `main` 开的，PR #36）；PR #35 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 全部（第一项做了纯计算那一步）。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 全部（第一项做了纯计算和接口定义两步）。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 14:40 UTC。PR #35 合并了，分支 `phase-8b-coupon`（没有推送）。8b 第一项的设计主人确认了，写了 ADR-0067 和第一步 `rule` 的纯计算；gateway 修了一处并部署到了集群。都提交了。**
+**写于 2026-12-19 约 15:15 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项做完了两步：`rule` 的纯计算、proto 和 OpenAPI；gateway 修了一处并部署到了集群。都提交并推送了。**
 
-- **8b 第一项**（[设计 8b（一）](design/8b-coupon-stacking.md)，[ADR-0067](adr/0067-coupon-stacking-by-layer.md)）：`rule` 的 `CheckStack`、`ApplyStack`、`Best` 写完，表驱动加随机测试（`Best` 对着穷举核对），coupon 模块 `make lint test` 通过。**下一步是 proto 和 OpenAPI**，子任务列在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面。
+- **8b 第一项**（[设计 8b（一）](design/8b-coupon-stacking.md)，[ADR-0067](adr/0067-coupon-stacking-by-layer.md)）：`rule` 的 `CheckStack`、`ApplyStack`、`Best` 写完并对着穷举核对过；proto 和 OpenAPI 改完（多券的 `Lock`、`Quote`、`GetPrices`、下单请求和订单上的券、试算接口）。**新的 RPC 和字段只有定义，服务端还没有实现**；gateway 先把两张券的下单和试算接口答成 503 `FEATURE_DISABLED`，细节和要换掉的两处在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面。**下一步是 coupon：迁移 `00002`、`Lock` 多券、`Quote`。**
 - **gateway：没配下游的功能不再报成“被人关掉”**（`degrade.Set.Absent`，`pkg/degrade` 和 gateway 的 `main.go`）。起因：13:08 部署的 gateway 第一次带阶段 10a 的代码，集群上没有 location，9 个开关启动时被关上，`DegradeSwitchLeftOff` 14:09 起响了 9 条。14:26 UTC 部署 gateway `ba71933-p4`（渲染结果只差镜像 tag），14:33 告警消失，这些接口照旧答 503。
 - **coupon 的看板和告警** 14:18 UTC 下发：业务总览加一行“优惠券”；`ServiceMetricsMissing`、`ConsumerNotConsuming` 的清单补上 coupon；`BreakerOpen` 对 `coupon` 只看“打开”（细节在计划文件 8a 最后一项）。
 - **`BreakerOpen`（order 的 `coupon`）13:23 到 14:01 UTC 响过**：上次验证之后一个 order 实例停在半开 39 分钟；14:01 用两个测试用户各下一笔带券订单再取消，闭合了。
-- 这次跑 `make test`（`pkg`）有一次失败没有看到是哪个用例（输出被截掉了），之后连跑三遍都通过，没有再出现。
+- PR #36 的 CI 第一次只有 `faults` 失败（order 的 `TestPinExpires`，50 毫秒的真实时限，和改动无关），用例改稳了。`make test`（`pkg`）有一次失败没有看到是哪个用例，之后三遍都通过。
 - **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. 分支 `phase-8b-coupon` 要不要现在推送并开 PR（已经有四个提交，其中 gateway 的修复和告警已经在集群上）。
+1. **PR #36** 什么时候合并：可以现在合（定义先进 `main`，gateway 对没实现的部分答 503），也可以等 8b 第一项做完。gateway 的修复和告警已经在集群上。
 2. 熔断器验证时看到的两件小事要不要改：打开熔断器的那条消息还要等完自己的退避（分区停 3.6 秒而不是 1.8 秒）；券服务不在时领券答的是 503 `UNAVAILABLE`，不是带原因码的降级错误。都不急。
 3. **没配 `COUPON_ADDR` 时带券的订单**：现在是受理时拒绝，503 `FEATURE_DISABLED`。集群上配了，这条路径只在回退时走到。
 4. `recon-daily` 要不要带上券这一对：订单那一侧按“带券”过滤，没有索引，每个订单表是一次全表扫描（上千万行）。建议先手工跑一次量出耗时再定。
@@ -60,7 +60,7 @@
 
 ## 下一步
 
-1. **8b 第一项接着做**：串行改 proto 和 OpenAPI（`coupon.v1` 的 `Lock` 多券和 `Quote`、`inventory.v1` 的 `GetPrices`、下单请求和 `Order`、订单事件、gateway 的试算接口），然后 coupon 的迁移和 `Lock` 多券（主会话写），inventory 的 `GetPrices` 可以派出去。次序在设计第 9 节。动集群（`coupon_db` 迁移、订单表加列）前先登记、先问。
+1. **8b 第一项接着做**（次序在设计第 9 节，子任务在计划文件里）：coupon 的迁移 `00002`、`Lock` 多券、`Quote`（主会话写，加 `errx` 的 `COUPON_NOT_STACKABLE`）；inventory 的 `GetPrices` 可以派出去；然后 order 接入、gateway 的试算、recon、e2e。动集群（`coupon_db` 迁移、订单表加列）前先登记、先问。PR #36 推送后的 CI 结果要看一眼。
 2. 提交前跑 `make lint test` 和 `make test-faults`；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-daily` 带上券（“等主人定的”第 4 条）；`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 4. 8b 其余各项动工前各自细化；退款分摊要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
@@ -91,6 +91,8 @@
 
 ## 阻塞项与待确认
 
+- **order 的 `internal/service` 测试包本机带 `-race` 要跑 9 分多钟，贴着 `go test` 默认的 10 分钟上限**（2026-12-19：一次 600 秒超时，单独重跑 550 秒通过；CI 上整个 order 的 job 不到 6 分钟）。没有查出原因。看到的一个情况：本机 Kafka 里积了 549 个 topic、`mysql` 里 172 个库（测试留下的），可能拖慢建 topic 和建库，**没有证实**。先试 `make down-volumes && make up` 之后再量一次；还慢就按用例看耗时。
+
 - **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。
 
 - **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。
@@ -98,10 +100,6 @@
 - **`TestLandConcurrentRedeliveredShuffled` 在 CI 上偶发失败过一次**（2026-11-22，`0db0499`，重跑通过）：主人定了暂时不改，再出现时再说，见“3b 收尾”一段。
 
 - **`pkg/cache` 的 `TestConcurrentColdKeyLoadsOnceInProcess` 在本机带 `-race` 时偶发失败**（2026-11-24 发现，`loaded 2 times, want 1`，和当天的改动无关）。**直接原因查到了（2026-11-24 09:10 UTC，用一份带日志的临时用例，已删）**：每次失败都恰好有一个 `Get` 开头那次读 Redis 超过了 200 毫秒的短时限（`readTimeout`，日志 `cache read failed, loading from source ... context deadline exceeded`）。它被当成“Redis 不可用”，不再碰 Redis、直接回源；这时第一趟回源（100 毫秒）已经结束，singleflight 里没有可搭的，于是多回源一次。**这是代码按设计在走**（1d 的 6.18：Redis 挂住时不让请求等），不会读到错的值；用例断言的“恰好 1 次”默认了没有一次读会超过 200 毫秒。失败率：机器空闲时 30 次里 3 次，有别的编译在跑时 40 次里 6 次；先用 100 个并发的 `PING` 把连接池预热之后降到 100 次里 2 次、150 次里 2 次（仍然是同一条日志）。**没有查到的**：预热之后为什么还会有读超过 200 毫秒（连接池 32 个连接、100 个并发，带 `-race`；失败的那几轮里同时有 5 到 10 个 `Get` 慢到 190 毫秒以上，像是一批连接一起卡了一下，没有再往下查）；不带 `-race` 会不会出现没有试。**主人定了按建议改（2026-11-24）**：`Config.ReadTimeout`（默认仍是 200 毫秒）加了，这个用例把它设成 5 秒，并且先用并发的 `PING` 把连接池建满（`warmPool`）。**改完失败率从约一成降到 300 次里 2 次，没有清零**：剩下的失败每次都卡整整 1 秒，日志是 go-redis 自己的读超时（`i/o timeout`）。继续查到的：新建的 go-redis 客户端上 100 个并发的首次 `GET`，约 9% 超过 150 毫秒，集中在 1 秒，最长 4 秒（像 TCP 握手重传的间隔）；8 个并发时一次都没有；不经过 go-redis、直接 TCP 连 8 个并发也没有。**推断（没有证实）**：一下子建几十条连接时，本机经容器端口转发（OrbStack）偶尔有连接卡住，是本机环境的事，不是缓存的逻辑；连续跑几百遍时前一遍留下的大量建连断连 让它更容易出现。CI（Linux）上这个用例有没有失败过没有专门查。再出现时先看是不是卡 1 秒。
-
-- （已定）1 亿数据量：主人 2026-11-22 定了不做，理由在 `docs/notes/3b-capacity.md` 第 8 节。
-
-- 内存测试已做完：memtest86+ 完整跑了两轮没有错误（2026-11-17，主人在开机菜单里跑的），之后已卸载。
 
 ## 设备状态（上次已知）
 

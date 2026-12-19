@@ -42,6 +42,14 @@ service InventoryService {
   //   NOT_FOUND  reason=SKU_NOT_FOUND
   rpc GetStock(GetStockRequest) returns (GetStockResponse);
 
+  // GetPrices 查询一组 SKU 的单价和所属的商家。给下单之前的试算用（设计文档 8b（一）第 6 节），展示类的读：
+  // 可能是缓存里的数；下单时的价格以 Reserve 返回的为准。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT  reason=INVALID_ARGUMENT  没有 SKU、SKU 重复，或者超过 100 个
+  //   NOT_FOUND         reason=SKU_NOT_FOUND     其中有不存在的 SKU
+  rpc GetPrices(GetPricesRequest) returns (GetPricesResponse);
+
   // WarmUp 把指定 SKU 的可售数量和限购数量装载进库存闸门（Redis）。
   //
   // 只在 SKU 尚未装载时写入数量，所以重复调用、并发调用都是安全的。
@@ -100,6 +108,24 @@ message GetStockResponse {
   // stale 为 true 表示这是上一次查到的数：库存的库这一刻不通，没有读到现在的（ADR-0059）。
   // 只可能出现在展示用的查询上；下单、对账不读这个接口的数。
   bool stale = 6;
+}
+
+message GetPricesRequest {
+  // 1 到 100 个，不能重复。
+  repeated int64 sku_ids = 1;
+}
+
+message SKUPrice {
+  int64 sku_id = 1;
+  oppenheimer.common.v1.Money unit_price = 2;
+  int64 merchant_id = 3;
+}
+
+message GetPricesResponse {
+  // 和请求里的 sku_ids 一一对应。
+  repeated SKUPrice prices = 1;
+  // stale 为 true 表示其中有上一次查到的数：库存的库这一刻不通（ADR-0059）。
+  bool stale = 2;
 }
 
 message WarmUpRequest {

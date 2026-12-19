@@ -75,6 +75,7 @@ var operations = [...]operation{
 	{http.MethodGet, "/api/v1/orders/:order_id/delivery", "getDelivery", callerUser},
 	{http.MethodPost, "/api/v1/coupon-batches/:batch_id/claim", "claimCoupon", callerUser},
 	{http.MethodGet, "/api/v1/coupons", "listCoupons", callerUser},
+	{http.MethodPost, "/api/v1/coupons/quote", "quoteCoupons", callerUser},
 	{http.MethodGet, "/api/v1/skus/:sku_id/stock", "getStock", callerUser},
 	{http.MethodGet, "/api/v1/merchants/:merchant_id/orders", "listMerchantOrders", callerUser},
 	{http.MethodGet, "/api/v1/stores/nearby", "listNearbyStores", callerUser},
@@ -151,6 +152,8 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"claimCoupon": {Rate: 5, Burst: 10},
 	// 结算页和“我的券”翻页。
 	"listCoupons": {Rate: 10, Burst: 20},
+	// 结算页每改一次商品或选的券就试算一次，比翻“我的券”频繁；每次要读两个下游。
+	"quoteCoupons": {Rate: 10, Burst: 20},
 }
 
 // OperationIDs 返回规范里所有接口的 operationId，按字母序。

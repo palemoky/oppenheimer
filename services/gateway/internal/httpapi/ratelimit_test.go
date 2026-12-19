@@ -328,6 +328,7 @@ func TestRateLimitKeysUseOperationID(t *testing.T) {
 		"getDelivery":        {http.MethodGet, "/api/v1/orders/1/delivery"},
 		"claimCoupon":        {http.MethodPost, "/api/v1/coupon-batches/1/claim"},
 		"listCoupons":        {http.MethodGet, "/api/v1/coupons"},
+		"quoteCoupons":       {http.MethodPost, "/api/v1/coupons/quote"},
 		// 骑手的接口：“用户”这一维按骑手号分桶，前缀是 rd:，不和用户号 7 撞在一起。
 		"reportRiderLocation": {http.MethodPost, "/api/v1/rider/location"},
 		"setRiderOffline":     {http.MethodPost, "/api/v1/rider/offline"},

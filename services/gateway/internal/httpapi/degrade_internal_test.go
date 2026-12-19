@@ -52,7 +52,7 @@ func TestLocationSwitches(t *testing.T) {
 		}
 	}
 	// 由 coupon 回答的是另外两个，不和 location 的混在一起。
-	if got, want := CouponSwitches(), []string{SwitchCouponClaim, SwitchCouponList}; !slices.Equal(got, want) {
+	if got, want := CouponSwitches(), []string{SwitchCouponClaim, SwitchCouponList, SwitchCouponQuote}; !slices.Equal(got, want) {
 		t.Errorf("CouponSwitches() = %v, want %v", got, want)
 	}
 	if got := LocationSwitches(); len(got) != len(want) {

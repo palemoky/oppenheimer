@@ -59,6 +59,7 @@ func sampleCoupons() (threshold, percent *couponv1.UserCoupon) {
 		Rule: &couponv1.CouponRule{
 			Kind: couponv1.CouponKind_COUPON_KIND_THRESHOLD, Threshold: money(10000), FaceValue: money(2000),
 			Scope: couponv1.CouponScope_COUPON_SCOPE_ALL,
+			Layer: couponv1.CouponLayer_COUPON_LAYER_PLATFORM,
 		},
 		ValidFrom: from, ValidUntil: until, ClaimTime: claimed,
 	}
@@ -68,6 +69,7 @@ func sampleCoupons() (threshold, percent *couponv1.UserCoupon) {
 		Rule: &couponv1.CouponRule{
 			Kind: couponv1.CouponKind_COUPON_KIND_PERCENT, Threshold: money(0), PayRateBps: 8000, MaxDiscount: money(5000),
 			Scope: couponv1.CouponScope_COUPON_SCOPE_SKUS, SkuIds: []int64{42, bigID},
+			Layer: couponv1.CouponLayer_COUPON_LAYER_SHOP, Exclusive: true,
 		},
 		ValidFrom: from, ValidUntil: until, ClaimTime: claimed,
 	}
@@ -88,7 +90,7 @@ func TestClaimCoupon(t *testing.T) {
 	// 没有门槛以外的可选字段（折扣率、封顶、商家、SKU、订单）时都不出现；ID 是字符串。
 	want := `{"user_coupon_id":"9007199254741994","batch_id":"11","title":"满 100 减 20","status":"available",
 		"kind":"threshold","threshold":{"amount":10000,"currency":"CNY"},"face_value":{"amount":2000,"currency":"CNY"},
-		"scope":"all","valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z"}`
+		"scope":"all","layer":"platform","exclusive":false,"valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z"}`
 	if !jsonEqual(t, []byte(r.raw), []byte(want)) {
 		t.Errorf("body = %s", r.raw)
 	}
@@ -169,7 +171,7 @@ func TestListCoupons(t *testing.T) {
 	}
 	// 折扣券：没有面额，门槛为 0 不出现，有折扣率、封顶、SKU 和占着它的订单。
 	want := `{"user_coupon_id":"8","batch_id":"12","title":"指定商品八折","status":"locked","kind":"percent",
-		"pay_rate_bps":8000,"max_discount":{"amount":5000,"currency":"CNY"},"scope":"skus","sku_ids":["42","9007199254741994"],
+		"pay_rate_bps":8000,"max_discount":{"amount":5000,"currency":"CNY"},"scope":"skus","sku_ids":["42","9007199254741994"],"layer":"shop","exclusive":true,
 		"valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z","order_id":"555"}`
 	got, err := json.Marshal(coupons[0])
 	if err != nil {
@@ -311,5 +313,49 @@ func TestFailedOrderCarriesReason(t *testing.T) {
 	r = do(t, h, "GET", "/api/v1/orders/9007199254741994", "7", "")
 	if r.status != http.StatusOK || r.body["status"] != "failed" || r.body["fail_reason"] != errx.ReasonCouponExpired {
 		t.Fatalf("status = %d, body %s", r.status, r.raw)
+	}
+}
+
+// TestCreateOrderCouponFields：下单请求里券的两种写法。一张券不管写在哪个字段里，带给 order 的都是 user_coupon_id；
+// 两个字段都给、张数不对、重复、不是正数是 400；两张券在 order 接入之前明说还不能用，不带下去。
+func TestCreateOrderCouponFields(t *testing.T) {
+	h, order := couponHandler(t, &fakeCoupon{})
+	calls := 0
+	order.create = func(*orderv1.SubmitOrderRequest) (*orderv1.SubmitOrderResponse, error) {
+		calls++
+		return &orderv1.SubmitOrderResponse{Order: sampleOrder()}, nil
+	}
+	post := func(coupons string) result {
+		return do(t, h, "POST", "/api/v1/orders", "7", `{"items":[{"sku_id":"42","quantity":2}],`+coupons+`}`, "Idempotency-Key", "k")
+	}
+	if r := post(`"user_coupon_ids":["8"]`); r.status != http.StatusAccepted || order.lastCreate.GetUserCouponId() != 8 || len(order.lastCreate.GetUserCouponIds()) != 0 {
+		t.Errorf("one coupon in the list: status = %d, passed down %d %v", r.status, order.lastCreate.GetUserCouponId(), order.lastCreate.GetUserCouponIds())
+	}
+	calls = 0
+	for _, bad := range []string{
+		`"user_coupon_id":"8","user_coupon_ids":["8"]`,
+		`"user_coupon_ids":[]`,
+		`"user_coupon_ids":["8","9","10"]`,
+		`"user_coupon_ids":["8","8"]`,
+		`"user_coupon_ids":["8","0"]`,
+		`"user_coupon_ids":["-1"]`,
+	} {
+		if r := post(bad); r.status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, body %s", bad, r.status, r.raw)
+		}
+	}
+	if r := post(`"user_coupon_ids":["8","9"]`); r.status != http.StatusServiceUnavailable || errCode(t, r) != errx.ReasonFeatureDisabled {
+		t.Errorf("two coupons: status = %d, body %s", r.status, r.raw)
+	}
+	if calls != 0 {
+		t.Errorf("order was called %d times for requests that must not reach it", calls)
+	}
+}
+
+func TestQuoteCouponsNotAvailableYet(t *testing.T) {
+	h, _ := couponHandler(t, &fakeCoupon{})
+	r := do(t, h, "POST", "/api/v1/coupons/quote", "7", `{"items":[{"sku_id":"42","quantity":2}]}`)
+	if r.status != http.StatusServiceUnavailable || errCode(t, r) != errx.ReasonFeatureDisabled {
+		t.Errorf("status = %d, body %s", r.status, r.raw)
 	}
 }

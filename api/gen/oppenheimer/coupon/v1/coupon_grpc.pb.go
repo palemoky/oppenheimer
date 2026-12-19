@@ -22,6 +22,7 @@ const (
 	CouponService_Claim_FullMethodName           = "/oppenheimer.coupon.v1.CouponService/Claim"
 	CouponService_ListUserCoupons_FullMethodName = "/oppenheimer.coupon.v1.CouponService/ListUserCoupons"
 	CouponService_Lock_FullMethodName            = "/oppenheimer.coupon.v1.CouponService/Lock"
+	CouponService_Quote_FullMethodName           = "/oppenheimer.coupon.v1.CouponService/Quote"
 	CouponService_Redeem_FullMethodName          = "/oppenheimer.coupon.v1.CouponService/Redeem"
 	CouponService_Release_FullMethodName         = "/oppenheimer.coupon.v1.CouponService/Release"
 )
@@ -34,13 +35,14 @@ const (
 //
 // 一笔订单对券的占用有三个操作，都以 order_id 为幂等键，重复调用结果相同（和库存的预占、确认、释放一一对应）：
 //
-//	Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊
+//	Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊。一笔订单可以用两张券（店铺券、平台券各一张），
+//	         几张券要么全锁上、要么一张不锁，之后一起核销、一起释放
 //	Redeem   支付成功后核销：LOCKED -> REDEEMED
 //	Release  取消、关单或创建失败后释放：LOCKED -> AVAILABLE
 //
 // Redeem 和 Release 平时由券服务自己消费订单事件触发，这两个 RPC 给对账的修复和测试用。
 //
-// 设计见 docs/design/8a-coupon.md，取舍见 ADR-0066。
+// 设计见 docs/design/8a-coupon.md、docs/design/8b-coupon-stacking.md，取舍见 ADR-0066、ADR-0067。
 type CouponServiceClient interface {
 	// Claim 领一张券。以 (user_id, idempotency_key) 幂等：重复请求返回第一次领到的那张券。
 	//
@@ -57,9 +59,11 @@ type CouponServiceClient interface {
 	// 错误：
 	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
 	ListUserCoupons(ctx context.Context, in *ListUserCouponsRequest, opts ...grpc.CallOption) (*ListUserCouponsResponse, error)
-	// Lock 为订单锁定一张券，并算出这张券在这笔订单上的优惠。
+	// Lock 为订单锁定一张或两张券，并算出它们在这笔订单上的优惠。
 	//
 	// 重复调用返回第一次锁定时算出的结果。优惠金额严格小于订单的商品金额（不产生 0 元订单）。
+	// 两张券时逐层计算：先店铺券，再在减过之后的金额上算平台券。有一张不能用就整个拒绝，一张都不锁；
+	// 错误的原因码是不能用的那一张的。
 	//
 	// 错误：
 	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT
@@ -67,9 +71,20 @@ type CouponServiceClient interface {
 	//   FAILED_PRECONDITION  reason=COUPON_ALREADY_USED     券被别的订单锁着，或者已经核销
 	//   FAILED_PRECONDITION  reason=COUPON_EXPIRED          券已过期，或者还没到有效期
 	//   FAILED_PRECONDITION  reason=COUPON_NOT_APPLICABLE   订单不满足券的条件（适用范围、门槛、币种）
+	//   FAILED_PRECONDITION  reason=COUPON_NOT_STACKABLE    这两张券不能同用（同一层，或者其中一张只能单独用）
 	//   FAILED_PRECONDITION  reason=COUPON_LOCK_RELEASED    这笔订单的锁定已被释放（含先于 Lock 到达的 Release），不允许再锁
 	//   ALREADY_EXISTS       reason=COUPON_LOCK_MISMATCH    这笔订单已经锁过，但本次的券或订单内容与上次不同
 	Lock(ctx context.Context, in *LockRequest, opts ...grpc.CallOption) (*LockResponse, error)
+	// Quote 试算：这笔还没下的订单，用户手里的每张券能不能用、减多少，哪一组减得最多。只读，不锁券。
+	//
+	// 结果不作数：调用方给的金额可能来自缓存，券也可能在下单之前被别的订单占掉；落库时的 Lock 重新算，以那一次为准。
+	// Quote 和 Lock 用同一个计算，同样的输入一定得到同样的数。
+	//
+	// 请求里指定的那一组券不能用不是错误，写在答复的 selected_error 里。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
+	Quote(ctx context.Context, in *QuoteRequest, opts ...grpc.CallOption) (*QuoteResponse, error)
 	// Redeem 把订单锁定的券核销。
 	//
 	// 错误：
@@ -123,6 +138,16 @@ func (c *couponServiceClient) Lock(ctx context.Context, in *LockRequest, opts ..
 	return out, nil
 }
 
+func (c *couponServiceClient) Quote(ctx context.Context, in *QuoteRequest, opts ...grpc.CallOption) (*QuoteResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(QuoteResponse)
+	err := c.cc.Invoke(ctx, CouponService_Quote_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *couponServiceClient) Redeem(ctx context.Context, in *RedeemRequest, opts ...grpc.CallOption) (*RedeemResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RedeemResponse)
@@ -151,13 +176,14 @@ func (c *couponServiceClient) Release(ctx context.Context, in *ReleaseRequest, o
 //
 // 一笔订单对券的占用有三个操作，都以 order_id 为幂等键，重复调用结果相同（和库存的预占、确认、释放一一对应）：
 //
-//	Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊
+//	Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊。一笔订单可以用两张券（店铺券、平台券各一张），
+//	         几张券要么全锁上、要么一张不锁，之后一起核销、一起释放
 //	Redeem   支付成功后核销：LOCKED -> REDEEMED
 //	Release  取消、关单或创建失败后释放：LOCKED -> AVAILABLE
 //
 // Redeem 和 Release 平时由券服务自己消费订单事件触发，这两个 RPC 给对账的修复和测试用。
 //
-// 设计见 docs/design/8a-coupon.md，取舍见 ADR-0066。
+// 设计见 docs/design/8a-coupon.md、docs/design/8b-coupon-stacking.md，取舍见 ADR-0066、ADR-0067。
 type CouponServiceServer interface {
 	// Claim 领一张券。以 (user_id, idempotency_key) 幂等：重复请求返回第一次领到的那张券。
 	//
@@ -174,9 +200,11 @@ type CouponServiceServer interface {
 	// 错误：
 	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
 	ListUserCoupons(context.Context, *ListUserCouponsRequest) (*ListUserCouponsResponse, error)
-	// Lock 为订单锁定一张券，并算出这张券在这笔订单上的优惠。
+	// Lock 为订单锁定一张或两张券，并算出它们在这笔订单上的优惠。
 	//
 	// 重复调用返回第一次锁定时算出的结果。优惠金额严格小于订单的商品金额（不产生 0 元订单）。
+	// 两张券时逐层计算：先店铺券，再在减过之后的金额上算平台券。有一张不能用就整个拒绝，一张都不锁；
+	// 错误的原因码是不能用的那一张的。
 	//
 	// 错误：
 	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT
@@ -184,9 +212,20 @@ type CouponServiceServer interface {
 	//   FAILED_PRECONDITION  reason=COUPON_ALREADY_USED     券被别的订单锁着，或者已经核销
 	//   FAILED_PRECONDITION  reason=COUPON_EXPIRED          券已过期，或者还没到有效期
 	//   FAILED_PRECONDITION  reason=COUPON_NOT_APPLICABLE   订单不满足券的条件（适用范围、门槛、币种）
+	//   FAILED_PRECONDITION  reason=COUPON_NOT_STACKABLE    这两张券不能同用（同一层，或者其中一张只能单独用）
 	//   FAILED_PRECONDITION  reason=COUPON_LOCK_RELEASED    这笔订单的锁定已被释放（含先于 Lock 到达的 Release），不允许再锁
 	//   ALREADY_EXISTS       reason=COUPON_LOCK_MISMATCH    这笔订单已经锁过，但本次的券或订单内容与上次不同
 	Lock(context.Context, *LockRequest) (*LockResponse, error)
+	// Quote 试算：这笔还没下的订单，用户手里的每张券能不能用、减多少，哪一组减得最多。只读，不锁券。
+	//
+	// 结果不作数：调用方给的金额可能来自缓存，券也可能在下单之前被别的订单占掉；落库时的 Lock 重新算，以那一次为准。
+	// Quote 和 Lock 用同一个计算，同样的输入一定得到同样的数。
+	//
+	// 请求里指定的那一组券不能用不是错误，写在答复的 selected_error 里。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
+	Quote(context.Context, *QuoteRequest) (*QuoteResponse, error)
 	// Redeem 把订单锁定的券核销。
 	//
 	// 错误：
@@ -218,6 +257,9 @@ func (UnimplementedCouponServiceServer) ListUserCoupons(context.Context, *ListUs
 }
 func (UnimplementedCouponServiceServer) Lock(context.Context, *LockRequest) (*LockResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Lock not implemented")
+}
+func (UnimplementedCouponServiceServer) Quote(context.Context, *QuoteRequest) (*QuoteResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Quote not implemented")
 }
 func (UnimplementedCouponServiceServer) Redeem(context.Context, *RedeemRequest) (*RedeemResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Redeem not implemented")
@@ -300,6 +342,24 @@ func _CouponService_Lock_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CouponService_Quote_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QuoteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CouponServiceServer).Quote(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CouponService_Quote_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CouponServiceServer).Quote(ctx, req.(*QuoteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _CouponService_Redeem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RedeemRequest)
 	if err := dec(in); err != nil {
@@ -354,6 +414,10 @@ var CouponService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Lock",
 			Handler:    _CouponService_Lock_Handler,
+		},
+		{
+			MethodName: "Quote",
+			Handler:    _CouponService_Quote_Handler,
 		},
 		{
 			MethodName: "Redeem",

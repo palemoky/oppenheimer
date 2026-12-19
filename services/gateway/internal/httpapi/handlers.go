@@ -173,13 +173,22 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 	}
 
 	// 券号原样带给 order，这里不查券：券在订单落库、价格确定之后才锁定（设计文档 8a 第 5 节）。
+	couponIDs, msg := orderCouponIDs(req.UserCouponId, req.UserCouponIds)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
 	var userCouponID int64
-	if req.UserCouponId != nil {
-		if *req.UserCouponId <= 0 {
-			badRequest(c, "user_coupon_id must be positive")
-			return
-		}
-		userCouponID = int64(*req.UserCouponId)
+	switch len(couponIDs) {
+	case 0:
+	case 1:
+		// 一张券不管写在哪个字段里，带给 order 的都是 8a 的那个字段：新旧版本的 order 都认得。
+		userCouponID = couponIDs[0]
+	default:
+		// 两张券要等 order 接上多券的 Lock（设计文档 8b（一）第 7 节）。现在的 order 不认识 user_coupon_ids，
+		// 带下去会被悄悄忽略，订单按不用券成交；宁可在这里明说还不能用。order 接入时这一支改成原样带下去。
+		writeDegraded(c, errx.ReasonFeatureDisabled, "using two coupons on one order is not available yet; order with one coupon")
+		return
 	}
 
 	resp, err := s.deps.Order.SubmitOrder(c.Request.Context(), &orderv1.SubmitOrderRequest{

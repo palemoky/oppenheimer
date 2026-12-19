@@ -117,7 +117,12 @@
     - 随机：两万组券和订单核对恒等式（各券的分摊之和、各券之和等于总优惠、每行不超过金额、总优惠在 0 和整单之间、一张券时等于 `Apply`、和传入的次序无关）；四千组对着不剪枝的穷举核对 `Best`。带 `-race` 通过，lint 0 问题。
     - 最坏的情形（两层各 50 张都能用，2600 个组合）一次 0.7 毫秒。
     - 和设计不一样的一处：`Best` 里单独用不上的平台券也不进组合（设计只写了店铺券）。它在组合里看到的各行金额只会更少，不会反而能用；对着穷举核对过。
-  - [ ] proto 和 OpenAPI（主线上串行）：`coupon.v1` 的 `Lock` 多券和 `Quote`、`inventory.v1` 的 `GetPrices`、下单请求和 `Order`、订单事件、gateway 的试算接口
+  - [x] proto 和 OpenAPI（主线上串行，2026-12-19）
+    - `coupon.v1`：`CouponLayer`，`CouponRule` 加 `layer`、`exclusive`；`LockRequest` 加 `user_coupon_ids`（原来的 `user_coupon_id` 留着当“只有一张”的写法），`LockResponse` 加每张券各自的优惠；新的 `Quote`（指定的那一组不能用不是 RPC 错误，写在 `selected_error` 里）；新原因码 `COUPON_NOT_STACKABLE`（`errx` 里的常量等 coupon 那一步加）。
+    - `inventory.v1`：`GetPrices`（一组 SKU 的单价和商家，最多 100 个）。
+    - order：下单请求加 `user_coupon_ids`，`Order` 加 `coupons`（每张券和各自的优惠）。事件：`OrderEvent`、`OrderSubmitted` 各加 `user_coupon_ids`，`user_coupon_id` 仍然填券号小的那一张。
+    - OpenAPI：下单请求的 `user_coupon_ids`、`Order.coupons`、券的 `layer` 和 `exclusive`、`POST /api/v1/coupons/quote`。
+    - **这几个 RPC 和字段现在只有定义，服务端还没有实现**（`Quote`、`GetPrices` 答 `UNIMPLEMENTED`；coupon 不填 `layer`，对外显示 `unspecified`）。gateway 为了不让规范说的和实际做的不一样，先做了三件事：一张券写在 `user_coupon_ids` 里时照样按 8a 的字段带给 order；两张券答 503 `FEATURE_DISABLED`（现在的 order 不认识新字段，带下去会被悄悄忽略、订单按不用券成交）；试算接口登记了开关（`coupon_quote`）和限额，handler 先答 503 `FEATURE_DISABLED`。order 接入和试算实现时把这两处换掉。
   - [ ] coupon：迁移 `00002`（模板加 `layer`、`exclusive`，新表 `coupon_lock_item` 并回填）、`Lock` 多券、`Quote`；并发测试（交叉的两组券不死锁、正好一笔成功）
   - [ ] inventory 的 `GetPrices`
   - [ ] order 接入：请求和哈希、`advance`、订单表加 `coupons` 列、事件

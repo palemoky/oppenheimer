@@ -133,6 +133,59 @@ func (CouponScope) EnumDescriptor() ([]byte, []int) {
 	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{1}
 }
 
+// CouponLayer 是券的层：决定计算的先后，也决定互斥。一笔订单每层最多用一张券。
+// 层和适用范围是两回事：范围说减在哪些商品上，层说谁出钱、先后怎么排。
+type CouponLayer int32
+
+const (
+	CouponLayer_COUPON_LAYER_UNSPECIFIED CouponLayer = 0
+	// 店铺券，先算。
+	CouponLayer_COUPON_LAYER_SHOP CouponLayer = 1
+	// 平台券，在店铺券减过之后的金额上算。
+	CouponLayer_COUPON_LAYER_PLATFORM CouponLayer = 2
+)
+
+// Enum value maps for CouponLayer.
+var (
+	CouponLayer_name = map[int32]string{
+		0: "COUPON_LAYER_UNSPECIFIED",
+		1: "COUPON_LAYER_SHOP",
+		2: "COUPON_LAYER_PLATFORM",
+	}
+	CouponLayer_value = map[string]int32{
+		"COUPON_LAYER_UNSPECIFIED": 0,
+		"COUPON_LAYER_SHOP":        1,
+		"COUPON_LAYER_PLATFORM":    2,
+	}
+)
+
+func (x CouponLayer) Enum() *CouponLayer {
+	p := new(CouponLayer)
+	*p = x
+	return p
+}
+
+func (x CouponLayer) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CouponLayer) Descriptor() protoreflect.EnumDescriptor {
+	return file_oppenheimer_coupon_v1_coupon_proto_enumTypes[2].Descriptor()
+}
+
+func (CouponLayer) Type() protoreflect.EnumType {
+	return &file_oppenheimer_coupon_v1_coupon_proto_enumTypes[2]
+}
+
+func (x CouponLayer) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CouponLayer.Descriptor instead.
+func (CouponLayer) EnumDescriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{2}
+}
+
 type UserCouponStatus int32
 
 const (
@@ -175,11 +228,11 @@ func (x UserCouponStatus) String() string {
 }
 
 func (UserCouponStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_oppenheimer_coupon_v1_coupon_proto_enumTypes[2].Descriptor()
+	return file_oppenheimer_coupon_v1_coupon_proto_enumTypes[3].Descriptor()
 }
 
 func (UserCouponStatus) Type() protoreflect.EnumType {
-	return &file_oppenheimer_coupon_v1_coupon_proto_enumTypes[2]
+	return &file_oppenheimer_coupon_v1_coupon_proto_enumTypes[3]
 }
 
 func (x UserCouponStatus) Number() protoreflect.EnumNumber {
@@ -188,7 +241,7 @@ func (x UserCouponStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UserCouponStatus.Descriptor instead.
 func (UserCouponStatus) EnumDescriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{2}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{3}
 }
 
 // CouponRule 是一张券的规则，来自它的模板。模板建好之后不改。
@@ -207,7 +260,10 @@ type CouponRule struct {
 	// scope 是 MERCHANT 时有值。
 	MerchantId int64 `protobuf:"varint,7,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
 	// scope 是 SKUS 时有值。
-	SkuIds        []int64 `protobuf:"varint,8,rep,packed,name=sku_ids,json=skuIds,proto3" json:"sku_ids,omitempty"`
+	SkuIds []int64     `protobuf:"varint,8,rep,packed,name=sku_ids,json=skuIds,proto3" json:"sku_ids,omitempty"`
+	Layer  CouponLayer `protobuf:"varint,9,opt,name=layer,proto3,enum=oppenheimer.coupon.v1.CouponLayer" json:"layer,omitempty"`
+	// 为 true 时这张券只能单独用，不和别的券叠加。
+	Exclusive     bool `protobuf:"varint,10,opt,name=exclusive,proto3" json:"exclusive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -296,6 +352,20 @@ func (x *CouponRule) GetSkuIds() []int64 {
 		return x.SkuIds
 	}
 	return nil
+}
+
+func (x *CouponRule) GetLayer() CouponLayer {
+	if x != nil {
+		return x.Layer
+	}
+	return CouponLayer_COUPON_LAYER_UNSPECIFIED
+}
+
+func (x *CouponRule) GetExclusive() bool {
+	if x != nil {
+		return x.Exclusive
+	}
+	return false
 }
 
 type UserCoupon struct {
@@ -709,16 +779,19 @@ func (x *LockLine) GetAmount() int64 {
 }
 
 type LockRequest struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	OrderId      int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	UserId       int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
-	UserCouponId int64                  `protobuf:"varint,3,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	OrderId int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId  int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 只用一张券时的写法（8a）。和 user_coupon_ids 只能给一个；给它等于 user_coupon_ids 里只有这一张。
+	UserCouponId int64 `protobuf:"varint,3,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 订单所属的商家。
 	MerchantId int64 `protobuf:"varint,4,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
 	// 订单的币种。
 	Currency string `protobuf:"bytes,5,opt,name=currency,proto3" json:"currency,omitempty"`
 	// 同一请求内 sku_id 不能重复，至少一项。
-	Lines         []*LockLine `protobuf:"bytes,6,rep,name=lines,proto3" json:"lines,omitempty"`
+	Lines []*LockLine `protobuf:"bytes,6,rep,name=lines,proto3" json:"lines,omitempty"`
+	// 要锁的券，1 到 2 张，不重复，次序无关（计算的先后由券的层决定）。
+	UserCouponIds []int64 `protobuf:"varint,7,rep,packed,name=user_coupon_ids,json=userCouponIds,proto3" json:"user_coupon_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -795,6 +868,13 @@ func (x *LockRequest) GetLines() []*LockLine {
 	return nil
 }
 
+func (x *LockRequest) GetUserCouponIds() []int64 {
+	if x != nil {
+		return x.UserCouponIds
+	}
+	return nil
+}
+
 // LockedLine 是一行商品分摊到的优惠。
 type LockedLine struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -849,20 +929,77 @@ func (x *LockedLine) GetDiscount() int64 {
 	return 0
 }
 
-type LockResponse struct {
+// LockedCoupon 是一组券里的一张减掉的钱。
+type LockedCoupon struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	UserCouponId int64                  `protobuf:"varint,1,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 这张券的优惠，大于 0，币种同总优惠。
+	Discount      int64 `protobuf:"varint,2,opt,name=discount,proto3" json:"discount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LockedCoupon) Reset() {
+	*x = LockedCoupon{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LockedCoupon) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LockedCoupon) ProtoMessage() {}
+
+func (x *LockedCoupon) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LockedCoupon.ProtoReflect.Descriptor instead.
+func (*LockedCoupon) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *LockedCoupon) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
+}
+
+func (x *LockedCoupon) GetDiscount() int64 {
+	if x != nil {
+		return x.Discount
+	}
+	return 0
+}
+
+type LockResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 第一张券（按计算的先后）。只锁一张时就是它。
+	UserCouponId int64 `protobuf:"varint,1,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 总优惠，大于 0，严格小于各行金额之和。
 	Discount *v1.Money `protobuf:"bytes,2,opt,name=discount,proto3" json:"discount,omitempty"`
-	// 每一行的分摊，和请求里的行一一对应，加起来等于总优惠。
-	Lines         []*LockedLine `protobuf:"bytes,3,rep,name=lines,proto3" json:"lines,omitempty"`
+	// 每一行的分摊（各张券在这一行上的分摊之和），和请求里的行一一对应，加起来等于总优惠。
+	Lines []*LockedLine `protobuf:"bytes,3,rep,name=lines,proto3" json:"lines,omitempty"`
+	// 每张券各自的优惠，按计算的先后排列，加起来等于总优惠。只锁一张时也有一项。
+	Coupons       []*LockedCoupon `protobuf:"bytes,4,rep,name=coupons,proto3" json:"coupons,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LockResponse) Reset() {
 	*x = LockResponse{}
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[9]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -874,7 +1011,7 @@ func (x *LockResponse) String() string {
 func (*LockResponse) ProtoMessage() {}
 
 func (x *LockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[9]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -887,7 +1024,7 @@ func (x *LockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LockResponse.ProtoReflect.Descriptor instead.
 func (*LockResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{9}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *LockResponse) GetUserCouponId() int64 {
@@ -911,6 +1048,365 @@ func (x *LockResponse) GetLines() []*LockedLine {
 	return nil
 }
 
+func (x *LockResponse) GetCoupons() []*LockedCoupon {
+	if x != nil {
+		return x.Coupons
+	}
+	return nil
+}
+
+type QuoteRequest struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	UserId int64                  `protobuf:"varint,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 订单所属的商家。
+	MerchantId int64 `protobuf:"varint,2,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
+	// 订单的币种。
+	Currency string `protobuf:"bytes,3,opt,name=currency,proto3" json:"currency,omitempty"`
+	// 同一请求内 sku_id 不能重复，至少一项。
+	Lines []*LockLine `protobuf:"bytes,4,rep,name=lines,proto3" json:"lines,omitempty"`
+	// 可选：用户自己选的一组券（1 到 2 张，不重复），答复里另外给出这一组的结果。
+	UserCouponIds []int64 `protobuf:"varint,5,rep,packed,name=user_coupon_ids,json=userCouponIds,proto3" json:"user_coupon_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuoteRequest) Reset() {
+	*x = QuoteRequest{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuoteRequest) ProtoMessage() {}
+
+func (x *QuoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuoteRequest.ProtoReflect.Descriptor instead.
+func (*QuoteRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *QuoteRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *QuoteRequest) GetMerchantId() int64 {
+	if x != nil {
+		return x.MerchantId
+	}
+	return 0
+}
+
+func (x *QuoteRequest) GetCurrency() string {
+	if x != nil {
+		return x.Currency
+	}
+	return ""
+}
+
+func (x *QuoteRequest) GetLines() []*LockLine {
+	if x != nil {
+		return x.Lines
+	}
+	return nil
+}
+
+func (x *QuoteRequest) GetUserCouponIds() []int64 {
+	if x != nil {
+		return x.UserCouponIds
+	}
+	return nil
+}
+
+// QuotedCoupon 是一张券单独用在这笔订单上的结果。
+type QuotedCoupon struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Coupon *UserCoupon            `protobuf:"bytes,1,opt,name=coupon,proto3" json:"coupon,omitempty"`
+	// 单独用能不能用。
+	Usable bool `protobuf:"varint,2,opt,name=usable,proto3" json:"usable,omitempty"`
+	// 单独用减多少。usable 为 false 时是 0。
+	Discount int64 `protobuf:"varint,3,opt,name=discount,proto3" json:"discount,omitempty"`
+	// 不能用的原因码（COUPON_NOT_APPLICABLE 这一类）。usable 为 true 时为空。
+	Reason        string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuotedCoupon) Reset() {
+	*x = QuotedCoupon{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuotedCoupon) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuotedCoupon) ProtoMessage() {}
+
+func (x *QuotedCoupon) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuotedCoupon.ProtoReflect.Descriptor instead.
+func (*QuotedCoupon) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *QuotedCoupon) GetCoupon() *UserCoupon {
+	if x != nil {
+		return x.Coupon
+	}
+	return nil
+}
+
+func (x *QuotedCoupon) GetUsable() bool {
+	if x != nil {
+		return x.Usable
+	}
+	return false
+}
+
+func (x *QuotedCoupon) GetDiscount() int64 {
+	if x != nil {
+		return x.Discount
+	}
+	return 0
+}
+
+func (x *QuotedCoupon) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// QuotedStack 是一组券一起用的结果。
+type QuotedStack struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 每张券各自的优惠，按计算的先后排列。
+	Coupons []*LockedCoupon `protobuf:"bytes,1,rep,name=coupons,proto3" json:"coupons,omitempty"`
+	// 总优惠。
+	Discount *v1.Money `protobuf:"bytes,2,opt,name=discount,proto3" json:"discount,omitempty"`
+	// 每一行的分摊，和请求里的行一一对应。
+	Lines         []*LockedLine `protobuf:"bytes,3,rep,name=lines,proto3" json:"lines,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuotedStack) Reset() {
+	*x = QuotedStack{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuotedStack) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuotedStack) ProtoMessage() {}
+
+func (x *QuotedStack) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuotedStack.ProtoReflect.Descriptor instead.
+func (*QuotedStack) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *QuotedStack) GetCoupons() []*LockedCoupon {
+	if x != nil {
+		return x.Coupons
+	}
+	return nil
+}
+
+func (x *QuotedStack) GetDiscount() *v1.Money {
+	if x != nil {
+		return x.Discount
+	}
+	return nil
+}
+
+func (x *QuotedStack) GetLines() []*LockedLine {
+	if x != nil {
+		return x.Lines
+	}
+	return nil
+}
+
+// QuoteError 说明请求里指定的那一组券为什么不能用。
+type QuoteError struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 原因码：COUPON_NOT_FOUND、COUPON_ALREADY_USED、COUPON_EXPIRED、COUPON_NOT_APPLICABLE、COUPON_NOT_STACKABLE。
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 是哪一张券不能用；原因是 COUPON_NOT_STACKABLE 时是 0。
+	UserCouponId  int64 `protobuf:"varint,2,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuoteError) Reset() {
+	*x = QuoteError{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuoteError) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuoteError) ProtoMessage() {}
+
+func (x *QuoteError) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuoteError.ProtoReflect.Descriptor instead.
+func (*QuoteError) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *QuoteError) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *QuoteError) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
+}
+
+type QuoteResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 用户此刻可用（AVAILABLE、在有效期内）的券，按到期时间从近到远，各自单独用的结果。
+	Coupons []*QuotedCoupon `protobuf:"bytes,1,rep,name=coupons,proto3" json:"coupons,omitempty"`
+	// 减得最多的一组；没有一张能用时为空。一样多时张数少的优先，再先到期的优先，再券号小的优先。
+	Best *QuotedStack `protobuf:"bytes,2,opt,name=best,proto3" json:"best,omitempty"`
+	// 请求里给了 user_coupon_ids 且这一组能用时有值。
+	Selected *QuotedStack `protobuf:"bytes,3,opt,name=selected,proto3" json:"selected,omitempty"`
+	// 请求里给了 user_coupon_ids 而这一组不能用时有值。
+	SelectedError *QuoteError `protobuf:"bytes,4,opt,name=selected_error,json=selectedError,proto3" json:"selected_error,omitempty"`
+	// 用户可用的券超过了一次试算看的上限，coupons 和 best 只看了最先到期的那一部分。
+	Truncated     bool `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuoteResponse) Reset() {
+	*x = QuoteResponse{}
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuoteResponse) ProtoMessage() {}
+
+func (x *QuoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuoteResponse.ProtoReflect.Descriptor instead.
+func (*QuoteResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *QuoteResponse) GetCoupons() []*QuotedCoupon {
+	if x != nil {
+		return x.Coupons
+	}
+	return nil
+}
+
+func (x *QuoteResponse) GetBest() *QuotedStack {
+	if x != nil {
+		return x.Best
+	}
+	return nil
+}
+
+func (x *QuoteResponse) GetSelected() *QuotedStack {
+	if x != nil {
+		return x.Selected
+	}
+	return nil
+}
+
+func (x *QuoteResponse) GetSelectedError() *QuoteError {
+	if x != nil {
+		return x.SelectedError
+	}
+	return nil
+}
+
+func (x *QuoteResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 type RedeemRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
@@ -920,7 +1416,7 @@ type RedeemRequest struct {
 
 func (x *RedeemRequest) Reset() {
 	*x = RedeemRequest{}
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[10]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +1428,7 @@ func (x *RedeemRequest) String() string {
 func (*RedeemRequest) ProtoMessage() {}
 
 func (x *RedeemRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[10]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +1441,7 @@ func (x *RedeemRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedeemRequest.ProtoReflect.Descriptor instead.
 func (*RedeemRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{10}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RedeemRequest) GetOrderId() int64 {
@@ -963,7 +1459,7 @@ type RedeemResponse struct {
 
 func (x *RedeemResponse) Reset() {
 	*x = RedeemResponse{}
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[11]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -975,7 +1471,7 @@ func (x *RedeemResponse) String() string {
 func (*RedeemResponse) ProtoMessage() {}
 
 func (x *RedeemResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[11]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -988,7 +1484,7 @@ func (x *RedeemResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RedeemResponse.ProtoReflect.Descriptor instead.
 func (*RedeemResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{11}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{17}
 }
 
 type ReleaseRequest struct {
@@ -1000,7 +1496,7 @@ type ReleaseRequest struct {
 
 func (x *ReleaseRequest) Reset() {
 	*x = ReleaseRequest{}
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[12]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1012,7 +1508,7 @@ func (x *ReleaseRequest) String() string {
 func (*ReleaseRequest) ProtoMessage() {}
 
 func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[12]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1025,7 +1521,7 @@ func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{12}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ReleaseRequest) GetOrderId() int64 {
@@ -1043,7 +1539,7 @@ type ReleaseResponse struct {
 
 func (x *ReleaseResponse) Reset() {
 	*x = ReleaseResponse{}
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[13]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1055,7 +1551,7 @@ func (x *ReleaseResponse) String() string {
 func (*ReleaseResponse) ProtoMessage() {}
 
 func (x *ReleaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[13]
+	mi := &file_oppenheimer_coupon_v1_coupon_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1068,14 +1564,14 @@ func (x *ReleaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{13}
+	return file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP(), []int{19}
 }
 
 var File_oppenheimer_coupon_v1_coupon_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_coupon_v1_coupon_proto_rawDesc = "" +
 	"\n" +
-	"\"oppenheimer/coupon/v1/coupon.proto\x12\x15oppenheimer.coupon.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\x93\x03\n" +
+	"\"oppenheimer/coupon/v1/coupon.proto\x12\x15oppenheimer.coupon.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\xeb\x03\n" +
 	"\n" +
 	"CouponRule\x125\n" +
 	"\x04kind\x18\x01 \x01(\x0e2!.oppenheimer.coupon.v1.CouponKindR\x04kind\x12:\n" +
@@ -1088,7 +1584,10 @@ const file_oppenheimer_coupon_v1_coupon_proto_rawDesc = "" +
 	"\x05scope\x18\x06 \x01(\x0e2\".oppenheimer.coupon.v1.CouponScopeR\x05scope\x12\x1f\n" +
 	"\vmerchant_id\x18\a \x01(\x03R\n" +
 	"merchantId\x12\x17\n" +
-	"\asku_ids\x18\b \x03(\x03R\x06skuIds\"\xe3\x03\n" +
+	"\asku_ids\x18\b \x03(\x03R\x06skuIds\x128\n" +
+	"\x05layer\x18\t \x01(\x0e2\".oppenheimer.coupon.v1.CouponLayerR\x05layer\x12\x1c\n" +
+	"\texclusive\x18\n" +
+	" \x01(\bR\texclusive\"\xe3\x03\n" +
 	"\n" +
 	"UserCoupon\x12$\n" +
 	"\x0euser_coupon_id\x18\x01 \x01(\x03R\fuserCouponId\x12\x17\n" +
@@ -1123,7 +1622,7 @@ const file_oppenheimer_coupon_v1_coupon_proto_rawDesc = "" +
 	"\x1anext_before_user_coupon_id\x18\x02 \x01(\x03R\x16nextBeforeUserCouponId\"9\n" +
 	"\bLockLine\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x16\n" +
-	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\xdb\x01\n" +
+	"\x06amount\x18\x02 \x01(\x03R\x06amount\"\x83\x02\n" +
 	"\vLockRequest\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12$\n" +
@@ -1131,15 +1630,46 @@ const file_oppenheimer_coupon_v1_coupon_proto_rawDesc = "" +
 	"\vmerchant_id\x18\x04 \x01(\x03R\n" +
 	"merchantId\x12\x1a\n" +
 	"\bcurrency\x18\x05 \x01(\tR\bcurrency\x125\n" +
-	"\x05lines\x18\x06 \x03(\v2\x1f.oppenheimer.coupon.v1.LockLineR\x05lines\"?\n" +
+	"\x05lines\x18\x06 \x03(\v2\x1f.oppenheimer.coupon.v1.LockLineR\x05lines\x12&\n" +
+	"\x0fuser_coupon_ids\x18\a \x03(\x03R\ruserCouponIds\"?\n" +
 	"\n" +
 	"LockedLine\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
-	"\bdiscount\x18\x02 \x01(\x03R\bdiscount\"\xa7\x01\n" +
+	"\bdiscount\x18\x02 \x01(\x03R\bdiscount\"P\n" +
+	"\fLockedCoupon\x12$\n" +
+	"\x0euser_coupon_id\x18\x01 \x01(\x03R\fuserCouponId\x12\x1a\n" +
+	"\bdiscount\x18\x02 \x01(\x03R\bdiscount\"\xe6\x01\n" +
 	"\fLockResponse\x12$\n" +
 	"\x0euser_coupon_id\x18\x01 \x01(\x03R\fuserCouponId\x128\n" +
 	"\bdiscount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\x127\n" +
-	"\x05lines\x18\x03 \x03(\v2!.oppenheimer.coupon.v1.LockedLineR\x05lines\"*\n" +
+	"\x05lines\x18\x03 \x03(\v2!.oppenheimer.coupon.v1.LockedLineR\x05lines\x12=\n" +
+	"\acoupons\x18\x04 \x03(\v2#.oppenheimer.coupon.v1.LockedCouponR\acoupons\"\xc3\x01\n" +
+	"\fQuoteRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\x03R\x06userId\x12\x1f\n" +
+	"\vmerchant_id\x18\x02 \x01(\x03R\n" +
+	"merchantId\x12\x1a\n" +
+	"\bcurrency\x18\x03 \x01(\tR\bcurrency\x125\n" +
+	"\x05lines\x18\x04 \x03(\v2\x1f.oppenheimer.coupon.v1.LockLineR\x05lines\x12&\n" +
+	"\x0fuser_coupon_ids\x18\x05 \x03(\x03R\ruserCouponIds\"\x95\x01\n" +
+	"\fQuotedCoupon\x129\n" +
+	"\x06coupon\x18\x01 \x01(\v2!.oppenheimer.coupon.v1.UserCouponR\x06coupon\x12\x16\n" +
+	"\x06usable\x18\x02 \x01(\bR\x06usable\x12\x1a\n" +
+	"\bdiscount\x18\x03 \x01(\x03R\bdiscount\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xbf\x01\n" +
+	"\vQuotedStack\x12=\n" +
+	"\acoupons\x18\x01 \x03(\v2#.oppenheimer.coupon.v1.LockedCouponR\acoupons\x128\n" +
+	"\bdiscount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\x127\n" +
+	"\x05lines\x18\x03 \x03(\v2!.oppenheimer.coupon.v1.LockedLineR\x05lines\"J\n" +
+	"\n" +
+	"QuoteError\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\x12$\n" +
+	"\x0euser_coupon_id\x18\x02 \x01(\x03R\fuserCouponId\"\xae\x02\n" +
+	"\rQuoteResponse\x12=\n" +
+	"\acoupons\x18\x01 \x03(\v2#.oppenheimer.coupon.v1.QuotedCouponR\acoupons\x126\n" +
+	"\x04best\x18\x02 \x01(\v2\".oppenheimer.coupon.v1.QuotedStackR\x04best\x12>\n" +
+	"\bselected\x18\x03 \x01(\v2\".oppenheimer.coupon.v1.QuotedStackR\bselected\x12H\n" +
+	"\x0eselected_error\x18\x04 \x01(\v2!.oppenheimer.coupon.v1.QuoteErrorR\rselectedError\x12\x1c\n" +
+	"\ttruncated\x18\x05 \x01(\bR\ttruncated\"*\n" +
 	"\rRedeemRequest\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\"\x10\n" +
 	"\x0eRedeemResponse\"+\n" +
@@ -1156,17 +1686,22 @@ const file_oppenheimer_coupon_v1_coupon_proto_rawDesc = "" +
 	"\x18COUPON_SCOPE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10COUPON_SCOPE_ALL\x10\x01\x12\x19\n" +
 	"\x15COUPON_SCOPE_MERCHANT\x10\x02\x12\x15\n" +
-	"\x11COUPON_SCOPE_SKUS\x10\x03*\xb8\x01\n" +
+	"\x11COUPON_SCOPE_SKUS\x10\x03*]\n" +
+	"\vCouponLayer\x12\x1c\n" +
+	"\x18COUPON_LAYER_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11COUPON_LAYER_SHOP\x10\x01\x12\x19\n" +
+	"\x15COUPON_LAYER_PLATFORM\x10\x02*\xb8\x01\n" +
 	"\x10UserCouponStatus\x12\"\n" +
 	"\x1eUSER_COUPON_STATUS_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cUSER_COUPON_STATUS_AVAILABLE\x10\x01\x12\x1d\n" +
 	"\x19USER_COUPON_STATUS_LOCKED\x10\x02\x12\x1f\n" +
 	"\x1bUSER_COUPON_STATUS_REDEEMED\x10\x03\x12\x1e\n" +
-	"\x1aUSER_COUPON_STATUS_EXPIRED\x10\x042\xd7\x03\n" +
+	"\x1aUSER_COUPON_STATUS_EXPIRED\x10\x042\xab\x04\n" +
 	"\rCouponService\x12R\n" +
 	"\x05Claim\x12#.oppenheimer.coupon.v1.ClaimRequest\x1a$.oppenheimer.coupon.v1.ClaimResponse\x12p\n" +
 	"\x0fListUserCoupons\x12-.oppenheimer.coupon.v1.ListUserCouponsRequest\x1a..oppenheimer.coupon.v1.ListUserCouponsResponse\x12O\n" +
-	"\x04Lock\x12\".oppenheimer.coupon.v1.LockRequest\x1a#.oppenheimer.coupon.v1.LockResponse\x12U\n" +
+	"\x04Lock\x12\".oppenheimer.coupon.v1.LockRequest\x1a#.oppenheimer.coupon.v1.LockResponse\x12R\n" +
+	"\x05Quote\x12#.oppenheimer.coupon.v1.QuoteRequest\x1a$.oppenheimer.coupon.v1.QuoteResponse\x12U\n" +
 	"\x06Redeem\x12$.oppenheimer.coupon.v1.RedeemRequest\x1a%.oppenheimer.coupon.v1.RedeemResponse\x12X\n" +
 	"\aRelease\x12%.oppenheimer.coupon.v1.ReleaseRequest\x1a&.oppenheimer.coupon.v1.ReleaseResponseB\xe6\x01\n" +
 	"\x19com.oppenheimer.coupon.v1B\vCouponProtoP\x01ZFgithub.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1;couponv1\xa2\x02\x03OCX\xaa\x02\x15Oppenheimer.Coupon.V1\xca\x02\x15Oppenheimer\\Coupon\\V1\xe2\x02!Oppenheimer\\Coupon\\V1\\GPBMetadata\xea\x02\x17Oppenheimer::Coupon::V1b\x06proto3"
@@ -1183,61 +1718,81 @@ func file_oppenheimer_coupon_v1_coupon_proto_rawDescGZIP() []byte {
 	return file_oppenheimer_coupon_v1_coupon_proto_rawDescData
 }
 
-var file_oppenheimer_coupon_v1_coupon_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_oppenheimer_coupon_v1_coupon_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_oppenheimer_coupon_v1_coupon_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_oppenheimer_coupon_v1_coupon_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_oppenheimer_coupon_v1_coupon_proto_goTypes = []any{
 	(CouponKind)(0),                 // 0: oppenheimer.coupon.v1.CouponKind
 	(CouponScope)(0),                // 1: oppenheimer.coupon.v1.CouponScope
-	(UserCouponStatus)(0),           // 2: oppenheimer.coupon.v1.UserCouponStatus
-	(*CouponRule)(nil),              // 3: oppenheimer.coupon.v1.CouponRule
-	(*UserCoupon)(nil),              // 4: oppenheimer.coupon.v1.UserCoupon
-	(*ClaimRequest)(nil),            // 5: oppenheimer.coupon.v1.ClaimRequest
-	(*ClaimResponse)(nil),           // 6: oppenheimer.coupon.v1.ClaimResponse
-	(*ListUserCouponsRequest)(nil),  // 7: oppenheimer.coupon.v1.ListUserCouponsRequest
-	(*ListUserCouponsResponse)(nil), // 8: oppenheimer.coupon.v1.ListUserCouponsResponse
-	(*LockLine)(nil),                // 9: oppenheimer.coupon.v1.LockLine
-	(*LockRequest)(nil),             // 10: oppenheimer.coupon.v1.LockRequest
-	(*LockedLine)(nil),              // 11: oppenheimer.coupon.v1.LockedLine
-	(*LockResponse)(nil),            // 12: oppenheimer.coupon.v1.LockResponse
-	(*RedeemRequest)(nil),           // 13: oppenheimer.coupon.v1.RedeemRequest
-	(*RedeemResponse)(nil),          // 14: oppenheimer.coupon.v1.RedeemResponse
-	(*ReleaseRequest)(nil),          // 15: oppenheimer.coupon.v1.ReleaseRequest
-	(*ReleaseResponse)(nil),         // 16: oppenheimer.coupon.v1.ReleaseResponse
-	(*v1.Money)(nil),                // 17: oppenheimer.common.v1.Money
-	(*timestamppb.Timestamp)(nil),   // 18: google.protobuf.Timestamp
+	(CouponLayer)(0),                // 2: oppenheimer.coupon.v1.CouponLayer
+	(UserCouponStatus)(0),           // 3: oppenheimer.coupon.v1.UserCouponStatus
+	(*CouponRule)(nil),              // 4: oppenheimer.coupon.v1.CouponRule
+	(*UserCoupon)(nil),              // 5: oppenheimer.coupon.v1.UserCoupon
+	(*ClaimRequest)(nil),            // 6: oppenheimer.coupon.v1.ClaimRequest
+	(*ClaimResponse)(nil),           // 7: oppenheimer.coupon.v1.ClaimResponse
+	(*ListUserCouponsRequest)(nil),  // 8: oppenheimer.coupon.v1.ListUserCouponsRequest
+	(*ListUserCouponsResponse)(nil), // 9: oppenheimer.coupon.v1.ListUserCouponsResponse
+	(*LockLine)(nil),                // 10: oppenheimer.coupon.v1.LockLine
+	(*LockRequest)(nil),             // 11: oppenheimer.coupon.v1.LockRequest
+	(*LockedLine)(nil),              // 12: oppenheimer.coupon.v1.LockedLine
+	(*LockedCoupon)(nil),            // 13: oppenheimer.coupon.v1.LockedCoupon
+	(*LockResponse)(nil),            // 14: oppenheimer.coupon.v1.LockResponse
+	(*QuoteRequest)(nil),            // 15: oppenheimer.coupon.v1.QuoteRequest
+	(*QuotedCoupon)(nil),            // 16: oppenheimer.coupon.v1.QuotedCoupon
+	(*QuotedStack)(nil),             // 17: oppenheimer.coupon.v1.QuotedStack
+	(*QuoteError)(nil),              // 18: oppenheimer.coupon.v1.QuoteError
+	(*QuoteResponse)(nil),           // 19: oppenheimer.coupon.v1.QuoteResponse
+	(*RedeemRequest)(nil),           // 20: oppenheimer.coupon.v1.RedeemRequest
+	(*RedeemResponse)(nil),          // 21: oppenheimer.coupon.v1.RedeemResponse
+	(*ReleaseRequest)(nil),          // 22: oppenheimer.coupon.v1.ReleaseRequest
+	(*ReleaseResponse)(nil),         // 23: oppenheimer.coupon.v1.ReleaseResponse
+	(*v1.Money)(nil),                // 24: oppenheimer.common.v1.Money
+	(*timestamppb.Timestamp)(nil),   // 25: google.protobuf.Timestamp
 }
 var file_oppenheimer_coupon_v1_coupon_proto_depIdxs = []int32{
 	0,  // 0: oppenheimer.coupon.v1.CouponRule.kind:type_name -> oppenheimer.coupon.v1.CouponKind
-	17, // 1: oppenheimer.coupon.v1.CouponRule.threshold:type_name -> oppenheimer.common.v1.Money
-	17, // 2: oppenheimer.coupon.v1.CouponRule.face_value:type_name -> oppenheimer.common.v1.Money
-	17, // 3: oppenheimer.coupon.v1.CouponRule.max_discount:type_name -> oppenheimer.common.v1.Money
+	24, // 1: oppenheimer.coupon.v1.CouponRule.threshold:type_name -> oppenheimer.common.v1.Money
+	24, // 2: oppenheimer.coupon.v1.CouponRule.face_value:type_name -> oppenheimer.common.v1.Money
+	24, // 3: oppenheimer.coupon.v1.CouponRule.max_discount:type_name -> oppenheimer.common.v1.Money
 	1,  // 4: oppenheimer.coupon.v1.CouponRule.scope:type_name -> oppenheimer.coupon.v1.CouponScope
-	2,  // 5: oppenheimer.coupon.v1.UserCoupon.status:type_name -> oppenheimer.coupon.v1.UserCouponStatus
-	3,  // 6: oppenheimer.coupon.v1.UserCoupon.rule:type_name -> oppenheimer.coupon.v1.CouponRule
-	18, // 7: oppenheimer.coupon.v1.UserCoupon.valid_from:type_name -> google.protobuf.Timestamp
-	18, // 8: oppenheimer.coupon.v1.UserCoupon.valid_until:type_name -> google.protobuf.Timestamp
-	18, // 9: oppenheimer.coupon.v1.UserCoupon.claim_time:type_name -> google.protobuf.Timestamp
-	4,  // 10: oppenheimer.coupon.v1.ClaimResponse.coupon:type_name -> oppenheimer.coupon.v1.UserCoupon
-	2,  // 11: oppenheimer.coupon.v1.ListUserCouponsRequest.status:type_name -> oppenheimer.coupon.v1.UserCouponStatus
-	4,  // 12: oppenheimer.coupon.v1.ListUserCouponsResponse.coupons:type_name -> oppenheimer.coupon.v1.UserCoupon
-	9,  // 13: oppenheimer.coupon.v1.LockRequest.lines:type_name -> oppenheimer.coupon.v1.LockLine
-	17, // 14: oppenheimer.coupon.v1.LockResponse.discount:type_name -> oppenheimer.common.v1.Money
-	11, // 15: oppenheimer.coupon.v1.LockResponse.lines:type_name -> oppenheimer.coupon.v1.LockedLine
-	5,  // 16: oppenheimer.coupon.v1.CouponService.Claim:input_type -> oppenheimer.coupon.v1.ClaimRequest
-	7,  // 17: oppenheimer.coupon.v1.CouponService.ListUserCoupons:input_type -> oppenheimer.coupon.v1.ListUserCouponsRequest
-	10, // 18: oppenheimer.coupon.v1.CouponService.Lock:input_type -> oppenheimer.coupon.v1.LockRequest
-	13, // 19: oppenheimer.coupon.v1.CouponService.Redeem:input_type -> oppenheimer.coupon.v1.RedeemRequest
-	15, // 20: oppenheimer.coupon.v1.CouponService.Release:input_type -> oppenheimer.coupon.v1.ReleaseRequest
-	6,  // 21: oppenheimer.coupon.v1.CouponService.Claim:output_type -> oppenheimer.coupon.v1.ClaimResponse
-	8,  // 22: oppenheimer.coupon.v1.CouponService.ListUserCoupons:output_type -> oppenheimer.coupon.v1.ListUserCouponsResponse
-	12, // 23: oppenheimer.coupon.v1.CouponService.Lock:output_type -> oppenheimer.coupon.v1.LockResponse
-	14, // 24: oppenheimer.coupon.v1.CouponService.Redeem:output_type -> oppenheimer.coupon.v1.RedeemResponse
-	16, // 25: oppenheimer.coupon.v1.CouponService.Release:output_type -> oppenheimer.coupon.v1.ReleaseResponse
-	21, // [21:26] is the sub-list for method output_type
-	16, // [16:21] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	2,  // 5: oppenheimer.coupon.v1.CouponRule.layer:type_name -> oppenheimer.coupon.v1.CouponLayer
+	3,  // 6: oppenheimer.coupon.v1.UserCoupon.status:type_name -> oppenheimer.coupon.v1.UserCouponStatus
+	4,  // 7: oppenheimer.coupon.v1.UserCoupon.rule:type_name -> oppenheimer.coupon.v1.CouponRule
+	25, // 8: oppenheimer.coupon.v1.UserCoupon.valid_from:type_name -> google.protobuf.Timestamp
+	25, // 9: oppenheimer.coupon.v1.UserCoupon.valid_until:type_name -> google.protobuf.Timestamp
+	25, // 10: oppenheimer.coupon.v1.UserCoupon.claim_time:type_name -> google.protobuf.Timestamp
+	5,  // 11: oppenheimer.coupon.v1.ClaimResponse.coupon:type_name -> oppenheimer.coupon.v1.UserCoupon
+	3,  // 12: oppenheimer.coupon.v1.ListUserCouponsRequest.status:type_name -> oppenheimer.coupon.v1.UserCouponStatus
+	5,  // 13: oppenheimer.coupon.v1.ListUserCouponsResponse.coupons:type_name -> oppenheimer.coupon.v1.UserCoupon
+	10, // 14: oppenheimer.coupon.v1.LockRequest.lines:type_name -> oppenheimer.coupon.v1.LockLine
+	24, // 15: oppenheimer.coupon.v1.LockResponse.discount:type_name -> oppenheimer.common.v1.Money
+	12, // 16: oppenheimer.coupon.v1.LockResponse.lines:type_name -> oppenheimer.coupon.v1.LockedLine
+	13, // 17: oppenheimer.coupon.v1.LockResponse.coupons:type_name -> oppenheimer.coupon.v1.LockedCoupon
+	10, // 18: oppenheimer.coupon.v1.QuoteRequest.lines:type_name -> oppenheimer.coupon.v1.LockLine
+	5,  // 19: oppenheimer.coupon.v1.QuotedCoupon.coupon:type_name -> oppenheimer.coupon.v1.UserCoupon
+	13, // 20: oppenheimer.coupon.v1.QuotedStack.coupons:type_name -> oppenheimer.coupon.v1.LockedCoupon
+	24, // 21: oppenheimer.coupon.v1.QuotedStack.discount:type_name -> oppenheimer.common.v1.Money
+	12, // 22: oppenheimer.coupon.v1.QuotedStack.lines:type_name -> oppenheimer.coupon.v1.LockedLine
+	16, // 23: oppenheimer.coupon.v1.QuoteResponse.coupons:type_name -> oppenheimer.coupon.v1.QuotedCoupon
+	17, // 24: oppenheimer.coupon.v1.QuoteResponse.best:type_name -> oppenheimer.coupon.v1.QuotedStack
+	17, // 25: oppenheimer.coupon.v1.QuoteResponse.selected:type_name -> oppenheimer.coupon.v1.QuotedStack
+	18, // 26: oppenheimer.coupon.v1.QuoteResponse.selected_error:type_name -> oppenheimer.coupon.v1.QuoteError
+	6,  // 27: oppenheimer.coupon.v1.CouponService.Claim:input_type -> oppenheimer.coupon.v1.ClaimRequest
+	8,  // 28: oppenheimer.coupon.v1.CouponService.ListUserCoupons:input_type -> oppenheimer.coupon.v1.ListUserCouponsRequest
+	11, // 29: oppenheimer.coupon.v1.CouponService.Lock:input_type -> oppenheimer.coupon.v1.LockRequest
+	15, // 30: oppenheimer.coupon.v1.CouponService.Quote:input_type -> oppenheimer.coupon.v1.QuoteRequest
+	20, // 31: oppenheimer.coupon.v1.CouponService.Redeem:input_type -> oppenheimer.coupon.v1.RedeemRequest
+	22, // 32: oppenheimer.coupon.v1.CouponService.Release:input_type -> oppenheimer.coupon.v1.ReleaseRequest
+	7,  // 33: oppenheimer.coupon.v1.CouponService.Claim:output_type -> oppenheimer.coupon.v1.ClaimResponse
+	9,  // 34: oppenheimer.coupon.v1.CouponService.ListUserCoupons:output_type -> oppenheimer.coupon.v1.ListUserCouponsResponse
+	14, // 35: oppenheimer.coupon.v1.CouponService.Lock:output_type -> oppenheimer.coupon.v1.LockResponse
+	19, // 36: oppenheimer.coupon.v1.CouponService.Quote:output_type -> oppenheimer.coupon.v1.QuoteResponse
+	21, // 37: oppenheimer.coupon.v1.CouponService.Redeem:output_type -> oppenheimer.coupon.v1.RedeemResponse
+	23, // 38: oppenheimer.coupon.v1.CouponService.Release:output_type -> oppenheimer.coupon.v1.ReleaseResponse
+	33, // [33:39] is the sub-list for method output_type
+	27, // [27:33] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_coupon_v1_coupon_proto_init() }
@@ -1250,8 +1805,8 @@ func file_oppenheimer_coupon_v1_coupon_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_coupon_v1_coupon_proto_rawDesc), len(file_oppenheimer_coupon_v1_coupon_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   14,
+			NumEnums:      4,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
