@@ -28,7 +28,7 @@
 2. 日志里的差异明细（退出码 1）或错误（退出码 2）：
    `KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer logs job/<名字>`；Loki：`{service_name="recon"} | json | level=~"WARN|ERROR"`（服务名标签没有核对，Job 刚跑完时 Loki 里可能还没有，以 kubectl 为准）。
 3. 先排除“还没追上”：消费者停住或从库落后超过 30 秒时，`recon` 会把还没追上的报成差异（设计 8 第 2 点）。
-   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|orderindex\\.cdc-orders"})'`
+   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"})'`
    `scripts/cluster/monitoring.sh alerts`（看 `MySQLReplicaLagHigh`、`ConsumerBlocked`、`CDCLagging` 有没有在响）。
 4. 钱的那一对看实时核对：`scripts/cluster/monitoring.sh promql 'max by (kind) (recon_totals_mismatch{k8s_namespace_name="oppenheimer"})'`（见 [payment-totals.md](payment-totals.md)）。
 5. 手工复跑确认差异还在：`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer create job --from=cronjob/recon-hourly recon-manual-$(date +%s)`，再 `logs job/<名字> -f`。要只看一对或指定范围用 `make recon RECON_ARGS="-pairs index -since 26h"`。

@@ -93,3 +93,4 @@
 | [0064](0064-dispatch-state-and-rider-occupancy.md) | 派单的状态单独成表（`location_db` 的 `dispatches`），不并进订单状态机，`PAID` 仍是终态；骑手的占用是 `riders.current_order_id` 上的条件更新，和派单的状态转换在一个事务里；Redis 的 `rider:busy` 只是提示；每一轮派单有轮次，转换都带轮次。放弃了并进订单状态机、Redis 脚本占用、分布式锁 | 已采纳，2026-12-03 |
 | [0065](0065-mcp-server-thin-adapter.md) | 诊断 Agent 的只读工具经 MCP 开放：一层薄的适配（工具的名字、说明、schema、校验都用工具自己的），集群里的 Agent 多一个无状态的 `/mcp`（Streamable HTTP，经端口转发连），本机另留 stdio 的 `agent mcp`；并发、时限、输出上限、留痕做在入口上；不加鉴权，不暴露完整诊断 | 已采纳，2026-12-19 |
 | [0066](0066-coupon-as-third-resource.md) | 优惠券是订单、库存之外的第三种资源：单独的 `coupon` 服务和库；落库时在 `Reserve` 之后同步锁券，订单事件触发核销和释放，都按订单号幂等，带空回滚；优惠和分摊由 coupon 算，订单的 `total_amount` 仍是应付；领券第一版以 MySQL 条件更新为准、Redis 只预筛；8a 一单一券、不做 0 元订单 | 已采纳，2026-12-19 |
+| [0067](0067-coupon-stacking-by-layer.md) | 多张券按层叠加：店铺券、平台券每层最多一张，另有“只能单独用”；逐层计算（后一张看到的是前一张减过之后的订单），每层复用 `rule.Apply`；几张券一个事务全锁或全不锁，占用仍按订单号；最优组合用枚举不用贪心；推荐是只读的试算，落库时的 `Lock` 才作数 |

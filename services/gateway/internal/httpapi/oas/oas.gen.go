@@ -36,6 +36,27 @@ func (e CouponKind) Valid() bool {
 	}
 }
 
+// Defines values for CouponLayer.
+const (
+	CouponLayerPlatform    CouponLayer = "platform"
+	CouponLayerShop        CouponLayer = "shop"
+	CouponLayerUnspecified CouponLayer = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the CouponLayer enum.
+func (e CouponLayer) Valid() bool {
+	switch e {
+	case CouponLayerPlatform:
+		return true
+	case CouponLayerShop:
+		return true
+	case CouponLayerUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CouponScope.
 const (
 	CouponScopeAll         CouponScope = "all"
@@ -195,12 +216,82 @@ func (e UserCouponStatus) Valid() bool {
 	}
 }
 
+// CouponDiscount 一张券和它减掉的金额。
+type CouponDiscount struct {
+	// Discount 一笔金额。`amount` 的单位是该币种的最小货币单位（人民币为分）。
+	Discount Money `json:"discount"`
+
+	// UserCouponId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	UserCouponId Id `json:"user_coupon_id"`
+}
+
 // CouponKind 券的类型。`threshold` 满减（适用商品的金额达到门槛，减固定面额）；`percent` 折扣（按比例减，可以封顶）；
 // `fixed` 无门槛（减固定面额）。
 type CouponKind string
 
+// CouponLayer 券的层。`shop` 店铺券，`platform` 平台券。一笔订单每层最多用一张；两张同用时先算店铺券，
+// 平台券按店铺券减过之后的金额算。层和适用范围是两回事：范围说减在哪些商品上，层说先后和互斥。
+type CouponLayer string
+
+// CouponQuote defines model for CouponQuote.
+type CouponQuote struct {
+	// Best 减得最多的一组券；没有一张能用时不出现。一样多时张数少的优先，再先到期的优先，再券号小的优先， 所以同样的输入总是推荐同一组。它不一定是“每层各取减得最多的那张”：店铺券减得越多，平台券的门槛越难满足
+	Best *CouponStackQuote `json:"best,omitempty"`
+
+	// Coupons 当前用户此刻可用的券，按到期时间从近到远，各自单独用的结果
+	Coupons []QuotedCoupon `json:"coupons"`
+
+	// GoodsAmount 商品金额（各行单价乘数量之和）
+	GoodsAmount Money `json:"goods_amount"`
+
+	// Selected 请求里的 `user_coupon_ids` 这一组的结果。没给，或者这一组不能用时不出现
+	Selected *CouponStackQuote `json:"selected,omitempty"`
+
+	// SelectedError 请求里的 `user_coupon_ids` 这一组不能用时出现
+	SelectedError *struct {
+		// Reason 原因码：`COUPON_NOT_FOUND`、`COUPON_ALREADY_USED`、`COUPON_EXPIRED`、`COUPON_NOT_APPLICABLE`， 或 `COUPON_NOT_STACKABLE`（两张不能同用）
+		Reason string `json:"reason"`
+
+		// UserCouponId 是哪一张券不能用；`COUPON_NOT_STACKABLE` 时不出现
+		//
+		// Examples: 9007199254741994
+		UserCouponId *Id `json:"user_coupon_id,omitempty"`
+	} `json:"selected_error,omitempty"`
+
+	// Stale 商品的价格里有缓存的旧值（库存服务的库暂时不通）
+	Stale bool `json:"stale"`
+
+	// Truncated 可用的券太多，只看了最先到期的 100 张
+	Truncated bool `json:"truncated"`
+}
+
+// CouponQuoteRequest defines model for CouponQuoteRequest.
+type CouponQuoteRequest struct {
+	// Items 要买的商品，规则同下单：至少一项，`sku_id` 不能重复，都属于同一个商家。
+	Items []CreateOrderItem `json:"items"`
+
+	// UserCouponIds 可选：自己选的一组券（最多两张，不能重复）。给了的话响应里另有这一组的结果。
+	UserCouponIds *[]Id `json:"user_coupon_ids,omitempty"`
+}
+
 // CouponScope 适用范围。`all` 全场；`merchant` 只限一个商家的订单；`skus` 只限列出的商品（门槛和折扣只按这些商品的金额算）。
 type CouponScope string
+
+// CouponStackQuote 一组券一起用的结果。
+type CouponStackQuote struct {
+	// Coupons 每张券各自减掉的金额，按计算的先后排列（店铺券在前）
+	Coupons []CouponDiscount `json:"coupons"`
+
+	// Discount 总优惠
+	Discount Money `json:"discount"`
+
+	// Payable 应付：商品金额减去总优惠
+	Payable Money `json:"payable"`
+}
 
 // CreateOrderItem defines model for CreateOrderItem.
 type CreateOrderItem struct {
@@ -220,10 +311,13 @@ type CreateOrderRequest struct {
 	Delivery *OrderDelivery    `json:"delivery,omitempty"`
 	Items    []CreateOrderItem `json:"items"`
 
-	// UserCouponId 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。
+	// UserCouponId 这笔订单要用的券，必须是当前用户自己的。不传表示不用券。和 `user_coupon_ids` 只能给一个。
 	//
 	// Examples: 9007199254741994
 	UserCouponId *Id `json:"user_coupon_id,omitempty"`
+
+	// UserCouponIds 这笔订单要用的券，最多两张（店铺券、平台券各一张），不能重复，次序无关。
+	UserCouponIds *[]Id `json:"user_coupon_ids,omitempty"`
 }
 
 // Delivery 一笔订单的配送进展（用户看的），没有任何坐标。
@@ -389,15 +483,17 @@ type NearbyStoreList struct {
 
 // Order defines model for Order.
 type Order struct {
-	CreateTime time.Time `json:"create_time"`
+	// Coupons 用的每一张券和它各自减掉的金额，按计算的先后排列（店铺券在前），加起来等于 `discount`。 没有用券、或者订单还在 `creating` 时不出现
+	Coupons    *[]CouponDiscount `json:"coupons,omitempty"`
+	CreateTime time.Time         `json:"create_time"`
 
-	// Discount 券减掉的金额。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
+	// Discount 券减掉的金额（用了两张时是合计）。没有用券、或者订单还在 `creating`（券还没锁定）时不出现
 	Discount *Money `json:"discount,omitempty"`
 
 	// ExpireTime 支付截止时间，过期未支付的订单会被关闭
 	ExpireTime time.Time `json:"expire_time"`
 
-	// FailReason 下单失败的原因码，只在 `failed` 时出现。下单接口先返回 `creating`，失败是之后才知道的， 轮询到 `failed` 时靠它区分原因：例如 `INSUFFICIENT_STOCK`（库存不足）、 `PURCHASE_LIMIT_EXCEEDED`（超过限购）、`COUPON_ALREADY_USED`（券已经被别的订单占用或用掉）、 `COUPON_EXPIRED`（券过期）、`COUPON_NOT_APPLICABLE`（券不适用于这笔订单）、 `COUPON_UNAVAILABLE`（券服务暂时不可用，可以不带券重新下单）、`CREATE_TIMEOUT`（下单超时）。 取值和错误响应里的 `reason` 是同一套码，客户端遇到不认识的码按“下单失败”处理。
+	// FailReason 下单失败的原因码，只在 `failed` 时出现。下单接口先返回 `creating`，失败是之后才知道的， 轮询到 `failed` 时靠它区分原因：例如 `INSUFFICIENT_STOCK`（库存不足）、 `PURCHASE_LIMIT_EXCEEDED`（超过限购）、`COUPON_ALREADY_USED`（券已经被别的订单占用或用掉）、 `COUPON_EXPIRED`（券过期）、`COUPON_NOT_APPLICABLE`（券不适用于这笔订单）、 `COUPON_NOT_STACKABLE`（两张券不能同用）、 `COUPON_UNAVAILABLE`（券服务暂时不可用，可以不带券重新下单）、`CREATE_TIMEOUT`（下单超时）。 取值和错误响应里的 `reason` 是同一套码，客户端遇到不认识的码按“下单失败”处理。
 	FailReason *string     `json:"fail_reason,omitempty"`
 	Items      []OrderItem `json:"items"`
 
@@ -418,7 +514,7 @@ type Order struct {
 	// Total 应付金额：商品金额减去 `discount`。
 	Total Money `json:"total"`
 
-	// UserCouponId 这笔订单用的券，没有用券时不出现
+	// UserCouponId 这笔订单用的券，没有用券时不出现。用了两张时是其中的第一张，完整的在 `coupons` 里
 	//
 	// Examples: 9007199254741994
 	UserCouponId *Id `json:"user_coupon_id,omitempty"`
@@ -552,6 +648,20 @@ type Point struct {
 	Lng float64 `json:"lng"`
 }
 
+// QuotedCoupon 一张券单独用在这些商品上的结果。
+type QuotedCoupon struct {
+	Coupon UserCoupon `json:"coupon"`
+
+	// Discount 单独用减多少，不能用时不出现
+	Discount *Money `json:"discount,omitempty"`
+
+	// Reason 不能用的原因码（例如 `COUPON_NOT_APPLICABLE`），能用时不出现
+	Reason *string `json:"reason,omitempty"`
+
+	// Usable 单独用能不能用
+	Usable bool `json:"usable"`
+}
+
 // RiderDispatch 派给骑手的一单（骑手看的），带门店和收货地址的位置。派单号就是订单号。
 type RiderDispatch struct {
 	// Attempt 第几轮派单，从 1 开始。接单、拒绝时原样带上。
@@ -653,12 +763,19 @@ type UserCoupon struct {
 	BatchId   Id        `json:"batch_id"`
 	ClaimTime time.Time `json:"claim_time"`
 
+	// Exclusive 为 true 时这张券只能单独用，不和别的券同用
+	Exclusive bool `json:"exclusive"`
+
 	// FaceValue 面额。满减券和无门槛券有
 	FaceValue *Money `json:"face_value,omitempty"`
 
 	// Kind 券的类型。`threshold` 满减（适用商品的金额达到门槛，减固定面额）；`percent` 折扣（按比例减，可以封顶）；
 	// `fixed` 无门槛（减固定面额）。
 	Kind CouponKind `json:"kind"`
+
+	// Layer 券的层。`shop` 店铺券，`platform` 平台券。一笔订单每层最多用一张；两张同用时先算店铺券，
+	// 平台券按店铺券减过之后的金额算。层和适用范围是两回事：范围说减在哪些商品上，层说先后和互斥。
+	Layer CouponLayer `json:"layer"`
 
 	// MaxDiscount 折扣券的优惠封顶，不封顶时不出现
 	MaxDiscount *Money `json:"max_discount,omitempty"`
@@ -833,6 +950,9 @@ type CheckDeliveryParams struct {
 	Lng Lng `form:"lng" json:"lng"`
 }
 
+// QuoteCouponsJSONRequestBody defines body for QuoteCoupons for application/json ContentType.
+type QuoteCouponsJSONRequestBody = CouponQuoteRequest
+
 // CreateOrderJSONRequestBody defines body for CreateOrder for application/json ContentType.
 type CreateOrderJSONRequestBody = CreateOrderRequest
 
@@ -856,6 +976,9 @@ type ServerInterface interface {
 	// ListCoupons 列出当前用户的券
 	// (GET /api/v1/coupons)
 	ListCoupons(c *gin.Context, params ListCouponsParams)
+	// QuoteCoupons 试算：这些商品用哪些券最划算
+	// (POST /api/v1/coupons/quote)
+	QuoteCoupons(c *gin.Context)
 	// ListMerchantOrders 列出商家的订单
 	// (GET /api/v1/merchants/{merchant_id}/orders)
 	ListMerchantOrders(c *gin.Context, merchantId MerchantId, params ListMerchantOrdersParams)
@@ -1011,6 +1134,19 @@ func (siw *ServerInterfaceWrapper) ListCoupons(c *gin.Context) {
 	}
 
 	siw.Handler.ListCoupons(c, params)
+}
+
+// QuoteCoupons operation middleware
+func (siw *ServerInterfaceWrapper) QuoteCoupons(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.QuoteCoupons(c)
 }
 
 // ListMerchantOrders operation middleware
@@ -1546,6 +1682,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)
 	router.POST(options.BaseURL+"/api/v1/coupon-batches/:batch_id/claim", wrapper.ClaimCoupon)
 	router.GET(options.BaseURL+"/api/v1/coupons", wrapper.ListCoupons)
+	router.POST(options.BaseURL+"/api/v1/coupons/quote", wrapper.QuoteCoupons)
 	router.GET(options.BaseURL+"/api/v1/skus/:sku_id/stock", wrapper.GetStock)
 	router.GET(options.BaseURL+"/api/v1/stores/nearby", wrapper.ListNearbyStores)
 	router.GET(options.BaseURL+"/api/v1/stores/:store_id/deliverable", wrapper.CheckDelivery)

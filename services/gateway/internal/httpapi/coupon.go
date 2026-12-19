@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,6 +57,43 @@ func (s *server) ClaimCoupon(c *gin.Context, rawBatchID oas.BatchId, params oas.
 	writeJSON(c, http.StatusOK, toUserCoupon(resp.GetCoupon()))
 }
 
+// orderCouponIDs 从下单请求的两个字段里取出要用的券号。两个字段只能给一个；user_coupon_ids 里 1 到 2 个，
+// 都是正数，不重复。msg 非空表示请求不对。能不能同用、券本身能不能用这里不管，那是落库时券服务的事。
+func orderCouponIDs(one *oas.ID, many *[]oas.ID) (ids []int64, msg string) {
+	switch {
+	case one != nil && many != nil:
+		return nil, "give either user_coupon_id or user_coupon_ids, not both"
+	case one != nil:
+		if *one <= 0 {
+			return nil, "user_coupon_id must be positive"
+		}
+		return []int64{int64(*one)}, ""
+	case many == nil:
+		return nil, ""
+	}
+	if n := len(*many); n < 1 || n > 2 {
+		return nil, "user_coupon_ids must have 1 or 2 coupons"
+	}
+	for _, id := range *many {
+		if id <= 0 {
+			return nil, "user_coupon_ids must be positive"
+		}
+		if slices.Contains(ids, int64(id)) {
+			return nil, "user_coupon_ids must not repeat a coupon"
+		}
+		ids = append(ids, int64(id))
+	}
+	return ids, ""
+}
+
+// QuoteCoupons 实现 POST /api/v1/coupons/quote（设计文档 8b（一）第 6 节）。
+//
+// 接口先定下来了（规范先行，ADR-0005），实现还没有做：要先有 inventory.GetPrices 和 coupon.Quote。
+// 在那之前按“功能不可用”作答，和没有配券服务时一样。
+func (s *server) QuoteCoupons(c *gin.Context) {
+	writeDegraded(c, errx.ReasonFeatureDisabled, "this feature is not available yet, retry later")
+}
+
 // ListCoupons 实现 GET /api/v1/coupons。cursor 对客户端不透明，实际是下一页的 before_user_coupon_id。
 func (s *server) ListCoupons(c *gin.Context, params oas.ListCouponsParams) {
 	client, ok := s.coupon(c)
@@ -103,6 +141,8 @@ func toUserCoupon(uc *couponv1.UserCoupon) oas.UserCoupon {
 		Status:       oas.UserCouponStatus(enumName(uc.GetStatus().String(), "USER_COUPON_STATUS_")),
 		Kind:         oas.CouponKind(enumName(rule.GetKind().String(), "COUPON_KIND_")),
 		Scope:        oas.CouponScope(enumName(rule.GetScope().String(), "COUPON_SCOPE_")),
+		Layer:        oas.CouponLayer(enumName(rule.GetLayer().String(), "COUPON_LAYER_")),
+		Exclusive:    rule.GetExclusive(),
 		ValidFrom:    utc(uc.GetValidFrom()),
 		ValidUntil:   utc(uc.GetValidUntil()),
 		ClaimTime:    utc(uc.GetClaimTime()),

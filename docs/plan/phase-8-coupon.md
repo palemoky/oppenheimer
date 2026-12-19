@@ -96,10 +96,38 @@
     - 缩回 2 个副本之后第一笔带券的订单就成功了（应付 10900、优惠 2000）。失败的那三笔订单用过的券都是 `available`。除 Watchdog 外没有告警。
     - 看到的两件小事，没有改：熔断器是第 5 次失败时打开的，但那条消息还要等完自己的退避（1.8 秒）才被置为失败，所以分区停了 3.6 秒而不是 1.8 秒；券服务不在时领券接口答的是 503 `UNAVAILABLE`（边车的原话 `no healthy upstream`），不是带原因码的降级错误。
     - 测试用的订单都取消了。库里多了用户 88000002、88000003 各两张可用的券（批次 1，12-20 过期）。
+    - **验证之后留下一条在响的告警，下一次会话才发现**（12-19 14:00 UTC）：`BreakerOpen`（order 的 `coupon`）从 13:23 响到 14:01。一个 order 实例（`68b45`）的熔断器 13:21:59 进了半开，之后 39 分钟没有闭合。原因：半开是受理那一侧的 `admitCoupon` 申请放行时触发的（拿到名额立刻按 `Ignored` 还回去），而探测的结果要等一笔带券的订单**落库落在这个实例上**才有；恢复后的那一笔落在了另一个实例上，之后再没有带券的订单。半开时受理是放行的，所以这段时间带券下单没有受影响，只是告警一直响（规则写的是状态大于等于 1）。
+    - 处理：14:01 UTC 用用户 88000002、88000003 各下一笔带券的订单再取消，其中一笔落在 `68b45` 上，熔断器闭合；四张券仍然是可用的。**没有改代码和规则**，要不要改见进度文件“等主人定的”：流量很少的依赖，半开可以停很久。
+
+- [x] coupon 的看板和告警（2026-12-19，主人同意后提交并下发到集群）
+  - `ServiceMetricsMissing` 的服务清单加了 coupon（这条规则按清单显式地查，加服务时要跟着加，8a 部署时漏了），测试的输入跟着加。
+  - 业务总览加了一行“优惠券”四个面板：领券（领到与拒绝的原因）、锁定核销释放、锁券拒绝的原因、锁定的优惠金额。指标名对着集群上的 Prometheus 核对过三个（`coupon_locked_total`、`coupon_released_total`、`coupon_discount_locked_total`）；领券和核销的那几个集群上还没有序列（部署之后没有发生过），名字是按同一个规则推的。
+  - `ConsumerNotConsuming` 的消费组清单加了 `coupon.order-events`（这条按组名写死；漏了的话券服务的消费者停了没有告警，券既不核销也不释放），两篇 runbook 里的查询跟着改。
+  - 别的告警不用加：`BreakerOpen`、`ConsumerBlocked`、`ConsumerDeadLettered` 都不按服务写死，coupon 自动在里面（`BreakerOpen` 12-19 已经因为它响过）。
+  - **`BreakerOpen` 对 `coupon` 只看“打开”不看“半开”**（主人 12-19 定的，起因见上面“在集群上验证券服务的熔断器”那一项的末尾）：条件是“此刻是打开的，或者最近 5 分钟里转到打开的次数在涨”。第一版写的是用子查询数状态等于 1 的采样点，规则测试里就错了：打开和半开来回切时，采样点可以正好都落在半开上。只看次数也不行：计数器在进程第一次打开时才出现，`increase` 看不到从无到 1 的那一下。两个测试（停在半开不响、来回切一直响），runbook `breaker.md` 加了一段。
+  - 下发（14:18 UTC，`scripts/cluster/monitoring.sh rules` 和 `dashboards`）：三条规则在 Prometheus 里是 `ok`、没有在响；看板的 ConfigMap 里有“优惠券”那一行。
+  - **下发后核对时看到 9 条 `DegradeSwitchLeftOff` 在响（gateway，14:09 UTC 起），和这次下发无关**：都是配送和骑手的开关（`nearby_stores`、`delivery_query`、`rider_offline`、`dispatch_accept` 等）。13:08 部署的 gateway 是第一个带阶段 10a 代码的版本，集群上没有 location 服务、没配 `LOCATION_ADDR`，gateway 启动时自己把这些开关关上（阶段 10 计划里写的做法），关满 1 小时告警就响，会一直响下去。没有处理，等主人定（进度文件）。
 
 ### 8b 规则、退款、过期、分片、压测
 
 - [ ] 下单用券：多券叠加与互斥规则、最优券推荐
+  - 设计经主人确认（12-19，[设计 8b（一）](../design/8b-coupon-stacking.md)第 10 节八件事都按建议），取舍在 [ADR-0067](../adr/0067-coupon-stacking-by-layer.md)。
+  - [x] `rule` 的纯计算：`CheckStack`、`ApplyStack`、`Best`（2026-12-19，`services/coupon/internal/rule/stack.go`）
+    - 表驱动：能不能一起用 16 组；逐层计算 9 组（先后次序、折扣算在减过之后的金额上、各层各自分摊、一行被减到 0、不减到 0 元）；用不上 5 组（指出是哪一张）；最优 13 组（贪心的反例、只能单独用的券、三级平局）。
+    - 随机：两万组券和订单核对恒等式（各券的分摊之和、各券之和等于总优惠、每行不超过金额、总优惠在 0 和整单之间、一张券时等于 `Apply`、和传入的次序无关）；四千组对着不剪枝的穷举核对 `Best`。带 `-race` 通过，lint 0 问题。
+    - 最坏的情形（两层各 50 张都能用，2600 个组合）一次 0.7 毫秒。
+    - 和设计不一样的一处：`Best` 里单独用不上的平台券也不进组合（设计只写了店铺券）。它在组合里看到的各行金额只会更少，不会反而能用；对着穷举核对过。
+  - [x] proto 和 OpenAPI（主线上串行，2026-12-19）
+    - `coupon.v1`：`CouponLayer`，`CouponRule` 加 `layer`、`exclusive`；`LockRequest` 加 `user_coupon_ids`（原来的 `user_coupon_id` 留着当“只有一张”的写法），`LockResponse` 加每张券各自的优惠；新的 `Quote`（指定的那一组不能用不是 RPC 错误，写在 `selected_error` 里）；新原因码 `COUPON_NOT_STACKABLE`（`errx` 里的常量等 coupon 那一步加）。
+    - `inventory.v1`：`GetPrices`（一组 SKU 的单价和商家，最多 100 个）。
+    - order：下单请求加 `user_coupon_ids`，`Order` 加 `coupons`（每张券和各自的优惠）。事件：`OrderEvent`、`OrderSubmitted` 各加 `user_coupon_ids`，`user_coupon_id` 仍然填券号小的那一张。
+    - OpenAPI：下单请求的 `user_coupon_ids`、`Order.coupons`、券的 `layer` 和 `exclusive`、`POST /api/v1/coupons/quote`。
+    - **这几个 RPC 和字段现在只有定义，服务端还没有实现**（`Quote`、`GetPrices` 答 `UNIMPLEMENTED`；coupon 不填 `layer`，对外显示 `unspecified`）。gateway 为了不让规范说的和实际做的不一样，先做了三件事：一张券写在 `user_coupon_ids` 里时照样按 8a 的字段带给 order；两张券答 503 `FEATURE_DISABLED`（现在的 order 不认识新字段，带下去会被悄悄忽略、订单按不用券成交）；试算接口登记了开关（`coupon_quote`）和限额，handler 先答 503 `FEATURE_DISABLED`。order 接入和试算实现时把这两处换掉。
+  - [ ] coupon：迁移 `00002`（模板加 `layer`、`exclusive`，新表 `coupon_lock_item` 并回填）、`Lock` 多券、`Quote`；并发测试（交叉的两组券不死锁、正好一笔成功）
+  - [ ] inventory 的 `GetPrices`
+  - [ ] order 接入：请求和哈希、`advance`、订单表加 `coupons` 列、事件
+  - [ ] gateway 的试算接口、recon、e2e
+  - [ ] 部署到集群（`coupon_db` 的迁移和订单表加列，**先登记、先问主人**）
 - [ ] 部分退款时的券与金额分摊（要先定退款的入口，动工前另写设计）
 - [ ] 券过期处理：批量过期任务、到期提醒
 - [ ] 用户券表的分片方案

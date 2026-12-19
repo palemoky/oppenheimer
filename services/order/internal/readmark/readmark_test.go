@@ -17,15 +17,28 @@ func TestPinExpires(t *testing.T) {
 	t.Parallel()
 	rdb, prefix := testredis.New(t)
 	m := readmark.New(rdb, prefix)
-	if err := m.Pin(t.Context(), orderID, 50*time.Millisecond); err != nil {
+	// 时限是真实时间，由 Redis 计。原来是 50 毫秒：Pin 之后的那次 Get 只要晚到 50 毫秒标记就已经过期了，
+	// CI 上出现过（2026-12-19，PR #36 的 faults）。时限放长到 1 秒，过期那一头改成等到它过期为止。
+	const ttl = time.Second
+	if err := m.Pin(t.Context(), orderID, ttl); err != nil {
 		t.Fatal(err)
 	}
 	if mk, err := m.Get(t.Context(), orderID); err != nil || !mk.Pinned {
 		t.Fatalf("Get after Pin = %+v, %v; want pinned", mk, err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if mk, err := m.Get(t.Context(), orderID); err != nil || mk.Pinned {
-		t.Fatalf("Get after ttl = %+v, %v; want not pinned", mk, err)
+	deadline := time.Now().Add(ttl + 5*time.Second)
+	for {
+		mk, err := m.Get(t.Context(), orderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !mk.Pinned {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still pinned %v after a ttl of %v", time.Since(deadline.Add(-ttl-5*time.Second)), ttl)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

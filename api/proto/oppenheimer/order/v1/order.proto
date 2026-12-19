@@ -93,13 +93,22 @@ message Order {
   google.protobuf.Timestamp expire_time = 7;
   // 仅已支付的订单有值。
   google.protobuf.Timestamp pay_time = 8;
-  // 用的券。没有用券的订单是 0。
+  // 用的券。没有用券的订单是 0；用了两张时是 coupons 里的第一张。
   int64 user_coupon_id = 9;
   // 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
   oppenheimer.common.v1.Money discount = 10;
   // 下单失败的原因码（INSUFFICIENT_STOCK、COUPON_EXPIRED、CREATE_TIMEOUT 这一类），只有 FAILED 的订单有值。
   // 异步下单先答 CREATING，失败是之后才知道的，客户端靠它知道为什么失败。
   string fail_reason = 11;
+  // 用的每一张券和它各自减掉的金额，按计算的先后排列（店铺券在前），加起来等于 discount。
+  // 没有用券、或者券还没锁定（CREATING）的订单为空。
+  repeated OrderCoupon coupons = 12;
+}
+
+// OrderCoupon 是订单用的一张券。
+message OrderCoupon {
+  int64 user_coupon_id = 1;
+  oppenheimer.common.v1.Money discount = 2;
 }
 
 message SubmitOrderItem {
@@ -119,7 +128,11 @@ message SubmitOrderRequest {
   Delivery delivery = 4;
   // 可选。这笔订单要用的券（用户自己的一张券）；0 表示不用券，订单和以前完全一样。
   // 算在幂等键对应的请求内容里：同一个幂等键换了券是另一个请求（IDEMPOTENCY_KEY_REUSED）。
+  // 只用一张券时也可以写在 user_coupon_ids 里；两个字段只能给一个。
   int64 user_coupon_id = 5;
+  // 可选。这笔订单要用的券，最多两张（店铺券、平台券各一张），不重复，次序无关。
+  // 有一张不能用，整笔订单失败，不会去掉它继续下单。同样算在幂等键对应的请求内容里（和次序无关）。
+  repeated int64 user_coupon_ids = 6;
 }
 
 // Delivery 是下单时给的配送信息。

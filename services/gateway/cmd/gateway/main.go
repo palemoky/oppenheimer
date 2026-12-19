@@ -139,10 +139,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	// 没配 location 时把由它回答的接口（门店、骑手、配送进展）的开关关上，排在 Apply 之后：环境变量里写了 auto 也不算数。
 	// 这样被拒的请求在限流之前就挡掉（checkFeature），/degrade 里也看得到是关着的；
+	// 用 Absent 而不是 SetMode：开关同样是关的，但不报成“被人关掉”，DegradeSwitchLeftOff 不会为没部署的功能响。
 	// 有人再把开关打开时，handler 里对 Deps.Location、Deps.Dispatch 为 nil 的判断仍然兜底。
 	if location == nil {
 		for _, name := range httpapi.LocationSwitches() {
-			if err := switches.SetMode(name, degrade.ModeOff); err != nil {
+			if err := switches.Absent(name, "LOCATION_ADDR is not set"); err != nil {
 				return fmt.Errorf("switch off %s: %w", name, err)
 			}
 		}
@@ -150,7 +151,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	if coupon == nil {
 		for _, name := range httpapi.CouponSwitches() {
-			if err := switches.SetMode(name, degrade.ModeOff); err != nil {
+			if err := switches.Absent(name, "COUPON_ADDR is not set"); err != nil {
 				return fmt.Errorf("switch off %s: %w", name, err)
 			}
 		}

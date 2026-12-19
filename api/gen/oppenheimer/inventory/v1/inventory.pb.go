@@ -533,6 +533,165 @@ func (x *GetStockResponse) GetStale() bool {
 	return false
 }
 
+type GetPricesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 到 100 个，不能重复。
+	SkuIds        []int64 `protobuf:"varint,1,rep,packed,name=sku_ids,json=skuIds,proto3" json:"sku_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPricesRequest) Reset() {
+	*x = GetPricesRequest{}
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPricesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPricesRequest) ProtoMessage() {}
+
+func (x *GetPricesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPricesRequest.ProtoReflect.Descriptor instead.
+func (*GetPricesRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetPricesRequest) GetSkuIds() []int64 {
+	if x != nil {
+		return x.SkuIds
+	}
+	return nil
+}
+
+type SKUPrice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SkuId         int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	UnitPrice     *v1.Money              `protobuf:"bytes,2,opt,name=unit_price,json=unitPrice,proto3" json:"unit_price,omitempty"`
+	MerchantId    int64                  `protobuf:"varint,3,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SKUPrice) Reset() {
+	*x = SKUPrice{}
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SKUPrice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SKUPrice) ProtoMessage() {}
+
+func (x *SKUPrice) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SKUPrice.ProtoReflect.Descriptor instead.
+func (*SKUPrice) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *SKUPrice) GetSkuId() int64 {
+	if x != nil {
+		return x.SkuId
+	}
+	return 0
+}
+
+func (x *SKUPrice) GetUnitPrice() *v1.Money {
+	if x != nil {
+		return x.UnitPrice
+	}
+	return nil
+}
+
+func (x *SKUPrice) GetMerchantId() int64 {
+	if x != nil {
+		return x.MerchantId
+	}
+	return 0
+}
+
+type GetPricesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 和请求里的 sku_ids 一一对应。
+	Prices []*SKUPrice `protobuf:"bytes,1,rep,name=prices,proto3" json:"prices,omitempty"`
+	// stale 为 true 表示其中有上一次查到的数：库存的库这一刻不通（ADR-0059）。
+	Stale         bool `protobuf:"varint,2,opt,name=stale,proto3" json:"stale,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetPricesResponse) Reset() {
+	*x = GetPricesResponse{}
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetPricesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetPricesResponse) ProtoMessage() {}
+
+func (x *GetPricesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetPricesResponse.ProtoReflect.Descriptor instead.
+func (*GetPricesResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GetPricesResponse) GetPrices() []*SKUPrice {
+	if x != nil {
+		return x.Prices
+	}
+	return nil
+}
+
+func (x *GetPricesResponse) GetStale() bool {
+	if x != nil {
+		return x.Stale
+	}
+	return false
+}
+
 type WarmUpRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SkuIds        []int64                `protobuf:"varint,1,rep,packed,name=sku_ids,json=skuIds,proto3" json:"sku_ids,omitempty"`
@@ -542,7 +701,7 @@ type WarmUpRequest struct {
 
 func (x *WarmUpRequest) Reset() {
 	*x = WarmUpRequest{}
-	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[10]
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -554,7 +713,7 @@ func (x *WarmUpRequest) String() string {
 func (*WarmUpRequest) ProtoMessage() {}
 
 func (x *WarmUpRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[10]
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -567,7 +726,7 @@ func (x *WarmUpRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WarmUpRequest.ProtoReflect.Descriptor instead.
 func (*WarmUpRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{10}
+	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WarmUpRequest) GetSkuIds() []int64 {
@@ -587,7 +746,7 @@ type WarmUpResponse struct {
 
 func (x *WarmUpResponse) Reset() {
 	*x = WarmUpResponse{}
-	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[11]
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -599,7 +758,7 @@ func (x *WarmUpResponse) String() string {
 func (*WarmUpResponse) ProtoMessage() {}
 
 func (x *WarmUpResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[11]
+	mi := &file_oppenheimer_inventory_v1_inventory_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -612,7 +771,7 @@ func (x *WarmUpResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WarmUpResponse.ProtoReflect.Descriptor instead.
 func (*WarmUpResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{11}
+	return file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *WarmUpResponse) GetMissing() []int64 {
@@ -657,16 +816,28 @@ const file_oppenheimer_inventory_v1_inventory_proto_rawDesc = "" +
 	"\x04sold\x18\x04 \x01(\x03R\x04sold\x12;\n" +
 	"\n" +
 	"unit_price\x18\x05 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x12\x14\n" +
-	"\x05stale\x18\x06 \x01(\bR\x05stale\"(\n" +
+	"\x05stale\x18\x06 \x01(\bR\x05stale\"+\n" +
+	"\x10GetPricesRequest\x12\x17\n" +
+	"\asku_ids\x18\x01 \x03(\x03R\x06skuIds\"\x7f\n" +
+	"\bSKUPrice\x12\x15\n" +
+	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12;\n" +
+	"\n" +
+	"unit_price\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x12\x1f\n" +
+	"\vmerchant_id\x18\x03 \x01(\x03R\n" +
+	"merchantId\"e\n" +
+	"\x11GetPricesResponse\x12:\n" +
+	"\x06prices\x18\x01 \x03(\v2\".oppenheimer.inventory.v1.SKUPriceR\x06prices\x12\x14\n" +
+	"\x05stale\x18\x02 \x01(\bR\x05stale\"(\n" +
 	"\rWarmUpRequest\x12\x17\n" +
 	"\asku_ids\x18\x01 \x03(\x03R\x06skuIds\"*\n" +
 	"\x0eWarmUpResponse\x12\x18\n" +
-	"\amissing\x18\x01 \x03(\x03R\amissing2\xf2\x03\n" +
+	"\amissing\x18\x01 \x03(\x03R\amissing2\xd8\x04\n" +
 	"\x10InventoryService\x12^\n" +
 	"\aReserve\x12(.oppenheimer.inventory.v1.ReserveRequest\x1a).oppenheimer.inventory.v1.ReserveResponse\x12^\n" +
 	"\aConfirm\x12(.oppenheimer.inventory.v1.ConfirmRequest\x1a).oppenheimer.inventory.v1.ConfirmResponse\x12^\n" +
 	"\aRelease\x12(.oppenheimer.inventory.v1.ReleaseRequest\x1a).oppenheimer.inventory.v1.ReleaseResponse\x12a\n" +
-	"\bGetStock\x12).oppenheimer.inventory.v1.GetStockRequest\x1a*.oppenheimer.inventory.v1.GetStockResponse\x12[\n" +
+	"\bGetStock\x12).oppenheimer.inventory.v1.GetStockRequest\x1a*.oppenheimer.inventory.v1.GetStockResponse\x12d\n" +
+	"\tGetPrices\x12*.oppenheimer.inventory.v1.GetPricesRequest\x1a+.oppenheimer.inventory.v1.GetPricesResponse\x12[\n" +
 	"\x06WarmUp\x12'.oppenheimer.inventory.v1.WarmUpRequest\x1a(.oppenheimer.inventory.v1.WarmUpResponseB\xfe\x01\n" +
 	"\x1ccom.oppenheimer.inventory.v1B\x0eInventoryProtoP\x01ZLgithub.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1;inventoryv1\xa2\x02\x03OIX\xaa\x02\x18Oppenheimer.Inventory.V1\xca\x02\x18Oppenheimer\\Inventory\\V1\xe2\x02$Oppenheimer\\Inventory\\V1\\GPBMetadata\xea\x02\x1aOppenheimer::Inventory::V1b\x06proto3"
 
@@ -682,42 +853,49 @@ func file_oppenheimer_inventory_v1_inventory_proto_rawDescGZIP() []byte {
 	return file_oppenheimer_inventory_v1_inventory_proto_rawDescData
 }
 
-var file_oppenheimer_inventory_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_oppenheimer_inventory_v1_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_oppenheimer_inventory_v1_inventory_proto_goTypes = []any{
-	(*ReserveItem)(nil),      // 0: oppenheimer.inventory.v1.ReserveItem
-	(*ReservedItem)(nil),     // 1: oppenheimer.inventory.v1.ReservedItem
-	(*ReserveRequest)(nil),   // 2: oppenheimer.inventory.v1.ReserveRequest
-	(*ReserveResponse)(nil),  // 3: oppenheimer.inventory.v1.ReserveResponse
-	(*ConfirmRequest)(nil),   // 4: oppenheimer.inventory.v1.ConfirmRequest
-	(*ConfirmResponse)(nil),  // 5: oppenheimer.inventory.v1.ConfirmResponse
-	(*ReleaseRequest)(nil),   // 6: oppenheimer.inventory.v1.ReleaseRequest
-	(*ReleaseResponse)(nil),  // 7: oppenheimer.inventory.v1.ReleaseResponse
-	(*GetStockRequest)(nil),  // 8: oppenheimer.inventory.v1.GetStockRequest
-	(*GetStockResponse)(nil), // 9: oppenheimer.inventory.v1.GetStockResponse
-	(*WarmUpRequest)(nil),    // 10: oppenheimer.inventory.v1.WarmUpRequest
-	(*WarmUpResponse)(nil),   // 11: oppenheimer.inventory.v1.WarmUpResponse
-	(*v1.Money)(nil),         // 12: oppenheimer.common.v1.Money
+	(*ReserveItem)(nil),       // 0: oppenheimer.inventory.v1.ReserveItem
+	(*ReservedItem)(nil),      // 1: oppenheimer.inventory.v1.ReservedItem
+	(*ReserveRequest)(nil),    // 2: oppenheimer.inventory.v1.ReserveRequest
+	(*ReserveResponse)(nil),   // 3: oppenheimer.inventory.v1.ReserveResponse
+	(*ConfirmRequest)(nil),    // 4: oppenheimer.inventory.v1.ConfirmRequest
+	(*ConfirmResponse)(nil),   // 5: oppenheimer.inventory.v1.ConfirmResponse
+	(*ReleaseRequest)(nil),    // 6: oppenheimer.inventory.v1.ReleaseRequest
+	(*ReleaseResponse)(nil),   // 7: oppenheimer.inventory.v1.ReleaseResponse
+	(*GetStockRequest)(nil),   // 8: oppenheimer.inventory.v1.GetStockRequest
+	(*GetStockResponse)(nil),  // 9: oppenheimer.inventory.v1.GetStockResponse
+	(*GetPricesRequest)(nil),  // 10: oppenheimer.inventory.v1.GetPricesRequest
+	(*SKUPrice)(nil),          // 11: oppenheimer.inventory.v1.SKUPrice
+	(*GetPricesResponse)(nil), // 12: oppenheimer.inventory.v1.GetPricesResponse
+	(*WarmUpRequest)(nil),     // 13: oppenheimer.inventory.v1.WarmUpRequest
+	(*WarmUpResponse)(nil),    // 14: oppenheimer.inventory.v1.WarmUpResponse
+	(*v1.Money)(nil),          // 15: oppenheimer.common.v1.Money
 }
 var file_oppenheimer_inventory_v1_inventory_proto_depIdxs = []int32{
-	12, // 0: oppenheimer.inventory.v1.ReservedItem.unit_price:type_name -> oppenheimer.common.v1.Money
+	15, // 0: oppenheimer.inventory.v1.ReservedItem.unit_price:type_name -> oppenheimer.common.v1.Money
 	0,  // 1: oppenheimer.inventory.v1.ReserveRequest.items:type_name -> oppenheimer.inventory.v1.ReserveItem
 	1,  // 2: oppenheimer.inventory.v1.ReserveResponse.items:type_name -> oppenheimer.inventory.v1.ReservedItem
-	12, // 3: oppenheimer.inventory.v1.GetStockResponse.unit_price:type_name -> oppenheimer.common.v1.Money
-	2,  // 4: oppenheimer.inventory.v1.InventoryService.Reserve:input_type -> oppenheimer.inventory.v1.ReserveRequest
-	4,  // 5: oppenheimer.inventory.v1.InventoryService.Confirm:input_type -> oppenheimer.inventory.v1.ConfirmRequest
-	6,  // 6: oppenheimer.inventory.v1.InventoryService.Release:input_type -> oppenheimer.inventory.v1.ReleaseRequest
-	8,  // 7: oppenheimer.inventory.v1.InventoryService.GetStock:input_type -> oppenheimer.inventory.v1.GetStockRequest
-	10, // 8: oppenheimer.inventory.v1.InventoryService.WarmUp:input_type -> oppenheimer.inventory.v1.WarmUpRequest
-	3,  // 9: oppenheimer.inventory.v1.InventoryService.Reserve:output_type -> oppenheimer.inventory.v1.ReserveResponse
-	5,  // 10: oppenheimer.inventory.v1.InventoryService.Confirm:output_type -> oppenheimer.inventory.v1.ConfirmResponse
-	7,  // 11: oppenheimer.inventory.v1.InventoryService.Release:output_type -> oppenheimer.inventory.v1.ReleaseResponse
-	9,  // 12: oppenheimer.inventory.v1.InventoryService.GetStock:output_type -> oppenheimer.inventory.v1.GetStockResponse
-	11, // 13: oppenheimer.inventory.v1.InventoryService.WarmUp:output_type -> oppenheimer.inventory.v1.WarmUpResponse
-	9,  // [9:14] is the sub-list for method output_type
-	4,  // [4:9] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	15, // 3: oppenheimer.inventory.v1.GetStockResponse.unit_price:type_name -> oppenheimer.common.v1.Money
+	15, // 4: oppenheimer.inventory.v1.SKUPrice.unit_price:type_name -> oppenheimer.common.v1.Money
+	11, // 5: oppenheimer.inventory.v1.GetPricesResponse.prices:type_name -> oppenheimer.inventory.v1.SKUPrice
+	2,  // 6: oppenheimer.inventory.v1.InventoryService.Reserve:input_type -> oppenheimer.inventory.v1.ReserveRequest
+	4,  // 7: oppenheimer.inventory.v1.InventoryService.Confirm:input_type -> oppenheimer.inventory.v1.ConfirmRequest
+	6,  // 8: oppenheimer.inventory.v1.InventoryService.Release:input_type -> oppenheimer.inventory.v1.ReleaseRequest
+	8,  // 9: oppenheimer.inventory.v1.InventoryService.GetStock:input_type -> oppenheimer.inventory.v1.GetStockRequest
+	10, // 10: oppenheimer.inventory.v1.InventoryService.GetPrices:input_type -> oppenheimer.inventory.v1.GetPricesRequest
+	13, // 11: oppenheimer.inventory.v1.InventoryService.WarmUp:input_type -> oppenheimer.inventory.v1.WarmUpRequest
+	3,  // 12: oppenheimer.inventory.v1.InventoryService.Reserve:output_type -> oppenheimer.inventory.v1.ReserveResponse
+	5,  // 13: oppenheimer.inventory.v1.InventoryService.Confirm:output_type -> oppenheimer.inventory.v1.ConfirmResponse
+	7,  // 14: oppenheimer.inventory.v1.InventoryService.Release:output_type -> oppenheimer.inventory.v1.ReleaseResponse
+	9,  // 15: oppenheimer.inventory.v1.InventoryService.GetStock:output_type -> oppenheimer.inventory.v1.GetStockResponse
+	12, // 16: oppenheimer.inventory.v1.InventoryService.GetPrices:output_type -> oppenheimer.inventory.v1.GetPricesResponse
+	14, // 17: oppenheimer.inventory.v1.InventoryService.WarmUp:output_type -> oppenheimer.inventory.v1.WarmUpResponse
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_inventory_v1_inventory_proto_init() }
@@ -731,7 +909,7 @@ func file_oppenheimer_inventory_v1_inventory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_inventory_v1_inventory_proto_rawDesc), len(file_oppenheimer_inventory_v1_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

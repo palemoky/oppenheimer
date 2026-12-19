@@ -317,4 +317,9 @@ func (f *fakeInventory) WarmUp(ctx context.Context, in *inventoryv1.WarmUpReques
 	return resp, nil
 }
 
+// GetPrices 是给网关的试算用的，order 不调用它。
+func (f *fakeInventory) GetPrices(context.Context, *inventoryv1.GetPricesRequest, ...grpc.CallOption) (*inventoryv1.GetPricesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "order does not call GetPrices")
+}
+
 var _ inventoryv1.InventoryServiceClient = (*fakeInventory)(nil)

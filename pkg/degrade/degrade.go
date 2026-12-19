@@ -40,6 +40,8 @@ const (
 type Switch struct {
 	name, desc string
 	off        atomic.Bool
+	// absent 非空表示这个功能在这次部署里没有（比如没配它的下游），内容是给人看的原因。见 Set.Absent。
+	absent atomic.Pointer[string]
 	// status 报告自动降级的状态，可以为 nil（这个功能只有人工开关，没有自动降级）。
 	status atomic.Pointer[func() Status]
 }
@@ -135,12 +137,37 @@ func (s *Set) SetMode(name, mode string) error {
 	// 改值和报指标在同一把锁里：两个并发的 SetMode 各自“先改后报”时，后报的那个可能是先改的，
 	// 指标就和实际的值相反，而且一直错到下一次改动。
 	changed := sw.off.Swap(off) != off
+	// 人动过之后它就是一个普通的开关了：按人设的值报。
+	sw.absent.Store(nil)
 	s.observe(name, off)
 	s.mu.Unlock()
 	if changed {
 		// 人工降级是要留痕的操作：谁在什么时候把什么关了，事后要查得到。
 		s.logger.Warn("degrade switch changed", "switch", name, "mode", mode)
 	}
+	return nil
+}
+
+// Absent 把名为 name 的开关关上，并记下这个功能在这次部署里没有（reason 是给人看的原因，比如没配下游的地址）。
+// 启动时调用，排在 Apply 之后。
+//
+// 和 SetMode(name, ModeOff) 的区别只在指标：调用点看到的同样是 Off，请求同样在最前面被挡掉，/degrade 里同样显示关着；
+// 但 degrade.switch.off 报 0。那个指标的意思是“被人关掉了”，告警（DegradeSwitchLeftOff）用它抓“实验做完忘了开回来”；
+// 没部署的功能不是这回事，报成 1 的话这条告警会一直响（2026-12-19：集群上没有 location，gateway 的 9 个开关响了）。
+//
+// 之后有人用 SetMode 改它时，它回到普通开关的行为。
+func (s *Set) Absent(name, reason string) error {
+	s.mu.Lock()
+	sw, ok := s.switches[name]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrUnknownSwitch, name)
+	}
+	sw.off.Store(true)
+	sw.absent.Store(&reason)
+	s.observe(name, false)
+	s.mu.Unlock()
+	s.logger.Info("degrade switch off: feature absent", "switch", name, "reason", reason)
 	return nil
 }
 
@@ -195,6 +222,9 @@ func (s *Set) Snapshot() []View {
 		}
 		if sw.off.Load() {
 			v.Mode, v.Degraded = ModeOff, true
+			if r := sw.absent.Load(); r != nil {
+				v.Detail = *r
+			}
 		}
 		out = append(out, v)
 	}
