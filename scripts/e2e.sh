@@ -35,7 +35,8 @@ run_sql mysql "$MYSQL_PORT" "
   DROP DATABASE IF EXISTS e2e_merchant_index_db_0; CREATE DATABASE e2e_merchant_index_db_0;
   DROP DATABASE IF EXISTS e2e_merchant_index_db_1; CREATE DATABASE e2e_merchant_index_db_1;
   DROP DATABASE IF EXISTS e2e_order_archive_db; CREATE DATABASE e2e_order_archive_db;
-  DROP DATABASE IF EXISTS e2e_location_db; CREATE DATABASE e2e_location_db;"
+  DROP DATABASE IF EXISTS e2e_location_db; CREATE DATABASE e2e_location_db;
+  DROP DATABASE IF EXISTS e2e_coupon_db; CREATE DATABASE e2e_coupon_db;"
 # CDC 的账号只有 order_db_N 的 SELECT 权限（复制脚本给的），e2e 的库要另外授权。授权也在主库上做，靠复制到从库。
 for i in 0 1; do
   port_var="MYSQL_ORDER_${i}_PORT"
@@ -121,6 +122,10 @@ export E2E_ORDER_READ_PIN_TTL="$ORDER_READ_PIN_TTL"
 # 归档用例（ADR-0016）：冷库 DSN 和 archiver 可执行文件（make build 产出）。订单主库的 DSN 复用 E2E_ORDER_DSNS。
 export E2E_ARCHIVE_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${MYSQL_PORT})/e2e_order_archive_db"
 export E2E_ARCHIVER_BIN="$ROOT/bin/archiver"
+
+# 优惠券用例（test/e2e/coupon_test.go）：用 coupon 可执行文件的 template、batch 子命令在券的库里建模板和批次。
+export E2E_COUPON_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${MYSQL_PORT})/e2e_coupon_db"
+export E2E_COUPON_BIN="$ROOT/bin/coupon"
 
 # 链路导出到测试进程里的接收端（test/e2e/otlp_test.go），不连本机的 otel-lgtm（ADR-0023）。
 # obs.sh 在调用方已设 OTEL_EXPORTER_OTLP_ENDPOINT 且 OBS 不是 off 时原样使用它，不检查容器，
