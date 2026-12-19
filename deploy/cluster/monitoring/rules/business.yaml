@@ -548,9 +548,9 @@ spec:
         # order.close.delay 不看：它的“积压”是还没到期的延迟关单消息，是机制本身。指标来自 Kafka Exporter，按组名限定这一套。
         - alert: ConsumerNotConsuming
           expr: |
-            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|orderindex\\.cdc-orders"}) > 0
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"}) > 0
             and
-            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
+            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
           for: 10m
           labels:
             severity: warning
@@ -668,8 +668,19 @@ spec:
         # 落库健康的那几个单独一条：它打开时这个分片的下单在被拒，for 只有 30 秒。
         # 2026-12-02 以前两条都是 2 分钟：那天让 order 到一个订单库的包全丢 3 分钟，一半用户下不了单，
         # 最早的通知是 2 分 11 秒和 2 分 41 秒之后。落库的熔断器要连续失败才打开、打开之后隔一段才试探，30 秒不闭合已经不是抖动。
+        # coupon 单独写，只看“打开”（等于 1），不看半开：它是可选的依赖，流量很少。半开是受理那一侧申请放行时进的，
+        # 要等一笔带券的订单落库落在这个实例上才闭合；没有带券的订单时它可以在半开停很久，这期间受理是放行的，没有人受影响
+        # （2026-12-19：验证之后一个实例半开了 39 分钟，告警一直响）。两个条件：此刻是打开的，或者最近 5 分钟里又打开过
+        # （转到打开的次数在涨）。只看“此刻等于 1”不够：券服务真的不在、又有带券的订单时，它在打开和半开之间来回切，会不断重新计时。
+        # 不用子查询去数状态等于 1 的采样点：状态是按间隔采的，来回切的时候可能一个“打开”都采不到。只看次数也不够：
+        # 进程起来之后第一次打开时这个计数器才出现，increase 看不到从无到 1 的那一下，那一次靠“此刻是打开的”。
         - alert: BreakerOpen
-          expr: max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker!~"landing-db-.*"}) >= 1
+          expr: |
+            max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker!~"landing-db-.*|coupon"}) >= 1
+            or
+            max by (service_name, breaker) (breaker_state{k8s_namespace_name="oppenheimer",breaker="coupon"}) == 1
+            or
+            sum by (service_name, breaker) (increase(breaker_transitions_total{k8s_namespace_name="oppenheimer",breaker="coupon",to="open"}[5m])) > 0
           for: 1m
           labels:
             severity: warning
@@ -745,6 +756,7 @@ spec:
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="inventory"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="payment"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="orderindex"})
+            or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="coupon"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"})
           for: 5m
           labels:

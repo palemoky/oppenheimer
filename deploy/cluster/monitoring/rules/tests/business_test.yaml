@@ -483,7 +483,7 @@ tests:
         alertname: CDCLaggingTooLong
         exp_alerts: []
 
-  # p. payment 不报指标了，其余五个还在：只报 payment。e2e 命名空间里的 payment 还在报，不能顶替。
+  # p. payment 不报指标了，其余六个还在：只报 payment。e2e 命名空间里的 payment 还在报，不能顶替。
   - name: p_service_metrics_missing
     interval: 30s
     input_series:
@@ -494,6 +494,8 @@ tests:
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="inventory"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="orderindex"}'
+        values: '50x60'
+      - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="coupon"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"}'
         values: '50x60'
@@ -983,6 +985,47 @@ tests:
           - labels: '{alertname="BreakerOpen"}'
             value: 1
           - labels: '{alertname="OrderLandingBreakerOpen"}'
+            value: 1
+
+  # y6. 券服务的熔断器只看“打开”：t=5m 打开 1 分钟，然后一直停在半开（没有带券的订单来探测）。
+  #     打开过了 for 之后响；最后一次打开过去 5 分钟（再加 for 之前的余量）之后不响，尽管它还在半开。
+  #     另一个实例打开和半开来回切（券服务一直不在、又有带券的订单）：一直响，不重新计时。
+  - name: y6_coupon_breaker_ignores_lingering_half_open
+    interval: 15s
+    input_series:
+      - series: 'breaker_state{k8s_namespace_name="oppenheimer",service_name="order",breaker="coupon"}'
+        values: '0x20 1x4 2x60'
+      - series: 'breaker_transitions_total{k8s_namespace_name="oppenheimer",service_name="order",breaker="coupon",to="open"}'
+        values: '1x20 2x65'
+    promql_expr_test:
+      - expr: count by (breaker) (ALERTS{alertname="BreakerOpen",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (breaker) (ALERTS{alertname="BreakerOpen",alertstate="firing"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{breaker="coupon"}'
+            value: 1
+      - expr: count by (breaker) (ALERTS{alertname="BreakerOpen",alertstate="firing"})
+        eval_time: 13m
+        exp_samples: []
+  - name: y7_coupon_breaker_flapping_keeps_firing
+    interval: 15s
+    input_series:
+      - series: 'breaker_state{k8s_namespace_name="oppenheimer",service_name="order",breaker="coupon"}'
+        values: '0x20 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2 1 2 2 2'
+      - series: 'breaker_transitions_total{k8s_namespace_name="oppenheimer",service_name="order",breaker="coupon",to="open"}'
+        values: '1x20 2x3 3x3 4x3 5x3 6x3 7x3 8x3 9x3 10x3 11x3'
+    promql_expr_test:
+      - expr: count by (breaker) (ALERTS{alertname="BreakerOpen",alertstate="firing"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{breaker="coupon"}'
+            value: 1
+      - expr: count by (breaker) (ALERTS{alertname="BreakerOpen",alertstate="firing"})
+        eval_time: 14m
+        exp_samples:
+          - labels: '{breaker="coupon"}'
             value: 1
 
   # z1. 库存增量积压：两个副本各自报同一张表的行数（取最大值，不求和）。每个副本 6000 时合计过万但不该响；
