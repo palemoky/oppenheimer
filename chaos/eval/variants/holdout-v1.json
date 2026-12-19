@@ -1,0 +1,4 @@
+{"variants":[
+  {"name":"A","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"","question_suffix":"","repeats":3},
+  {"name":"O","provider":"deepseek","model":"deepseek-flash","effort":"high","max_turns":25,"system_file":"system-v3.md","question_suffix":"","ops_notes":true,"brief":true,"turn_notice":true,"tool_groups":["tempo","istio","mysql","podstat"],"repeats":3}
+]}
