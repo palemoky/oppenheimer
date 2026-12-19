@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/palemoky/oppenheimer/retrieval"
 	"github.com/palemoky/oppenheimer/retrieval/corpus"
 	"github.com/palemoky/oppenheimer/services/agent/internal/brief"
+	"github.com/palemoky/oppenheimer/services/agent/internal/eval"
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
@@ -50,6 +52,7 @@ import (
 const serviceName = "agent"
 
 // systemPrompt 是编译进去的常量：它在缓存的前缀里，不能带时间、运行号这类每次都变的东西。
+// 内容是评测选出来的那一版（chaos/eval/variants/system-v3.md，有测试核对两份一样）；基线那一版留在 system-v1.md，只有评测用。
 //
 //go:embed system.md
 var systemPrompt string
@@ -120,6 +123,9 @@ type serveConfig struct {
 	knowledgeDir, knowledgeExclude string
 	mysqlUser                      string
 	mysqlPassword                  string
+	// opsNotesDir 是运维备注的目录（ConfigMap agent-ops-notes 挂成的卷，一个键一个文件），空的不读。只有 serve 用：
+	// 评测里备注由编排脚本读好、经 -ops-notes-file 给。
+	opsNotesDir string
 	// hiddenNamespaces、hiddenAPIGroups 是对模型不存在的命名空间和 API 组（逗号分隔），见 tool.Hidden。
 	hiddenNamespaces string
 	hiddenAPIGroups  string
@@ -152,6 +158,8 @@ func serveCmd(args []string, stderr io.Writer) int {
 	fs.Float64Var(&cfg.limits.MaxCostUSD, "max-cost-usd", cfg.limits.MaxCostUSD, "cost per run before wrap-up")
 	fs.DurationVar(&cfg.limits.MaxDuration, "max-duration", cfg.limits.MaxDuration, "wall time per run before wrap-up")
 	toolFlags(fs, &cfg)
+	fs.StringVar(&cfg.opsNotesDir, "ops-notes-dir", os.Getenv("OPS_NOTES_DIR"),
+		"directory with the operator notes, one file per note (the mounted ConfigMap agent-ops-notes; default $OPS_NOTES_DIR); they are appended to every question, empty disables it")
 	fs.StringVar(&logLevel, "log-level", "", "log level: debug, info, warn, error (default $"+logx.LevelEnv+", else info)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -211,6 +219,12 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("tools: %w", err)
 	}
+	// 概况和轮数提示是评测选出来的最终配置的一部分（设计 6b 的“线上换成最终配置”），线上不设开关：
+	// 没有 Prometheus 的地址时 briefFn 是 nil，循环就不查概况。
+	briefFn, err := buildBrief(cfg)
+	if err != nil {
+		return fmt.Errorf("brief: %w", err)
+	}
 	budget := trigger.NewDailyBudget(cfg.dailyBudget, spentToday(store, time.Now(), logger), nil)
 	a := &app{
 		cfg:    cfg,
@@ -223,6 +237,7 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 			System: systemPrompt,
 			Limits: cfg.limits,
 			Price:  price,
+			Brief:  briefFn, TurnNotice: true,
 		},
 		dispatcher: trigger.NewDispatcher(trigger.Config{
 			Cooldown: cfg.cooldown, QueueSize: cfg.queueSize, Budget: budget,
@@ -262,6 +277,57 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	return nil
+}
+
+// maxOpsNotesBytes 是接在问题后面的运维备注的上限：它每次诊断都占提示词，写多了要截掉。
+const maxOpsNotesBytes = 8 << 10
+
+// readOpsNotes 读目录里的运维备注：一个文件一条，按文件名排序，空行隔开（和评测的编排脚本同一个排法）。
+// 目录是 ConfigMap 挂成的卷：键是指向 ..data/ 的符号链接，以点开头的是 kubelet 自己的，跳过。
+// 目录没有给或者不存在时返回空串；kubelet 把 ConfigMap 的改动同步到卷里要一分钟上下，刚写的备注可能读不到。
+func readOpsNotes(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return "", fmt.Errorf("list %s: %w", dir, err)
+	}
+	var notes []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		// Stat 跟着符号链接走：链到目录的不是备注。
+		info, err := root.Stat(name)
+		if err != nil {
+			return "", fmt.Errorf("stat %s: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		b, err := root.ReadFile(name)
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", name, err)
+		}
+		if text := strings.TrimSpace(string(b)); text != "" {
+			notes = append(notes, text)
+		}
+	}
+	out := strings.Join(notes, "\n\n")
+	if len(out) > maxOpsNotesBytes {
+		out = strings.ToValidUTF8(out[:maxOpsNotesBytes], "") + "\n[operator notes truncated]"
+	}
+	return out, nil
 }
 
 // modelPrice 返回配置的模型的单价：表里有的用表里的，没有的用 -price 给的。
@@ -651,6 +717,12 @@ func (a *app) runJob(ctx context.Context, job trigger.Job) {
 		}
 		return
 	}
+	// 运维备注每次诊断开始时现读：压测起停时脚本会改它。读不到不挡诊断，少一段背景而已。
+	notes, err := readOpsNotes(a.cfg.opsNotesDir)
+	if err != nil {
+		a.logger.WarnContext(ctx, "cannot read the operator notes, diagnosing without them", "dir", a.cfg.opsNotesDir, "error", err)
+	}
+	job.Question += eval.OpsNotesBlock(notes)
 	started := time.Now()
 	id := runlog.NewID(started)
 	run, err := a.store.Create(runlog.Meta{
