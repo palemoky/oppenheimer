@@ -4,6 +4,20 @@
 
 ## 按时间的断点
 
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-19 约 08:00 UTC 被改写之前的那一版）
+
+**写于 2026-12-19 约 07:30 UTC。留出集和“线上换成 O”都合进了 `main`（PR #32、#33）；6c 的 MCP server 代码写完、本机验过，没有提交，没有部署。**
+
+- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
+- **线上的 Agent 是最终配置 O**（镜像 `a2e5db3`，取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)）：概况、轮数提示、运维备注、提示词 v3、Tempo、Istio、MySQL、`podstat`。
+- **MCP server**（[设计 6c](design/6c-mcp-server.md)，[ADR-0065](adr/0065-mcp-server-thin-adapter.md)，主人定了六件事都按建议）：适配层 `services/agent/internal/mcpserver`，`serve` 多了 `/mcp`（无状态的 Streamable HTTP），另有 `agent mcp`（stdio）。agent 模块的 `make lint test` 过了；本机用 `agent mcp` 对着集群的 Prometheus 走了初始化、列工具、调 `prom_alerts`。实现时定下的在设计 8.1。
+- **没有提交**：分支 `phase-6c-mcp`（从 `main` 开的）。新文件：`services/agent/internal/mcpserver/`、`services/agent/cmd/agent/mcp.go`、设计 6c、ADR-0065。改了：`services/agent/cmd/agent/{main.go,serve.go,serve_test.go}`、`services/agent/go.{mod,sum}`、`go.work.sum`、`docs/adr/README.md`、`docs/infra/versions.md`、计划文件、本文件、`docs/progress/phase-6.md`。
+- **没有部署**：集群里的 Agent 还没有 `/mcp`。Agent 的 webhook 仍然关着。
+
+### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-19 约 07:30 UTC 被改写之前的那一版）
+
+- 12-19：合并 PR #32；
+
 ### 从 PROGRESS.md 的“上次做到哪”搬来（2026-12-19 约 07:00 UTC 被改写之前的那一版）
 
 **写于 2026-12-19 约 05:30 UTC。留出集跑完、判分、汇总了；阶段 6 计划里必须做的到此做完。**

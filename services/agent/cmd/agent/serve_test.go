@@ -17,8 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
+	"github.com/palemoky/oppenheimer/services/agent/internal/mcpserver"
 	"github.com/palemoky/oppenheimer/services/agent/internal/runlog"
 	"github.com/palemoky/oppenheimer/services/agent/internal/tool"
 	"github.com/palemoky/oppenheimer/services/agent/internal/trigger"
@@ -419,5 +422,104 @@ func TestSystemPromptIsTheEvaluatedOne(t *testing.T) {
 	}
 	if systemPrompt != string(evaluated) {
 		t.Error("cmd/agent/system.md differs from chaos/eval/variants/system-v3.md")
+	}
+}
+
+func withMCP(a *app) {
+	a.mcp = mcpHandler(newMCPServer(a.runner.Tools, nil, a.logger))
+}
+
+// /mcp 走 Streamable HTTP：SDK 的客户端能列工具、调工具，用的是登记表里那个工具。
+func TestMCPOverHTTP(t *testing.T) {
+	_, _, srv := newTestApp(t, 20, withMCP)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) != 1 || tools.Tools[0].Name != "echo" {
+		t.Fatalf("tools = %+v", tools.Tools)
+	}
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo", Arguments: map[string]any{"query": "up"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc, ok := res.Content[0].(*mcp.TextContent); !ok || res.IsError || tc.Text != `up{job="mysql"} 0` {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+// 无状态：没有可以用 GET 打开的流。网页发起的跨站请求在进到 MCP 之前就被拒绝。
+func TestMCPRejectsStreamsAndCrossSiteRequests(t *testing.T) {
+	_, _, srv := newTestApp(t, 20, withMCP)
+	if code, _ := get(t, srv.URL+"/mcp"); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /mcp: status %d, want 405", code)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://example.invalid")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("cross-site POST /mcp: status %d, want 403", resp.StatusCode)
+	}
+}
+
+// 没有配 MCP 的 app（a.mcp 是 nil）不挂这个路径。
+func TestMCPIsNotMountedWithoutAHandler(t *testing.T) {
+	_, _, srv := newTestApp(t, 20)
+	if code, _ := post(t, srv.URL+"/mcp", `{}`); code != http.StatusNotFound {
+		t.Errorf("POST /mcp: status %d, want 404", code)
+	}
+}
+
+// agent mcp 在 stdio 上跑同一个 server：给了 Prometheus 的地址就有 prom_* 和概况；客户端关掉输入后正常退出。
+func TestMCPCommandOverStdio(t *testing.T) {
+	toServer, clientOut := io.Pipe()
+	serverOut, toClient := io.Pipe()
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- mcpCmd([]string{"-prometheus-url", "http://127.0.0.1:1"}, toServer, toClient, &stderr)
+		_ = toClient.Close()
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.IOTransport{Reader: serverOut, Writer: clientOut}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v\n%s", err, stderr.String())
+	}
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]bool)
+	for _, tl := range tools.Tools {
+		names[tl.Name] = true
+	}
+	if !names["prom_query"] || !names[mcpserver.OverviewTool] || names["loki_query"] {
+		t.Errorf("tools = %v", names)
+	}
+	_ = cs.Close()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit code %d\n%s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("agent mcp did not exit after the client closed its side")
 	}
 }
