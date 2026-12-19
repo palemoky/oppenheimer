@@ -49,7 +49,8 @@ type Comparison struct {
 	Left Side
 	// Right 为 nil 时右侧是之前存下来的一棵树（归档的前后对比），只能定位到节点。
 	Right *Side
-	// Repairable 为 true 时右侧是左侧的派生数据，可以按左侧修复（只有商家索引）。
+	// Repairable 为 true 时差异可以按左侧修复：商家索引（右侧是左侧的派生数据，照左侧重写），
+	// 和订单对券（按订单的状态重放核销或释放）。
 	Repairable bool
 }
 
@@ -73,4 +74,6 @@ type Topology struct {
 	Inventory     *DB
 	// Location 是 location 服务的库（派单在里面）。
 	Location *DB
+	// Coupon 是 coupon 服务的库。
+	Coupon *DB
 }

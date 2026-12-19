@@ -6,6 +6,7 @@ require (
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/palemoky/oppenheimer/api v0.0.0
 	github.com/palemoky/oppenheimer/pkg v0.0.0
+	github.com/palemoky/oppenheimer/services/coupon v0.0.0-00010101000000-000000000000
 	github.com/palemoky/oppenheimer/services/inventory v0.0.0
 	github.com/palemoky/oppenheimer/services/location v0.0.0
 	github.com/palemoky/oppenheimer/services/order v0.0.0
@@ -35,6 +36,7 @@ require (
 	github.com/twmb/franz-go/pkg/kadm v1.20.0 // indirect
 	github.com/twmb/franz-go/pkg/kmsg v1.15.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
+	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
@@ -63,3 +65,5 @@ replace (
 )
 
 replace github.com/palemoky/oppenheimer/services/location => ../location
+
+replace github.com/palemoky/oppenheimer/services/coupon => ../coupon

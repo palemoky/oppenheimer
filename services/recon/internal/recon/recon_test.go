@@ -632,9 +632,9 @@ func TestArchive(t *testing.T) {
 		}
 	}
 
-	// 改掉冷库里的一行：报告的节点包含它。
+	// 改掉冷库里的一行：报告的节点包含它。改的是阶段 8 加的优惠列，顺带确认它在比较的范围里。
 	o := moved[1]
-	f.exec(f.archive, "UPDATE orders_archive SET total_amount = total_amount + 1 WHERE order_id = ?", o.id)
+	f.exec(f.archive, "UPDATE orders_archive SET discount_amount = discount_amount + 1 WHERE order_id = ?", o.id)
 	for name, rep := range compare() {
 		if name != PairArchive+"/orders" {
 			if rep.Outstanding() != 0 {

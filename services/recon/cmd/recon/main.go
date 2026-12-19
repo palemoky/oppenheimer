@@ -9,6 +9,8 @@
 //	PAYMENT_DSN          payment 必填
 //	INVENTORY_DSN        stock 必填
 //	LOCATION_DSN         dispatch 必填（location 的库；这一对不在默认的几对里，要带 -since 或 -from 跑，见 recon.PairDispatch）
+//	COUPON_DSN           coupon 必填（coupon 的库；这一对不在默认的几对里。除了两个比对，还核对批次和每人的已领数）
+//	COUPON_ADDR          coupon 带 -repair 时必填：券服务的 gRPC 地址，修复是调它的核销和释放，不直接写它的库
 //
 // 另有三种常驻的用法，结果报成指标：recon watch-totals 按笔数和金额核对支付和订单两边（见 watch.go）；
 // recon watch-stock 核对库存的计数对不对得上流水（见 watch_stock.go）；
@@ -33,6 +35,8 @@ import (
 	"syscall"
 	"time"
 
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/merkle"
@@ -48,6 +52,8 @@ const (
 	serviceName = "recon"
 	// connectTimeout 是连上全部库的时限。
 	connectTimeout = 30 * time.Second
+	// couponCallTimeout 是修复时调一次券服务的时限。对账是离线的工具，不在下单的调用链上，给得宽一些。
+	couponCallTimeout = 5 * time.Second
 
 	exitClean = 0
 	exitDiff  = 1
@@ -118,7 +124,7 @@ func parseFlags(args []string) (options, error) {
 		mode  string
 	)
 	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
-	fs.StringVar(&pairs, "pairs", "replica,index,payment,stock", "comma separated pairs to compare: "+strings.Join(recon.PairNames, ", ")+" (archive and dispatch must be given explicitly)")
+	fs.StringVar(&pairs, "pairs", "replica,index,payment,stock", "comma separated pairs to compare: "+strings.Join(recon.PairNames, ", ")+" (archive, dispatch and coupon must be given explicitly)")
 	fs.DurationVar(&o.settle, "settle", 30*time.Minute, "compare only orders created before now minus this; 0 means no upper bound")
 	fs.DurationVar(&o.since, "since", 0, "incremental run: compare only orders created within this long before now, e.g. 26h; 0 means no lower bound (full run). Not for the archive pair")
 	var from, to string
@@ -127,7 +133,7 @@ func parseFlags(args []string) (options, error) {
 	fs.DurationVar(&o.recheck, "recheck", recon.DefaultRecheck, "wait this long and re-read the differences; 0 skips the recheck")
 	fs.Uint64Var(&o.maxRows, "max-rows", recon.DefaultMaxRows, "compare row by row the differing nodes with at most this many rows on each side")
 	fs.StringVar(&mode, "mode", string(recon.ModeTree), "tree (compare digests first) or full (read both sides entirely, the baseline)")
-	fs.BoolVar(&o.repair, "repair", false, "repair the confirmed differences of repairable comparisons (the merchant index)")
+	fs.BoolVar(&o.repair, "repair", false, "repair the confirmed differences of repairable comparisons: the merchant index is rewritten from the orders; for coupon, redeem or release is replayed by the order's status (needs COUPON_ADDR)")
 	fs.StringVar(&o.snapshotOut, "snapshot-out", "", "archive only: save the trees to this file instead of comparing")
 	fs.StringVar(&o.against, "against", "", "archive only: compare against the trees saved in this file")
 	fs.StringVar(&o.jsonPath, "json", "", "also write the report as JSON to this file")
@@ -278,18 +284,37 @@ func run(ctx context.Context, logger *slog.Logger, o options, stdout io.Writer) 
 			return exitError, err
 		}
 	}
+	var couponRepairer *recon.CouponRepairer
+	if o.repair && slices.Contains(o.pairs, recon.PairCoupon) {
+		addr := strings.TrimSpace(os.Getenv("COUPON_ADDR"))
+		if addr == "" {
+			return exitError, errors.New("-repair with pair coupon needs COUPON_ADDR (the coupon service's gRPC address)")
+		}
+		conn, err := grpcx.Dial(addr, grpcx.WithHopTimeout(couponCallTimeout))
+		if err != nil {
+			return exitError, err
+		}
+		defer conn.Close() //nolint:errcheck // 进程要退出了
+		couponRepairer = recon.NewCouponRepairer(topo, couponClient{couponv1.NewCouponServiceClient(conn)})
+	}
 	report := &recon.Report{StartedAt: time.Now().UTC()}
 	for _, p := range pairs {
 		for _, c := range p.Comparisons {
 			logger.InfoContext(ctx, "comparing", "comparison", c.Name)
 			r, err := recon.Compare(ctx, c, recon.Options{
 				Mode: o.mode, Since: since, Bound: bound, MaxRows: o.maxRows, Recheck: o.recheck, MaxExamples: o.maxExamples,
-				Limiter: lim, Against: against, Repairer: repairer, Logger: logger,
+				Limiter: lim, Against: against, Repairer: repairer, CouponRepairer: couponRepairer, Logger: logger,
 			})
 			if err != nil {
 				return exitError, fmt.Errorf("compare %s: %w", c.Name, err)
 			}
 			report.Results = append(report.Results, r)
+		}
+	}
+	if slices.Contains(o.pairs, recon.PairCoupon) {
+		logger.InfoContext(ctx, "checking coupon counts")
+		if report.CouponCounts, err = recon.CheckCouponCounts(ctx, topo.Coupon, 0); err != nil {
+			return exitError, err
 		}
 	}
 	report.FinishedAt = time.Now().UTC()
@@ -427,7 +452,25 @@ func connect(ctx context.Context, o options) (recon.Topology, func(), error) {
 			return topo, closeAll, err
 		}
 	}
+	if dsn := strings.TrimSpace(os.Getenv("COUPON_DSN")); dsn != "" && uses(recon.PairCoupon) {
+		if topo.Coupon, err = open("coupon", dsn); err != nil {
+			return topo, closeAll, err
+		}
+	}
 	return topo, closeAll, nil
+}
+
+// couponClient 把券服务的 gRPC 客户端包成修复用的两个动作。
+type couponClient struct{ c couponv1.CouponServiceClient }
+
+func (c couponClient) Redeem(ctx context.Context, orderID int64) error {
+	_, err := c.c.Redeem(ctx, &couponv1.RedeemRequest{OrderId: orderID})
+	return err
+}
+
+func (c couponClient) Release(ctx context.Context, orderID int64) error {
+	_, err := c.c.Release(ctx, &couponv1.ReleaseRequest{OrderId: orderID})
+	return err
 }
 
 // splitDSNs 按逗号拆分，空串返回 nil。

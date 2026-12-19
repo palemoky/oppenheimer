@@ -73,7 +73,7 @@ type column struct {
 
 func col(name string, k kind) column { return column{image: name, db: name, kind: k} }
 
-// orderColumns 是订单表 orders_N 的全部列（services/order/migrations 的 00001 加 00002），冷库的 orders_archive
+// orderColumns 是订单表 orders_N 的全部列（services/order/migrations 的 00001、00002、00006），冷库的 orders_archive
 // 与它一一对应（另有 archived_at，不比）。版本列单独读，不在这里。
 var orderColumns = []column{
 	col(ColOrderID, kindInt),
@@ -90,6 +90,10 @@ var orderColumns = []column{
 	col("paid_at", kindTime),
 	col("created_at", kindTime),
 	col("updated_at", kindTime),
+	// 阶段 8 加的两列（迁移 00006）。派生端的表要先加上这两列，这里的查询才读得出来；
+	// 映像里没有它们的旧变更照常能比（compare 跳过映像里没有的列）。
+	col("user_coupon_id", kindInt),
+	col("discount_amount", kindInt),
 }
 
 // indexColumns 是商家索引一行里从映像来的列（services/orderindex/internal/indexer/decode.go）。

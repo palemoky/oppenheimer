@@ -52,11 +52,28 @@ type Options struct {
 	Against map[string]*merkle.Tree
 	// Repairer 不为 nil 并且比对是 Repairable 的时候，修复确认的差异。
 	Repairer *Repairer
-	Logger   *slog.Logger
+	// CouponRepairer 是订单对券（PairCoupon）的修复，同上。
+	CouponRepairer *CouponRepairer
+	Logger         *slog.Logger
 
 	// BeforeRecheck、BeforeRepair 是测试钩子：在逐行比之后、复查之前，和修复之前执行。
 	BeforeRecheck func(ctx context.Context)
 	BeforeRepair  func(ctx context.Context)
+}
+
+// repairerFor 返回修复比对 c 用的函数；c 不可修或者没有给对应的 Repairer 时返回 nil。
+func (o Options) repairerFor(c Comparison) func(context.Context, Comparison, *sideSource, *sideSource, []Finding) (*RepairReport, error) {
+	switch {
+	case !c.Repairable:
+		return nil
+	case c.Name == PairCoupon:
+		if o.CouponRepairer != nil {
+			return o.CouponRepairer.repair
+		}
+	case o.Repairer != nil:
+		return o.Repairer.repair
+	}
+	return nil
 }
 
 func (o Options) withDefaults() Options {
@@ -165,12 +182,12 @@ func Compare(ctx context.Context, c Comparison, o Options) (*ComparisonReport, e
 	}
 	rep.Examples = examples(confirmed, &c.Left, o.MaxExamples)
 
-	if c.Repairable && o.Repairer != nil && len(confirmed) > 0 {
+	if fix := o.repairerFor(c); fix != nil && len(confirmed) > 0 {
 		if o.BeforeRepair != nil {
 			o.BeforeRepair(ctx)
 		}
 		t := time.Now()
-		rp, err := o.Repairer.repair(ctx, c, left, right, confirmed)
+		rp, err := fix(ctx, c, left, right, confirmed)
 		if err != nil {
 			return nil, err
 		}
