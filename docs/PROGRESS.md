@@ -36,7 +36,7 @@
 
 1. 熔断器验证时看到的两件小事要不要改：打开熔断器的那条消息还要等完自己的退避（分区因此停 3.6 秒而不是 1.8 秒）；券服务不在时领券答的是 503 `UNAVAILABLE`，不是带原因码的降级错误。都不急。
 2. **没配 `COUPON_ADDR` 时带券的订单**：现在是受理时拒绝，503 `FEATURE_DISABLED`（照上次的建议做的）。集群上配了，这条路径只在回退时走到。
-3. **合并 PR #35**（阶段 8a）：推送时派了 `ci-watcher` 看 CI，结果没有写进这里，合并前 `gh pr checks 35` 看一眼。
+3. **合并 PR #35**（阶段 8a）：CI 全部通过（`faults` 第一次失败、重跑通过，见“阻塞项与待确认”）。
 4. `recon-daily` 要不要带上券这一对：订单那一侧按“带券”过滤，没有索引，每个订单表是一次全表扫描（上千万行）。建议先手工跑一次量出耗时再定。
 5. 领券的 Redis 预筛：建议留到 8b 压测之后（计划文件“领券第一版”那一项）。
 6. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
@@ -59,7 +59,7 @@
 
 ## 下一步
 
-1. **PR #35**：先 `gh pr checks 35` 看 CI；失败就查根因，通过就等主人合并。合并之后从 `main` 开 8b 的分支。
+1. **PR #35**：CI 通过了，等主人合并。合并之后从 `main` 开 8b 的分支。以后提交前除了 `make lint test` 还要跑 `make test-faults`（这次漏了）。
 2. 8a 收尾的小项（都不急）：`recon-daily` 带上券（见“等主人定的”第 4 条）；`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；coupon 的看板和告警；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 3. 8b：从“下单用券：多券叠加与互斥规则、最优券推荐”开始；退款分摊动工前要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
 4. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
@@ -88,6 +88,8 @@
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
 ## 阻塞项与待确认
+
+- **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。
 
 - **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。
 
