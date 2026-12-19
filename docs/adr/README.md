@@ -92,3 +92,4 @@
 | [0063](0063-retrieval-on-postgres.md) | 检索放在 Postgres 上（pgvector，不建近似索引）；关键词在应用里按两个字分词后写进 `tsvector`，另写进程内的 BM25 作对比；关键词和向量两路用倒数排名融合；向量模型是本机 Ollama 的 `bge-m3`；代码是单独的模块 `retrieval/`；原来在分支上叫 0047，2026-12-03 合进 `main` 时和 inventory 的 0047 撞号，改成 0063 | 已采纳 |
 | [0064](0064-dispatch-state-and-rider-occupancy.md) | 派单的状态单独成表（`location_db` 的 `dispatches`），不并进订单状态机，`PAID` 仍是终态；骑手的占用是 `riders.current_order_id` 上的条件更新，和派单的状态转换在一个事务里；Redis 的 `rider:busy` 只是提示；每一轮派单有轮次，转换都带轮次。放弃了并进订单状态机、Redis 脚本占用、分布式锁 | 已采纳，2026-12-03 |
 | [0065](0065-mcp-server-thin-adapter.md) | 诊断 Agent 的只读工具经 MCP 开放：一层薄的适配（工具的名字、说明、schema、校验都用工具自己的），集群里的 Agent 多一个无状态的 `/mcp`（Streamable HTTP，经端口转发连），本机另留 stdio 的 `agent mcp`；并发、时限、输出上限、留痕做在入口上；不加鉴权，不暴露完整诊断 | 已采纳，2026-12-19 |
+| [0066](0066-coupon-as-third-resource.md) | 优惠券是订单、库存之外的第三种资源：单独的 `coupon` 服务和库；落库时在 `Reserve` 之后同步锁券，订单事件触发核销和释放，都按订单号幂等，带空回滚；优惠和分摊由 coupon 算，订单的 `total_amount` 仍是应付；领券第一版以 MySQL 条件更新为准、Redis 只预筛；8a 一单一券、不做 0 元订单 | 已采纳，2026-12-19 |

@@ -184,6 +184,9 @@ const TopicDispatchEvents = "dispatch.events"
 // GroupLocationOrderEvents 是 location 里的派单消费 order.events 的消费者组的基础名。
 const GroupLocationOrderEvents = "location.order-events"
 
+// GroupCouponOrderEvents 是券服务消费 order.events 的消费者组（设计文档 8a）：paid 核销券，cancelled、closed、failed 释放券。
+const GroupCouponOrderEvents = "coupon.order-events"
+
 // MarshalDispatchEvent 序列化 DispatchEvent，返回消息的 key（订单号）和 value。
 func MarshalDispatchEvent(ev *eventv1.DispatchEvent) (key, value []byte, err error) {
 	if ev.GetOrderId() <= 0 {

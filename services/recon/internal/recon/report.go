@@ -20,13 +20,18 @@ type Report struct {
 	StartedAt  time.Time           `json:"started_at"`
 	FinishedAt time.Time           `json:"finished_at"`
 	Results    []*ComparisonReport `json:"comparisons"`
+	// CouponCounts 是券的计数核对（PairCoupon 被选中时才有）。
+	CouponCounts *CouponCounts `json:"coupon_counts,omitempty"`
 }
 
-// Outstanding 返回全部比对里还没解决的差异数（见 ComparisonReport.Outstanding）。
+// Outstanding 返回全部比对里还没解决的差异数（见 ComparisonReport.Outstanding），加上券的计数核对的差异数。
 func (r *Report) Outstanding() int {
 	n := 0
 	for _, c := range r.Results {
 		n += c.Outstanding()
+	}
+	if r.CouponCounts != nil {
+		n += len(r.CouponCounts.Findings)
 	}
 	return n
 }
@@ -219,6 +224,9 @@ func (r *Report) WriteText(w io.Writer) error {
 	for _, c := range r.Results {
 		c.writeText(&b)
 	}
+	if r.CouponCounts != nil {
+		r.CouponCounts.writeText(&b)
+	}
 	fmt.Fprintf(&b, "total outstanding differences: %d\n", r.Outstanding())
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -270,8 +278,13 @@ func (c *ComparisonReport) writeText(b *strings.Builder) {
 		writeExample(b, ex, "unstable ")
 	}
 	if rp := c.Repair; rp != nil {
-		fmt.Fprintf(b, "  repair: orders=%d upserted=%d deleted=%d skipped=%d fixed=%d remaining=%d\n",
-			rp.Orders, rp.Upserted, rp.Deleted, rp.Skipped, rp.Fixed, rp.Remaining)
+		if c.Name == PairCoupon {
+			fmt.Fprintf(b, "  repair: orders=%d redeemed=%d released=%d skipped=%d fixed=%d remaining=%d\n",
+				rp.Orders, rp.Redeemed, rp.Released, rp.Skipped, rp.Fixed, rp.Remaining)
+		} else {
+			fmt.Fprintf(b, "  repair: orders=%d upserted=%d deleted=%d skipped=%d fixed=%d remaining=%d\n",
+				rp.Orders, rp.Upserted, rp.Deleted, rp.Skipped, rp.Fixed, rp.Remaining)
+		}
 		for _, s := range rp.Notes {
 			fmt.Fprintf(b, "    %s\n", s)
 		}

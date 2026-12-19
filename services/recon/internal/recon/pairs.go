@@ -9,7 +9,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/sharding"
 )
 
-// 本文件是五对的定义。每个投影写的是一条不变式：两侧按它投影之后应当是同一个集合。
+// 本文件是各对的定义。每个投影写的是一条不变式：两侧按它投影之后应当是同一个集合。
 // 不变式写错，对账就会漏报或误报，所以改这里之前先读设计文档 7.7。
 
 // Pair 的名字。
@@ -21,15 +21,28 @@ const (
 	PairArchive = "archive"
 	// PairDispatch 核对已支付的配送订单和派单（设计文档 10b 的 5.8）。不在默认的几对里，要显式给出。
 	PairDispatch = "dispatch"
+	// PairCoupon 核对带券的订单和券服务里的占用（设计文档 8a 第 7 节）。不在默认的几对里，要显式给出。
+	PairCoupon = "coupon"
+	// ComparisonCouponHeld 是 PairCoupon 的第二个比对：券服务自己的两张表（锁定记录和用户券）。
+	ComparisonCouponHeld = "coupon/held"
 )
 
 // PairNames 是全部的 Pair，按建议的执行顺序。
-var PairNames = []string{PairReplica, PairIndex, PairPayment, PairStock, PairArchive, PairDispatch}
+var PairNames = []string{PairReplica, PairIndex, PairPayment, PairStock, PairArchive, PairDispatch, PairCoupon}
 
 // 状态码，与各服务表里的注释一致（proto 的枚举值）。
 const (
 	orderPendingPayment = 2
 	orderPaid           = 3
+	orderCancelled      = 4
+	orderClosed         = 5
+	orderFailed         = 6
+
+	couponLockLocked   = 1
+	couponLockRedeemed = 2
+
+	userCouponLocked   = 2
+	userCouponRedeemed = 3
 
 	paymentSucceeded = 2
 
@@ -82,12 +95,13 @@ var orderTables = []tableSpec{
 			intCol("user_id"), nullInt("merchant_id"), intCol("version"), intCol("status"), intCol("total_amount"),
 			bytesCol("currency"), bytesCol("idempotency_key"), bytesCol("request_hash"), nullInt("payment_id"),
 			{Name: "fail_reason", Expr: "fail_reason", Kind: merkle.Bytes, Nullable: true},
+			intCol("user_coupon_id"), intCol("discount_amount"),
 		},
 	},
 	{
 		base: "order_items", cold: "order_items_archive",
 		id:   []merkle.Column{intCol("order_id"), intCol("sku_id")},
-		cols: []merkle.Column{intCol("quantity"), intCol("unit_price")},
+		cols: []merkle.Column{intCol("quantity"), intCol("unit_price"), intCol("discount_amount")},
 	},
 	{
 		// 热表的主键是 payment_id，按订单号的范围走 idx_payment_results_order。
@@ -161,6 +175,8 @@ func Build(name string, topo Topology) (Pair, error) {
 		return b.archive()
 	case PairDispatch:
 		return b.dispatch()
+	case PairCoupon:
+		return b.coupon()
 	}
 	return Pair{}, fmt.Errorf("recon: unknown pair %q", name)
 }
@@ -344,4 +360,82 @@ func (b *builder) dispatch() (Pair, error) {
 		Cols: []merkle.Column{{Name: "user_id", Expr: "d.user_id"}, {Name: "store_id", Expr: "d.store_id"}},
 	}
 	return Pair{Name: PairDispatch, Comparisons: []Comparison{{Name: PairDispatch, Left: left, Right: &right}}}, nil
+}
+
+// coupon：占着券的订单和券服务里没有释放的锁定记录一一对应，用户、券号、优惠金额、币种、“占着还是已核销”相同
+// （设计文档 8a 第 7 节的前两对）。
+//
+// 订单和券在两个库里，靠 order.events 传递，没有事务保证。写法和 stock 一样，两侧都把“已释放”投影成
+// “没有这一行”：订单侧只取带券的 PENDING_PAYMENT 和 PAID，券侧只取 LOCKED 和 REDEEMED。所以设计里的两对
+// 是这一个比对的两个方向：
+//
+//   - 只在左：订单占着券，券服务里没有（或者已经释放了）。
+//   - 只在右：券被一笔订单占着，而那笔订单不存在、没有成，或者已经取消、关单、失败了。这是“订单取消了券没退”。
+//   - 两边不同，state 一边是 2 一边是 1：订单付了款而券还没核销（或者反过来）。
+//
+// 核销和释放是异步的：刚付款、刚取消的订单会短暂地对不上，靠复查（-recheck）滤掉。券锁住之后、订单写成
+// 待支付之前的那一小段（订单还是 CREATING）也是，它只发生在水位线之后的订单上。
+//
+// 这一个比对的差异可以修（Repairable）：按订单此刻的状态重放一次核销或释放，见 CouponRepairer。
+//
+// 第二个比对（coupon/held）是券服务自己的不变式：没有释放的锁定记录和 LOCKED、REDEEMED 的用户券一一对应。
+// 这两张表在一个事务里改，正常不会不一致；比它是因为用户看到的是用户券那一行，第一个比对看的是锁定记录。
+// 用户券上没有以订单号开头的索引，所以右侧不是 RangeIndexed：每一层要展开的节点合成一条全表扫描的语句。
+func (b *builder) coupon() (Pair, error) {
+	c := b.topo.Coupon
+	if c == nil {
+		return Pair{}, errors.New("recon: pair coupon needs the coupon database")
+	}
+	id := []merkle.Column{intCol("order_id")}
+	// 1 占着（未支付），2 已核销。
+	state := func(expr string) merkle.Column { return merkle.Column{Name: "state", Expr: expr} }
+	held := fmt.Sprintf("status IN (%d, %d)", couponLockLocked, couponLockRedeemed)
+
+	where := and("user_coupon_id > 0", fmt.Sprintf("status IN (%d, %d)", orderPendingPayment, orderPaid), notSeeded)
+	orders := Side{
+		Name:   "orders holding a coupon",
+		Tables: b.hotAndCold(func(slot int) (string, string) { return sharding.Table("orders", slot), where }, "orders_archive", where),
+		Key:    "order_id", ID: id,
+		Cols: []merkle.Column{
+			intCol("user_id"), intCol("user_coupon_id"),
+			{Name: "discount", Expr: "discount_amount"},
+			bytesCol("currency"),
+			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", orderPaid)),
+		},
+	}
+	lockTable := Table{DB: c, Label: c.Name + ".coupon_lock", From: "coupon_lock", RangeIndexed: true} // 主键
+	locks := Side{
+		Name: "coupon locks not released", Key: "order_id", ID: id,
+		Tables: []Table{withWhere(lockTable, and(held, notSeeded))},
+		Cols: []merkle.Column{
+			intCol("user_id"), intCol("user_coupon_id"), intCol("discount"), bytesCol("currency"),
+			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
+		},
+	}
+
+	heldCols := func(st string) []merkle.Column {
+		return []merkle.Column{intCol("user_id"), intCol("user_coupon_id"), state(st)}
+	}
+	lockSide := Side{
+		Name: "coupon locks not released", Key: "order_id", ID: id,
+		Tables: []Table{withWhere(lockTable, held)},
+		Cols:   heldCols(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
+	}
+	coupons := Side{
+		Name: "coupons locked or redeemed", Key: "order_id", ID: id,
+		Tables: []Table{{
+			DB: c, Label: c.Name + ".user_coupon", From: "user_coupon",
+			Where: fmt.Sprintf("status IN (%d, %d)", userCouponLocked, userCouponRedeemed),
+		}},
+		Cols: heldCols(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", userCouponRedeemed)),
+	}
+	return Pair{Name: PairCoupon, Comparisons: []Comparison{
+		{Name: PairCoupon, Left: orders, Right: &locks, Repairable: true},
+		{Name: ComparisonCouponHeld, Left: lockSide, Right: &coupons},
+	}}, nil
+}
+
+func withWhere(t Table, where string) Table {
+	t.Where = where
+	return t
 }

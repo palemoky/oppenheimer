@@ -24,12 +24,12 @@ import (
 )
 
 // MaxArchiveBatch 是归档一批订单的上限。一批订单号会进 IN 列表，订单行会进多行 INSERT，
-// 占位符的个数随批大小增长，而 MySQL 一条预处理语句最多 65535 个占位符：orders 一行 15 列，
-// 2000 个订单是 30000 个，留足了余量。
+// 占位符的个数随批大小增长，而 MySQL 一条预处理语句最多 65535 个占位符：orders 一行 17 列，
+// 2000 个订单是 34000 个，留足了余量。
 const MaxArchiveBatch = 2000
 
 // insertChunkRows 是多行 INSERT 一条语句最多写的行数。明细和支付结果的行数不受批大小约束
-// （一个订单可以有很多行），所以按行数再切一次。15 列 × 1000 行 = 15000 个占位符。
+// （一个订单可以有很多行），所以按行数再切一次。17 列 × 1000 行 = 17000 个占位符。
 const insertChunkRows = 1000
 
 // deleteRetries 是校验后删除遇到死锁或等锁超时时最多做几次。
@@ -58,7 +58,7 @@ func terminalIn() (string, []any) {
 	return "status IN (" + placeholders(len(args)) + ")", args
 }
 
-// OrderRow 是 orders 表的一行，全部 15 列。和 Order 不同，可空的列保留 NULL 和零值的区别：
+// OrderRow 是 orders 表的一行，全部 17 列。和 Order 不同，可空的列保留 NULL 和零值的区别：
 // 归档要原样搬运，摘要也要能区分两者。
 type OrderRow struct {
 	OrderID        int64
@@ -76,15 +76,18 @@ type OrderRow struct {
 	PaidAt         sql.Null[time.Time]
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	UserCouponID   int64
+	DiscountAmount int64
 }
 
-// ItemRow 是 order_items 表的一行，全部 5 列。
+// ItemRow 是 order_items 表的一行，全部 6 列。
 type ItemRow struct {
-	OrderID   int64
-	SKUID     int64
-	Quantity  int32
-	UnitPrice int64
-	CreatedAt time.Time
+	OrderID        int64
+	SKUID          int64
+	Quantity       int32
+	UnitPrice      int64
+	CreatedAt      time.Time
+	DiscountAmount int64
 }
 
 // PaymentRow 是 payment_results 表的一行，全部 6 列。
@@ -111,7 +114,10 @@ type Digest [sha256.Size]byte
 func (d Digest) String() string { return hex.EncodeToString(d[:]) }
 
 // digestDomain 写在摘要输入的最前面。编码方式改变时改这个值，新旧摘要就不会碰巧相等。
-const digestDomain = "oppenheimer/order-bundle/v1"
+//
+// v2（阶段 8）：订单行多了 user_coupon_id、discount_amount，明细多了 discount_amount。摘要不落盘，
+// 只在一次归档里拿热库和冷库读出来的内容各算一遍来比，所以换版本不需要迁移任何东西。
+const digestDomain = "oppenheimer/order-bundle/v2"
 
 // Digest 返回 b 的摘要，覆盖三张表的全部列（冷库的 archived_at 不是订单的内容，不算）。
 //
@@ -148,6 +154,8 @@ func (b *Bundle) Digest() Digest {
 	}
 	e.time(o.CreatedAt)
 	e.time(o.UpdatedAt)
+	e.int(o.UserCouponID)
+	e.int(o.DiscountAmount)
 
 	items := slices.SortedFunc(slices.Values(b.Items), func(x, y ItemRow) int { return cmp.Compare(x.SKUID, y.SKUID) })
 	e.int(int64(len(items)))
@@ -157,6 +165,7 @@ func (b *Bundle) Digest() Digest {
 		e.int(int64(it.Quantity))
 		e.int(it.UnitPrice)
 		e.time(it.CreatedAt)
+		e.int(it.DiscountAmount)
 	}
 
 	pays := slices.SortedFunc(slices.Values(b.Payments), func(x, y PaymentRow) int { return cmp.Compare(x.PaymentID, y.PaymentID) })
@@ -220,8 +229,9 @@ var (
 	bundleOrderCols = []string{
 		"order_id", "user_id", "merchant_id", "version", "status", "total_amount", "currency", "idempotency_key",
 		"request_hash", "payment_id", "fail_reason", "expire_at", "paid_at", "created_at", "updated_at",
+		"user_coupon_id", "discount_amount",
 	}
-	bundleItemCols    = []string{"order_id", "sku_id", "quantity", "unit_price", "created_at"}
+	bundleItemCols    = []string{"order_id", "sku_id", "quantity", "unit_price", "created_at", "discount_amount"}
 	bundlePaymentCols = []string{"payment_id", "order_id", "succeeded", "amount", "disposition", "created_at"}
 )
 
@@ -229,11 +239,12 @@ func orderArgs(o *OrderRow) []any {
 	return []any{
 		o.OrderID, o.UserID, o.MerchantID, o.Version, int32(o.Status), o.TotalAmount, o.Currency, o.IdempotencyKey,
 		o.RequestHash, o.PaymentID, o.FailReason, o.ExpireAt, o.PaidAt, o.CreatedAt, o.UpdatedAt,
+		o.UserCouponID, o.DiscountAmount,
 	}
 }
 
 func itemArgs(it *ItemRow) []any {
-	return []any{it.OrderID, it.SKUID, it.Quantity, it.UnitPrice, it.CreatedAt}
+	return []any{it.OrderID, it.SKUID, it.Quantity, it.UnitPrice, it.CreatedAt, it.DiscountAmount}
 }
 
 func paymentArgs(p *PaymentRow) []any {
@@ -372,7 +383,8 @@ func readBundles(ctx context.Context, q queryer, tb tables, ids []int64, lock bo
 			status int32
 		)
 		err := rows.Scan(&o.OrderID, &o.UserID, &o.MerchantID, &o.Version, &status, &o.TotalAmount, &o.Currency,
-			&o.IdempotencyKey, &o.RequestHash, &o.PaymentID, &o.FailReason, &o.ExpireAt, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt)
+			&o.IdempotencyKey, &o.RequestHash, &o.PaymentID, &o.FailReason, &o.ExpireAt, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt,
+			&o.UserCouponID, &o.DiscountAmount)
 		o.Status = orderv1.OrderStatus(status)
 		return b, err
 	})
@@ -391,7 +403,7 @@ func readBundles(ctx context.Context, q queryer, tb tables, ids []int64, lock bo
 	items, err := queryRows(ctx, q, "SELECT "+strings.Join(bundleItemCols, ", ")+" FROM "+tb.items+
 		" WHERE order_id IN ("+in+") ORDER BY order_id, sku_id", args, func(rows *sql.Rows) (ItemRow, error) {
 		var it ItemRow
-		err := rows.Scan(&it.OrderID, &it.SKUID, &it.Quantity, &it.UnitPrice, &it.CreatedAt)
+		err := rows.Scan(&it.OrderID, &it.SKUID, &it.Quantity, &it.UnitPrice, &it.CreatedAt, &it.DiscountAmount)
 		return it, err
 	})
 	if err != nil {

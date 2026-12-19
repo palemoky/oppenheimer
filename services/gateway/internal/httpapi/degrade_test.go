@@ -34,6 +34,7 @@ var degradedReasons = []string{
 	errx.ReasonPaymentUnavailable,
 	errx.ReasonOrderIndexUnavailable,
 	errx.ReasonFeatureDisabled,
+	errx.ReasonCouponUnavailable,
 }
 
 func errMessage(t *testing.T, r result) string {

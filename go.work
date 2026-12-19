@@ -6,6 +6,7 @@ use (
 	./retrieval
 	./services/agent
 	./services/cdc
+	./services/coupon
 	./services/gateway
 	./services/inventory
 	./services/location

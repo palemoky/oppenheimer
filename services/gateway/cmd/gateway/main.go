@@ -1,5 +1,5 @@
 // Command gateway 是 gateway 服务的入口：对外 HTTP，对内调用 order、payment、inventory、orderindex 四个服务，
-// 配了 LOCATION_ADDR 时还有 location（位置和派单）。
+// 配了 LOCATION_ADDR 时还有 location（位置和派单），配了 COUPON_ADDR 时还有 coupon（优惠券）。
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
@@ -52,6 +53,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// location 是可选的下游，没有默认地址：没配时门店的两个接口答 503 FEATURE_DISABLED（httpapi.Deps.Location）。
 	// 这份代码会先于 location 部署，不能因为它不在就起不来。
 	locationAddr := os.Getenv("LOCATION_ADDR")
+	// coupon 同样是可选的下游（设计文档 8a）：没配时领券和“我的券”答 503 FEATURE_DISABLED，下单不受影响。
+	couponAddr := os.Getenv("COUPON_ADDR")
 	// 限流的配置先读：写错了就不启动，不必等连下游。
 	rlCfg, err := loadRateLimitConfig(os.LookupEnv)
 	if err != nil {
@@ -103,6 +106,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		logger.WarnContext(ctx, "LOCATION_ADDR is not set; store, rider and delivery routes answer 503 FEATURE_DISABLED")
 	}
 
+	var coupon couponv1.CouponServiceClient
+	if couponAddr != "" {
+		couponConn, err := grpcx.Dial(couponAddr, hop)
+		if err != nil {
+			return fmt.Errorf("dial coupon: %w", err)
+		}
+		defer couponConn.Close()
+		coupon = couponv1.NewCouponServiceClient(couponConn)
+	} else {
+		logger.WarnContext(ctx, "COUPON_ADDR is not set; coupon routes answer 503 FEATURE_DISABLED")
+	}
+
 	// 限流的 Redis 连不上不阻止启动，见 newRateLimitRedis。defer 逆序执行：它在所有组件停止之后关闭。
 	rateLimit, rlReporter, closeRateLimit := newRateLimit(ctx, logger, rlCfg)
 	defer closeRateLimit()
@@ -116,6 +131,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		OrderIndex: orderindexv1.NewOrderIndexServiceClient(orderIndexConn),
 		Location:   location,
 		Dispatch:   dispatch,
+		Coupon:     coupon,
 	}, httpapi.Config{Logger: logger, RateLimit: rateLimit, Degrade: switches})
 	// 名字写错就拒绝启动：被悄悄忽略的话，人以为关了其实没关。
 	if err := switches.Apply(os.Getenv(degrade.Env)); err != nil {
@@ -126,6 +142,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 有人再把开关打开时，handler 里对 Deps.Location、Deps.Dispatch 为 nil 的判断仍然兜底。
 	if location == nil {
 		for _, name := range httpapi.LocationSwitches() {
+			if err := switches.SetMode(name, degrade.ModeOff); err != nil {
+				return fmt.Errorf("switch off %s: %w", name, err)
+			}
+		}
+	}
+
+	if coupon == nil {
+		for _, name := range httpapi.CouponSwitches() {
 			if err := switches.SetMode(name, degrade.ModeOff); err != nil {
 				return fmt.Errorf("switch off %s: %w", name, err)
 			}

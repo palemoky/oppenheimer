@@ -172,11 +172,22 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 		delivery = &orderv1.Delivery{StoreId: int64(d.StoreId), Lat: d.Destination.Lat, Lng: d.Destination.Lng}
 	}
 
+	// 券号原样带给 order，这里不查券：券在订单落库、价格确定之后才锁定（设计文档 8a 第 5 节）。
+	var userCouponID int64
+	if req.UserCouponId != nil {
+		if *req.UserCouponId <= 0 {
+			badRequest(c, "user_coupon_id must be positive")
+			return
+		}
+		userCouponID = int64(*req.UserCouponId)
+	}
+
 	resp, err := s.deps.Order.SubmitOrder(c.Request.Context(), &orderv1.SubmitOrderRequest{
 		UserId:         userID(c),
 		IdempotencyKey: key,
 		Items:          items,
 		Delivery:       delivery,
+		UserCouponId:   userCouponID,
 	})
 	if err != nil {
 		s.writeGRPCError(c, err)

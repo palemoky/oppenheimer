@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,14 +42,18 @@ func TestLocationSwitches(t *testing.T) {
 		"acceptDispatch": true, "rejectDispatch": true, "completeDispatch": true,
 	}
 	for id, f := range features {
-		if f.location != want[id] {
-			t.Errorf("features[%s].location = %v, want %v", id, f.location, want[id])
+		if (f.dep == depLocation) != want[id] {
+			t.Errorf("features[%s].location = %v, want %v", id, f.dep == depLocation, want[id])
 		}
 	}
 	for id := range want {
 		if _, ok := features[id]; !ok {
 			t.Errorf("location-backed operation %s has no switch", id)
 		}
+	}
+	// 由 coupon 回答的是另外两个，不和 location 的混在一起。
+	if got, want := CouponSwitches(), []string{SwitchCouponClaim, SwitchCouponList}; !slices.Equal(got, want) {
+		t.Errorf("CouponSwitches() = %v, want %v", got, want)
 	}
 	if got := LocationSwitches(); len(got) != len(want) {
 		t.Errorf("LocationSwitches() = %v, want %d names", got, len(want))
@@ -92,6 +97,7 @@ func TestEveryOperationDocuments503(t *testing.T) {
 		errx.ReasonOrderIndexUnavailable,
 		errx.ReasonRiderLocationUnavailable,
 		errx.ReasonFeatureDisabled,
+		errx.ReasonCouponUnavailable,
 	} {
 		if !strings.Contains(resp.Description, "`"+code+"`") {
 			t.Errorf("ServiceUnavailable does not describe %s", code)

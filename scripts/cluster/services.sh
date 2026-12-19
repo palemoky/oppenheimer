@@ -22,7 +22,7 @@
 #   services.sh probe-stop         把探针的副本数改成 0（正式压测之前）
 #   services.sh probe-start        改回 1（压测之后）
 #
-# 不带服务名就是六个，按依赖顺序：inventory、order、payment、orderindex、cdc、gateway。
+# 不带服务名就是七个，按依赖顺序：inventory、coupon、order、payment、orderindex、cdc、gateway。
 # 环境变量：
 #   IMAGE_TAG      deploy、e2e-up 必须设置（make deploy、make cluster-e2e 会设好）：镜像的 tag。不猜，也不用 latest。
 #   APP_NAMESPACE  部署到哪个命名空间，默认 oppenheimer。
@@ -79,8 +79,8 @@ E2E_ROOT_SECRET="oppenheimer-e2e-root"
 MESH_RULES="$ROOT/deploy/cluster/mesh"
 MESH_SECURITY="$MESH_RULES/security/policies.yaml"
 E2E_MESH_LOAD="$E2E_MANIFESTS/mesh-load.yaml"
-# 依赖顺序：被依赖的先部署。order 启动时要预热对 inventory 的调用，payment 调 order，gateway 调所有。
-SERVICES=(inventory order payment orderindex cdc gateway)
+# 依赖顺序：被依赖的先部署。order 启动时要预热对 inventory 的调用、落库时调 coupon，payment 调 order，gateway 调所有。
+SERVICES=(inventory coupon order payment orderindex cdc gateway)
 
 # 应用用的 Secret（本命名空间里），键名带上实例。chart 的 secretName 默认值是同一个名字。
 SECRET_NAME="oppenheimer-mysql"

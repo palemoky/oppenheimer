@@ -36,6 +36,7 @@ COPY pkg/go.mod pkg/go.sum ./pkg/
 COPY retrieval/go.mod retrieval/go.sum ./retrieval/
 COPY services/agent/go.mod services/agent/go.sum ./services/agent/
 COPY services/cdc/go.mod services/cdc/go.sum ./services/cdc/
+COPY services/coupon/go.mod services/coupon/go.sum ./services/coupon/
 COPY services/gateway/go.mod services/gateway/go.sum ./services/gateway/
 COPY services/inventory/go.mod services/inventory/go.sum ./services/inventory/
 COPY services/location/go.mod services/location/go.sum ./services/location/

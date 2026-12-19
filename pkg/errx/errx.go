@@ -78,6 +78,27 @@ const (
 	ReasonRiderLocationUnavailable = "RIDER_LOCATION_UNAVAILABLE"
 	// ReasonFeatureDisabled：这个功能被人工关掉了（降级开关）。
 	ReasonFeatureDisabled = "FEATURE_DISABLED"
+	// ReasonCouponUnavailable：券服务的库不可用。是“服务用不了”，不是“这张券用不了”（那是下面几个 COUPON_ 开头的）。
+	ReasonCouponUnavailable = "COUPON_UNAVAILABLE"
+)
+
+// 优惠券的业务原因码（设计文档 8a）。
+const (
+	// 领券。
+	ReasonCouponBatchNotFound     = "COUPON_BATCH_NOT_FOUND"
+	ReasonCouponBatchNotOpen      = "COUPON_BATCH_NOT_OPEN"
+	ReasonCouponSoldOut           = "COUPON_SOLD_OUT"
+	ReasonCouponClaimLimitReached = "COUPON_CLAIM_LIMIT_REACHED"
+	// 用券：这四个也是订单因为券不能用而失败时的 fail_reason。
+	ReasonCouponNotFound      = "COUPON_NOT_FOUND"
+	ReasonCouponAlreadyUsed   = "COUPON_ALREADY_USED"
+	ReasonCouponExpired       = "COUPON_EXPIRED"
+	ReasonCouponNotApplicable = "COUPON_NOT_APPLICABLE"
+	// 一笔订单对券的锁定记录。
+	ReasonCouponLockReleased = "COUPON_LOCK_RELEASED"
+	ReasonCouponLockMismatch = "COUPON_LOCK_MISMATCH"
+	ReasonCouponLockNotFound = "COUPON_LOCK_NOT_FOUND"
+	ReasonCouponLockRedeemed = "COUPON_LOCK_REDEEMED"
 )
 
 // degradedReasons 是全部降级原因码。
@@ -93,6 +114,7 @@ var degradedReasons = map[string]bool{
 	ReasonOrderIndexUnavailable:    true,
 	ReasonRiderLocationUnavailable: true,
 	ReasonFeatureDisabled:          true,
+	ReasonCouponUnavailable:        true,
 }
 
 // Degraded 构造“这个服务是好的，但它的某个依赖不可用（或功能被关掉），所以这个请求现在做不了”的错误。

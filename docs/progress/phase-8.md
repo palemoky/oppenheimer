@@ -1,0 +1,31 @@
+# 阶段 8（优惠券）的断点记录
+
+从 `docs/PROGRESS.md` 原样搬来的“上次做到哪”，新的在前。现在的状态看 `docs/PROGRESS.md`，每一项做了什么看 [计划文件](../plan/phase-8-coupon.md)。
+
+## 按时间的断点
+
+### 2026-12-19 约 11:00 UTC 写的（提交和部署之前）
+
+**写于 2026-12-19 约 11:00 UTC。阶段 8a 的 order 接入、对账、e2e 三项做完，本机 `make lint test` 和 `make e2e` 全部通过；改动都在工作区里，没有提交。**
+
+- **order 接入**（主会话写的）：订单表和归档表加了券号和优惠的列；受理时券号算进请求哈希并随消息传下去；落库时在 `Reserve` 之后调 `coupon.Lock`，应付写“商品金额减优惠”；每一条订单事件都带券号。细节、测试、没做的事在[计划文件](plan/phase-8-coupon.md)“order 接入”那一项下面。
+- **和设计不一样的一处，主人还没有看过**：order 里给券服务加了一个熔断器。券服务连续失败 5 次之后，带券的订单直接置为 `FAILED`（`COUPON_UNAVAILABLE`），不再原地重试。原因是落库的消费者没有重试上限，一笔等券服务的订单会停住整个分区，不带券的订单跟着等。写在 [ADR-0066](adr/0066-coupon-as-third-resource.md) 的“2026-12-19 补充”和 `plan-changes.md`。
+- **对账**：`make recon RECON_ARGS="-pairs coupon"`，两个比对加一个计数核对，`-repair` 按订单的状态重放核销或释放（走券服务的接口）。对着真的券服务演练过：人为制造“付了款券没核销”“订单关了券没退”各一笔，都被发现并修好。
+- **e2e**：`test/e2e/coupon_test.go` 五个用例（支付、取消、关单、券不可用、同一张券并发），走边车。顺带修了 `scripts/e2e.sh` 没有建 `e2e_coupon_db` 的问题（券服务合进来之后 `make e2e` 其实起不来）。
+- **本机边车**：`deploy/envoy/order.yaml`（15185，2 秒）和 `gateway.yaml`（15086，3 秒）加了到 coupon 的出站；compose 的端口、`scripts/lib/sidecar.sh`、`run-local.sh` 跟着改了。两个 Envoy 容器已经用新配置重建。
+- **工作区的状态**：分支 `phase-8-coupon`，上面三个提交已推送；这次的改动约 45 个文件，**没有提交**（主人没有要求）。`services/recon/go.mod` 多了对 `services/coupon` 的依赖（测试用它的迁移），这个要一起提交；`go work sync` 顺手改的 `services/gateway/go.mod` 不要带。
+- **镜像的 Dockerfile 补了一行，没有构建验证过**：`deploy/docker/` 下三个 Dockerfile 原来没有复制 `services/coupon/go.mod`，而 `go.work` 里有这个模块，所以券服务合进来之后镜像其实构建不了。部署前先构建一次确认。
+- **本机现在**：compose 起着（`make up`）；`e2e_*` 的库是 e2e 留下的，演练对账时改过又修好了，下次 `make e2e` 会重建。六个服务没有在跑。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 这次会话连不上（没有开端口转发），没有用到。
+
+### 2026-12-19 约 08:30 UTC 写的（order 接入之前）
+
+**写于 2026-12-19 约 08:30 UTC。阶段 6 主人排的三件事做完并合进了 `main`；阶段 8（优惠券）写了设计和细化的计划，等主人定，还没有写代码。**
+
+- **阶段 6**：留出集（O 18/24、基线 11/24，结果在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面）、线上换成最终配置 O、MCP server（[设计 6c](design/6c-mcp-server.md)、ADR-0065）都做完了，PR #32、#33、#34 合进了 `main`。线上的 Agent 是 `fb4c21b`，带 `/mcp`。本机的 Claude Code 里加了 MCP server `oppenheimer`（local 范围），用之前先开端口转发 `kubectl -n monitoring port-forward svc/agent 18080:8080`。
+- **阶段 8**：[设计 8a](design/8a-coupon.md) 主人 12-19 确认了，取舍在 [ADR-0066](adr/0066-coupon-as-third-resource.md)。计划文件 [phase-8-coupon.md](plan/phase-8-coupon.md) 分成 8a（单券的整条链路）和 8b，每一项下面记着做了什么、没做什么、和设计不一样的地方。8a 到现在：
+  - 做完：proto 和 OpenAPI、gateway 的两个接口、金额计算与分摊、数据模型、`services/coupon` 整个服务（领券、“我的券”、锁定、核销、释放、订单事件的消费者、建模板和批次的子命令），并发测试和本机冒烟通过。
+  - 没做：order 接入（最要紧的一项）、本机边车里到 coupon 的路由、对账、e2e、部署。
+- **order 还不认识券**：下单请求里的 `user_coupon_id` 现在被 order 忽略（proto 字段加了，order 的代码没动）。在 order 接入之前不要部署 gateway 的这一版。
+- **提交并推送了**（12-19）：分支 `phase-8-coupon`（从 `main` 开的），三个提交（设计和计划、接口定义和 gateway、券服务），还没开 PR。`go work sync` 会顺手改 `services/gateway/go.mod`，和这件事无关，不要带进提交。本机的 compose 可能还起着（`make up-core`），`coupon_db` 里有冒烟留下的一个模板、一个批次、两张券。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。

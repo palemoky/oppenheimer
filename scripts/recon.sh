@@ -44,4 +44,5 @@ cd "$ROOT"
 MYSQL_DSNS="$primaries" MYSQL_REPLICA_DSNS="$replicas" ARCHIVE_DSN="$(dsn order_archive_db)" \
   MERCHANT_INDEX_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_index_db_1)" \
   PAYMENT_DSN="$(dsn payment_db)" INVENTORY_DSN="$(dsn inventory_db)" LOCATION_DSN="$(dsn location_db)" \
+  COUPON_DSN="$(dsn coupon_db)" COUPON_ADDR="${COUPON_ADDR:-127.0.0.1:9088}" \
   exec ${RECON_BIN:-go run ./services/recon/cmd/recon} "$@"

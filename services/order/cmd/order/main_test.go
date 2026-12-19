@@ -136,6 +136,32 @@ func TestPaymentHopTimeoutMatchesEnvoy(t *testing.T) {
 	checkHopConstants(t)
 }
 
+// order 调 coupon（带券的订单落库时锁券，设计文档 8a 第 5 节）的按跳时限和 Envoy 上 to_coupon 唯一的一条出站路由是同样的数。
+func TestCouponHopTimeoutMatchesEnvoy(t *testing.T) {
+	t.Parallel()
+	routes := envoyRoutes(t, "order.yaml", "to_coupon")
+	if len(routes) != 1 {
+		t.Fatalf("envoy to_coupon has %d routes, want 1", len(routes))
+	}
+	if routes[0].Match.Prefix != "/" {
+		t.Errorf("envoy to_coupon route matches %+v, want prefix \"/\"", routes[0].Match)
+	} else if got := routes[0].timeout(t); got != couponHopBudget {
+		t.Errorf("envoy to_coupon route timeout = %s, couponHopBudget = %s; keep them equal", got, couponHopBudget)
+	}
+	checkHopConstants(t)
+}
+
+// 集群上 coupon 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 couponHopBudget。
+func TestCouponHopTimeoutMatchesMesh(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(repoRoot(t), "deploy", "cluster", "mesh", "coupon.yaml")
+	routes := meshRoutes(t, path)
+	if i, ok := meshEdgeRoute(t, path, routes, "order", ""); ok {
+		checkMeshRoute(t, path, routes[i], couponHopBudget)
+	}
+	checkHopConstants(t)
+}
+
 // order 调 location（受理带配送的订单之前校验配送范围，设计文档 10b 第 4 节）的按跳时限和 Envoy 上 to_location
 // 唯一的一条出站路由是同样的数。
 func TestLocationHopTimeoutMatchesEnvoy(t *testing.T) {
@@ -183,6 +209,15 @@ func checkHopConstants(t *testing.T) {
 			locationHopTimeout, locationHopBudget, grpcx.SidecarMargin)
 	}
 	// 校验配送范围在受理路径上，排在闸门前面：它的预算要明显短于受理的总时限，问不到时还来得及走完 Hold 和发消息。
+	if couponHopTimeout != couponHopBudget+grpcx.SidecarMargin {
+		t.Errorf("couponHopTimeout = %s, want couponHopBudget %s plus grpcx.SidecarMargin %s",
+			couponHopTimeout, couponHopBudget, grpcx.SidecarMargin)
+	}
+	// 带券的订单落库时先 Reserve 再 Lock，两跳都等满之后还要留出订单库的两次事务（插入、MarkReserved）的时间。
+	if left := service.DefaultEventTimeout - reserveHopTimeout - couponHopTimeout; left < 3*time.Second {
+		t.Errorf("reserveHopTimeout %s plus couponHopTimeout %s leave %s within service.DefaultEventTimeout %s, want at least 3s",
+			reserveHopTimeout, couponHopTimeout, left, service.DefaultEventTimeout)
+	}
 	if 2*locationHopBudget > service.DefaultSubmitTimeout {
 		t.Errorf("locationHopBudget = %s is more than half of service.DefaultSubmitTimeout %s",
 			locationHopBudget, service.DefaultSubmitTimeout)

@@ -73,6 +73,8 @@ var operations = [...]operation{
 	{http.MethodPost, "/api/v1/orders/:order_id/pay", "payOrder", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/payment", "getPayment", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/delivery", "getDelivery", callerUser},
+	{http.MethodPost, "/api/v1/coupon-batches/:batch_id/claim", "claimCoupon", callerUser},
+	{http.MethodGet, "/api/v1/coupons", "listCoupons", callerUser},
 	{http.MethodGet, "/api/v1/skus/:sku_id/stock", "getStock", callerUser},
 	{http.MethodGet, "/api/v1/merchants/:merchant_id/orders", "listMerchantOrders", callerUser},
 	{http.MethodGet, "/api/v1/stores/nearby", "listNearbyStores", callerUser},
@@ -145,6 +147,10 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"acceptDispatch":   {Rate: 5, Burst: 10},
 	"rejectDispatch":   {Rate: 5, Burst: 10},
 	"completeDispatch": {Rate: 5, Burst: 10},
+	// 领券是人点的；一个人能领的张数本来就有上限，抢券时连点的请求在这里挡掉，不进券服务。
+	"claimCoupon": {Rate: 5, Burst: 10},
+	// 结算页和“我的券”翻页。
+	"listCoupons": {Rate: 10, Burst: 20},
 }
 
 // OperationIDs 返回规范里所有接口的 operationId，按字母序。

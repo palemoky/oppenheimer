@@ -219,8 +219,9 @@ up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪
 	@$(COMPOSE) exec -T mysql mysql -uroot -p$(MYSQL_ROOT_PASSWORD) -e \
 		"CREATE DATABASE IF NOT EXISTS inventory_db; CREATE DATABASE IF NOT EXISTS payment_db; \
 		 CREATE DATABASE IF NOT EXISTS merchant_index_db_0; CREATE DATABASE IF NOT EXISTS merchant_index_db_1; \
-		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db;" 2>/dev/null
-	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db"
+		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db; \
+		 CREATE DATABASE IF NOT EXISTS coupon_db;" 2>/dev/null
+	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db coupon_db"
 	@# Postgres 没有 CREATE DATABASE IF NOT EXISTS：查不到才生成建库语句，交给 \gexec 执行。
 	@for db in retrieval_db location_db; do \
 		echo "SELECT 'CREATE DATABASE $$db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$db')\gexec" | \
@@ -350,11 +351,11 @@ monitoring-status: ## 看可观测后端的状态：Pod 在哪个节点、卷、
 	scripts/cluster/monitoring.sh status
 
 .PHONY: images
-images: ## 构建七个业务服务的 linux/amd64 镜像并推送到集群仓库，tag 是提交号（有未提交改动时带 -dirty-时间）；make images IMAGE_SERVICES="order gateway" 只做部分
+images: ## 构建八个业务服务的 linux/amd64 镜像并推送到集群仓库，tag 是提交号（有未提交改动时带 -dirty-时间）；make images IMAGE_SERVICES="order gateway" 只做部分
 	scripts/cluster/images.sh all $(IMAGE_SERVICES)
 
 .PHONY: deploy
-deploy: ## 构建并推送镜像，再用同一个 tag 把六个业务服务部署到集群（chart 在 deploy/charts/service）；服务之间走 Istio 的边车，要先 make mesh-up；gateway、order 按请求速率伸缩，要先 make monitoring-up（装 KEDA）；make deploy IMAGE_SERVICES="order gateway" 只做部分，可重复执行
+deploy: ## 构建并推送镜像，再用同一个 tag 把七个业务服务部署到集群（chart 在 deploy/charts/service）；服务之间走 Istio 的边车，要先 make mesh-up；gateway、order 按请求速率伸缩，要先 make monitoring-up（装 KEDA）；make deploy IMAGE_SERVICES="order gateway" 只做部分，可重复执行
 	@tag="$$(scripts/cluster/images.sh tag)" && \
 	IMAGE_TAG="$$tag" scripts/cluster/images.sh all $(IMAGE_SERVICES) && \
 	IMAGE_TAG="$$tag" scripts/cluster/services.sh deploy $(IMAGE_SERVICES)

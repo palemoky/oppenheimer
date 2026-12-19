@@ -43,37 +43,59 @@ const (
 	SwitchDispatchAccept      = "dispatch_accept"
 	SwitchDispatchReject      = "dispatch_reject"
 	SwitchDispatchComplete    = "dispatch_complete"
+	// 优惠券（设计文档 8a）。下单用券没有开关：它走的是下单的接口，券服务不在时带券的订单在落库那一步等。
+	SwitchCouponClaim = "coupon_claim"
+	SwitchCouponList  = "coupon_list"
 )
 
 // feature 是一个可以被关掉的接口。
 type feature struct {
 	switchName string
 	desc       string
-	// location 为 true 表示这个接口由 location 服务回答：没配 LOCATION_ADDR 时启动就把它关上（见 LocationSwitches）。
-	location bool
+	// dep 是回答这个接口的可选下游：没配它的地址时启动就把这个开关关上（见 LocationSwitches、CouponSwitches）。
+	dep optionalDep
 }
+
+// optionalDep 是 gateway 的可选下游：这份代码会先于它们部署，没配地址时由它们回答的接口答 503 FEATURE_DISABLED。
+type optionalDep uint8
+
+const (
+	// depNone：接口由必有的下游回答。
+	depNone optionalDep = iota
+	// depLocation：location（LOCATION_ADDR）。
+	depLocation
+	// depCoupon：coupon（COUPON_ADDR）。
+	depCoupon
+)
 
 // features 是“operationId → 开关”的表。TestFeaturesMatchSpec 保证这里的 operationId 都在规范里。
 var features = map[string]feature{
-	"listMerchantOrders":  {SwitchMerchantOrders, "merchant order list returns 503 FEATURE_DISABLED", false},
-	"listOrders":          {SwitchUserOrders, "user order list returns 503 FEATURE_DISABLED", false},
-	"getStock":            {SwitchStockQuery, "stock query returns 503 FEATURE_DISABLED", false},
-	"listNearbyStores":    {SwitchNearbyStores, "nearby store query returns 503 FEATURE_DISABLED", true},
-	"checkDelivery":       {SwitchDeliveryCheck, "delivery range check returns 503 FEATURE_DISABLED", true},
-	"getDelivery":         {SwitchDeliveryQuery, "order delivery progress returns 503 FEATURE_DISABLED", true},
-	"reportRiderLocation": {SwitchRiderLocationReport, "rider location report returns 503 FEATURE_DISABLED", true},
-	"setRiderOffline":     {SwitchRiderOffline, "rider going offline returns 503 FEATURE_DISABLED", true},
-	"getRiderDispatch":    {SwitchRiderDispatchQuery, "rider's current dispatch returns 503 FEATURE_DISABLED", true},
-	"acceptDispatch":      {SwitchDispatchAccept, "rider accepting a dispatch returns 503 FEATURE_DISABLED", true},
-	"rejectDispatch":      {SwitchDispatchReject, "rider rejecting a dispatch returns 503 FEATURE_DISABLED", true},
-	"completeDispatch":    {SwitchDispatchComplete, "rider completing a dispatch returns 503 FEATURE_DISABLED", true},
+	"listMerchantOrders":  {SwitchMerchantOrders, "merchant order list returns 503 FEATURE_DISABLED", depNone},
+	"listOrders":          {SwitchUserOrders, "user order list returns 503 FEATURE_DISABLED", depNone},
+	"getStock":            {SwitchStockQuery, "stock query returns 503 FEATURE_DISABLED", depNone},
+	"listNearbyStores":    {SwitchNearbyStores, "nearby store query returns 503 FEATURE_DISABLED", depLocation},
+	"checkDelivery":       {SwitchDeliveryCheck, "delivery range check returns 503 FEATURE_DISABLED", depLocation},
+	"getDelivery":         {SwitchDeliveryQuery, "order delivery progress returns 503 FEATURE_DISABLED", depLocation},
+	"reportRiderLocation": {SwitchRiderLocationReport, "rider location report returns 503 FEATURE_DISABLED", depLocation},
+	"setRiderOffline":     {SwitchRiderOffline, "rider going offline returns 503 FEATURE_DISABLED", depLocation},
+	"getRiderDispatch":    {SwitchRiderDispatchQuery, "rider's current dispatch returns 503 FEATURE_DISABLED", depLocation},
+	"acceptDispatch":      {SwitchDispatchAccept, "rider accepting a dispatch returns 503 FEATURE_DISABLED", depLocation},
+	"rejectDispatch":      {SwitchDispatchReject, "rider rejecting a dispatch returns 503 FEATURE_DISABLED", depLocation},
+	"completeDispatch":    {SwitchDispatchComplete, "rider completing a dispatch returns 503 FEATURE_DISABLED", depLocation},
+	"claimCoupon":         {SwitchCouponClaim, "claiming a coupon returns 503 FEATURE_DISABLED", depCoupon},
+	"listCoupons":         {SwitchCouponList, "user coupon list returns 503 FEATURE_DISABLED", depCoupon},
 }
 
 // LocationSwitches 返回由 location 回答的接口的开关名，按字母序。没配 LOCATION_ADDR 时 cmd/gateway 在启动时把它们关上。
-func LocationSwitches() []string {
+func LocationSwitches() []string { return switchesOf(depLocation) }
+
+// CouponSwitches 返回由 coupon 回答的接口的开关名，按字母序。没配 COUPON_ADDR 时 cmd/gateway 在启动时把它们关上。
+func CouponSwitches() []string { return switchesOf(depCoupon) }
+
+func switchesOf(dep optionalDep) []string {
 	var names []string
 	for _, f := range features {
-		if f.location {
+		if f.dep == dep {
 			names = append(names, f.switchName)
 		}
 	}

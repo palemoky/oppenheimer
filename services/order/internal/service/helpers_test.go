@@ -182,6 +182,8 @@ type env struct {
 	gate   *stockgate.Gate
 	sender *fakeSender
 	inv    *fakeInventory
+	// coupon 是带券的订单落库时锁券用的假券服务（coupon_test.go）；envOptions.noCoupon 时为 nil。
+	coupon *fakeCoupon
 	// payments 是关单前查支付单用的假支付服务（closecheck_test.go），默认一张支付单都没有。
 	payments *fakePayments
 	clock    *fakeClock
@@ -261,6 +263,8 @@ type envOptions struct {
 	location DeliveryChecker
 	// degrade 非空时接到 Deps.Degrade 上，测试用它拨开关。
 	degrade *degrade.Set
+	// noCoupon 为 true 时不配置券服务（Deps.Coupon 为空）。默认接一个假的，里面一张券都没有。
+	noCoupon bool
 }
 
 func newEnv(t *testing.T) *env {
@@ -343,7 +347,13 @@ func newEnvWith(t *testing.T, opts envOptions) *env {
 		e.coldDB = testdb.NewTemplate(t, order.ArchiveMigrations, order.ArchiveMigrationsDir, order.NewArchiveMigrationData())
 		cold = store.NewCold(e.coldDB)
 	}
-	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, Payments: pays, Location: opts.location, Degrade: opts.degrade, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
+	// 声明成接口类型：把一个 nil 的 *fakeCoupon 塞进接口，service 里“有没有配置”的判断就失效了。
+	var locker CouponLocker
+	if !opts.noCoupon {
+		e.coupon = newFakeCoupon()
+		locker = e.coupon
+	}
+	svc := mustNew(t, Deps{Store: st, Gate: gate, Sender: sender, Inventory: inv, Payments: pays, Location: opts.location, Coupon: locker, Degrade: opts.degrade, IDs: cmp.Or[IDGenerator](opts.ids, ids), Logger: logger, Marks: marks, Cold: cold}, Config{
 		Clock:            clock.Now,
 		OrderEventsTopic: testEventsTopic,
 		SubmitTopic:      testSubmitTopic,

@@ -1,0 +1,98 @@
+# 调到 coupon 的流量在网格里的规则（设计文档 2d 的 3.4，ADR-0029；coupon 是设计文档 8a），和 coupon 自己的边车的设置。
+# 对两个命名空间各 kubectl apply -n 一次（scripts/cluster/services.sh），所以 host 都写短名字。
+# 数值和本机手写的边车（deploy/envoy/ 的 to_coupon）是同一套；Go 的测试核对这里的超时、deploy/envoy/ 里的超时
+# 和代码里的常量三处一致（TestHopTimeoutMatches*、TestCouponHopTimeoutMatches* 一类）。改数时三处一起改。
+# 每个字段为什么这样写见 payment.yaml 的注释，这里只写 coupon 自己的。
+#
+# 两个调用方：
+#   - gateway：领券、“我的券”，用户在等。和 gateway 到别的下游一样是 3 秒（DownstreamHopBudget）。
+#   - order：带券的订单落库时锁券（Lock），在消费者里、没有用户在等。3 秒（order 的 couponHopBudget）。
+# 两条都必须比 coupon 访问自己的库的时限（2 秒）长（ADR-0047，coupon 的测试核对每一条路由）。
+# 核销和释放不经过这里：coupon 自己消费 order.events。
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: coupon
+spec:
+  hosts: [coupon]
+  http:
+    - name: from-gateway
+      match:
+        - sourceLabels: {app.kubernetes.io/name: gateway}
+      route:
+        - destination: {host: coupon, port: {number: 9088}}
+      timeout: 3s
+      retries: {attempts: 0}
+    - name: from-order
+      match:
+        - sourceLabels: {app.kubernetes.io/name: order}
+      route:
+        - destination: {host: coupon, port: {number: 9088}}
+      timeout: 3s
+      retries: {attempts: 0}
+    - name: from-anyone-else
+      route:
+        - destination: {host: coupon, port: {number: 9088}}
+      timeout: 3s
+      retries: {attempts: 0}
+---
+# gateway 对 coupon 的并发上限和摘除。数值和 gateway 到 payment 的一样；抢券的并发 8b 压测之后再定。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: gateway-to-coupon
+spec:
+  host: coupon
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: gateway}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# order 对 coupon 的并发上限和摘除。锁券的并发度最多是落库的并发度（每个分区 SUBMIT_CONCURRENCY 条 lane），
+# 而且只有带券的订单才调，128 够用。两个副本都被摘除时请求立刻失败（UNAVAILABLE），order 自己的熔断器
+# 数到 5 次之后把带券的订单置为失败、受理拒绝带券的订单，不带券的订单不受影响（ADR-0066 的 2026-12-19 补充）。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: order-to-coupon
+spec:
+  host: coupon
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: order}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# coupon 自己的边车：入站的并发上限，出站只下发本命名空间和 istio-system 的服务（它不调别的服务）。
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: coupon
+spec:
+  workloadSelector:
+    labels: {app.kubernetes.io/name: coupon}
+  inboundConnectionPool:
+    http: {http2MaxRequests: 512, http1MaxPendingRequests: 512}
+  egress:
+    - hosts: ["./*", "istio-system/*"]

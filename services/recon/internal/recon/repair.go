@@ -46,6 +46,9 @@ type RepairReport struct {
 	// Upserted 是实际改动了索引行的写入次数，Deleted 是删掉的索引行数。
 	Upserted int   `json:"upserted"`
 	Deleted  int64 `json:"deleted"`
+	// Redeemed、Released 是订单对券的修复里重放成功的核销和释放的次数。
+	Redeemed int `json:"redeemed,omitzero"`
+	Released int `json:"released,omitzero"`
 	// Skipped 是没有修的订单数（原因在 Notes 里）。
 	Skipped int `json:"skipped"`
 	// Fixed 是修完重读已经一致的订单数，Remaining 是仍然不一致的差异条数。

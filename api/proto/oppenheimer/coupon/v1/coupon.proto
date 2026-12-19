@@ -1,0 +1,202 @@
+syntax = "proto3";
+
+package oppenheimer.coupon.v1;
+
+import "google/protobuf/timestamp.proto";
+import "oppenheimer/common/v1/money.proto";
+
+// CouponService 管理优惠券的领取，以及一笔订单对券的占用。
+//
+// 一笔订单对券的占用有三个操作，都以 order_id 为幂等键，重复调用结果相同（和库存的预占、确认、释放一一对应）：
+//   Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊
+//   Redeem   支付成功后核销：LOCKED -> REDEEMED
+//   Release  取消、关单或创建失败后释放：LOCKED -> AVAILABLE
+// Redeem 和 Release 平时由券服务自己消费订单事件触发，这两个 RPC 给对账的修复和测试用。
+//
+// 设计见 docs/design/8a-coupon.md，取舍见 ADR-0066。
+service CouponService {
+  // Claim 领一张券。以 (user_id, idempotency_key) 幂等：重复请求返回第一次领到的那张券。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT     reason=INVALID_ARGUMENT
+  //   NOT_FOUND            reason=COUPON_BATCH_NOT_FOUND
+  //   FAILED_PRECONDITION  reason=COUPON_BATCH_NOT_OPEN        不在这个批次的领取时间里
+  //   FAILED_PRECONDITION  reason=COUPON_SOLD_OUT              这个批次领完了
+  //   FAILED_PRECONDITION  reason=COUPON_CLAIM_LIMIT_REACHED   这个用户在这个批次里领到上限了
+  //   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED       同一幂等键上次领的是另一个批次
+  rpc Claim(ClaimRequest) returns (ClaimResponse);
+
+  // ListUserCoupons 按领取时间从新到旧列出一个用户的券，游标分页。用户没有券时返回空列表。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
+  rpc ListUserCoupons(ListUserCouponsRequest) returns (ListUserCouponsResponse);
+
+  // Lock 为订单锁定一张券，并算出这张券在这笔订单上的优惠。
+  //
+  // 重复调用返回第一次锁定时算出的结果。优惠金额严格小于订单的商品金额（不产生 0 元订单）。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT     reason=INVALID_ARGUMENT
+  //   NOT_FOUND            reason=COUPON_NOT_FOUND        券不存在，或者不属于这个用户
+  //   FAILED_PRECONDITION  reason=COUPON_ALREADY_USED     券被别的订单锁着，或者已经核销
+  //   FAILED_PRECONDITION  reason=COUPON_EXPIRED          券已过期，或者还没到有效期
+  //   FAILED_PRECONDITION  reason=COUPON_NOT_APPLICABLE   订单不满足券的条件（适用范围、门槛、币种）
+  //   FAILED_PRECONDITION  reason=COUPON_LOCK_RELEASED    这笔订单的锁定已被释放（含先于 Lock 到达的 Release），不允许再锁
+  //   ALREADY_EXISTS       reason=COUPON_LOCK_MISMATCH    这笔订单已经锁过，但本次的券或订单内容与上次不同
+  rpc Lock(LockRequest) returns (LockResponse);
+
+  // Redeem 把订单锁定的券核销。
+  //
+  // 错误：
+  //   NOT_FOUND            reason=COUPON_LOCK_NOT_FOUND   这笔订单没有锁定记录
+  //   FAILED_PRECONDITION  reason=COUPON_LOCK_RELEASED    锁定已被释放，不能核销
+  rpc Redeem(RedeemRequest) returns (RedeemResponse);
+
+  // Release 释放订单锁定的券。
+  //
+  // 订单没有锁定记录时也返回成功，并记下“已释放”，使之后迟到的 Lock 被拒绝。
+  //
+  // 错误：
+  //   FAILED_PRECONDITION  reason=COUPON_LOCK_REDEEMED    已经核销，不能释放
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+}
+
+enum CouponKind {
+  COUPON_KIND_UNSPECIFIED = 0;
+  // 满减：适用商品的金额达到门槛，减固定面额。
+  COUPON_KIND_THRESHOLD = 1;
+  // 折扣：按比例减，可以有封顶；也可以带门槛。
+  COUPON_KIND_PERCENT = 2;
+  // 无门槛：减固定面额。
+  COUPON_KIND_FIXED = 3;
+}
+
+enum CouponScope {
+  COUPON_SCOPE_UNSPECIFIED = 0;
+  // 全场。
+  COUPON_SCOPE_ALL = 1;
+  // 只限一个商家的订单。
+  COUPON_SCOPE_MERCHANT = 2;
+  // 只限列出的 SKU：门槛和折扣都只按订单里这些 SKU 的金额算。
+  COUPON_SCOPE_SKUS = 3;
+}
+
+enum UserCouponStatus {
+  USER_COUPON_STATUS_UNSPECIFIED = 0;
+  USER_COUPON_STATUS_AVAILABLE = 1;
+  // 被一笔待支付的订单占着。
+  USER_COUPON_STATUS_LOCKED = 2;
+  // 已核销。终态。
+  USER_COUPON_STATUS_REDEEMED = 3;
+  // 已过期。终态。
+  USER_COUPON_STATUS_EXPIRED = 4;
+}
+
+// CouponRule 是一张券的规则，来自它的模板。模板建好之后不改。
+message CouponRule {
+  CouponKind kind = 1;
+  // 门槛：适用商品的金额不低于它才能用。0 表示没有门槛。满减券必须大于面额。
+  oppenheimer.common.v1.Money threshold = 2;
+  // 面额。满减和无门槛券用；折扣券为空。
+  oppenheimer.common.v1.Money face_value = 3;
+  // 折扣券付的比例，万分比：8000 表示打八折（优惠两成）。取值 1 到 9999。别的类型是 0。
+  int32 pay_rate_bps = 4;
+  // 折扣券的优惠封顶。空或 0 表示不封顶。
+  oppenheimer.common.v1.Money max_discount = 5;
+  CouponScope scope = 6;
+  // scope 是 MERCHANT 时有值。
+  int64 merchant_id = 7;
+  // scope 是 SKUS 时有值。
+  repeated int64 sku_ids = 8;
+}
+
+message UserCoupon {
+  int64 user_coupon_id = 1;
+  int64 user_id = 2;
+  int64 batch_id = 3;
+  int64 template_id = 4;
+  // 模板的名字，给人看的。
+  string title = 5;
+  UserCouponStatus status = 6;
+  CouponRule rule = 7;
+  // 有效期，左闭右开。领取时算好的。
+  google.protobuf.Timestamp valid_from = 8;
+  google.protobuf.Timestamp valid_until = 9;
+  google.protobuf.Timestamp claim_time = 10;
+  // 锁定或核销它的订单。AVAILABLE、EXPIRED 时是 0。
+  int64 order_id = 11;
+}
+
+message ClaimRequest {
+  int64 user_id = 1;
+  int64 batch_id = 2;
+  // 客户端生成的幂等键，1 到 64 个字符。
+  string idempotency_key = 3;
+}
+
+message ClaimResponse {
+  UserCoupon coupon = 1;
+}
+
+message ListUserCouponsRequest {
+  int64 user_id = 1;
+  // 只要这个状态的；UNSPECIFIED 表示全部。
+  UserCouponStatus status = 2;
+  // 每页条数，1 到 100；0 表示默认的 20。
+  int32 page_size = 3;
+  // 上一页最后一张券的 user_coupon_id；第一页是 0。
+  int64 before_user_coupon_id = 4;
+}
+
+message ListUserCouponsResponse {
+  repeated UserCoupon coupons = 1;
+  // 还有下一页时是下一页的游标，否则是 0。
+  int64 next_before_user_coupon_id = 2;
+}
+
+// LockLine 是订单里的一行商品。
+message LockLine {
+  int64 sku_id = 1;
+  // 这一行的金额 = 单价 × 数量，必须大于等于 0。
+  int64 amount = 2;
+}
+
+message LockRequest {
+  int64 order_id = 1;
+  int64 user_id = 2;
+  int64 user_coupon_id = 3;
+  // 订单所属的商家。
+  int64 merchant_id = 4;
+  // 订单的币种。
+  string currency = 5;
+  // 同一请求内 sku_id 不能重复，至少一项。
+  repeated LockLine lines = 6;
+}
+
+// LockedLine 是一行商品分摊到的优惠。
+message LockedLine {
+  int64 sku_id = 1;
+  // 这一行分摊到的优惠，不超过这一行的金额；不在适用范围里的行是 0。
+  int64 discount = 2;
+}
+
+message LockResponse {
+  int64 user_coupon_id = 1;
+  // 总优惠，大于 0，严格小于各行金额之和。
+  oppenheimer.common.v1.Money discount = 2;
+  // 每一行的分摊，和请求里的行一一对应，加起来等于总优惠。
+  repeated LockedLine lines = 3;
+}
+
+message RedeemRequest {
+  int64 order_id = 1;
+}
+
+message RedeemResponse {}
+
+message ReleaseRequest {
+  int64 order_id = 1;
+}
+
+message ReleaseResponse {}

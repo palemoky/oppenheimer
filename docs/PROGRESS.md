@@ -13,29 +13,41 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，最终配置定了 O），留出集 12-19 跑完（O 18/24、A 11/24）**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6c-mcp`（2026-12-19 从 `main` 开的），PR #34 开着、没有合并；PR #32、#33 已经合进 `main`。提交时只 add 自己的文件 |
-| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集；线上换成最终配置；6c 的 MCP server |
-| 没做的 | 6a 留下的主人抽查判分器（推后）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
+| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19）：带券下单的整条链路（领券、落库时锁券、支付核销、取消和关单退券）、对账、e2e 都通了，集群上从入口冒烟通过；已推送，**PR #35 开着、等 CI 和主人合并**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 分支 | `phase-8-coupon`（2026-12-19 从 `main` 开的）；PR #32、#33、#34 已经合进 `main`。提交时只 add 自己的文件 |
+| 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 2 条的几个小项；8b 全部。阶段 6 的可选项见“下一步”第 4 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 08:00 UTC。留出集、线上换成 O、MCP server 都做完了；阶段 6 主人排的三件事到此做完，下一个是阶段 8。**
+**写于 2026-12-19 约 13:30 UTC。阶段 8a 提交了，并且部署到了集群：券服务在跑，带券下单的整条链路在集群上从入口走通。分支推送了，开了 PR #35。**
 
-- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
-- **线上的 Agent 是最终配置 O，并且带 `/mcp`**（镜像 `fb4c21b`）。取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)。
-- **MCP server**（[设计 6c](design/6c-mcp-server.md)、[ADR-0065](adr/0065-mcp-server-thin-adapter.md)）：只读工具原样开放给 MCP 客户端，另加 `system_overview`；集群里是 Agent 的 `/mcp`，本机另有 `agent mcp`（stdio）。部署后经端口转发验了保护（405、403）、15 个工具、错误在结果里、`chaos-mesh` 藏着；在 Claude Code 里实际接了一次并答了一个巡检问题。怎么用在设计 8.2。
-- **本机的 Claude Code 里加了这个 server**（`oppenheimer`，local 范围，写在 `~/.claude.json`）。要用时先开端口转发：`kubectl -n monitoring port-forward svc/agent 18080:8080`。
-- **提交**：分支 `phase-6c-mcp`，`fb4c21b` 和它后面的文档提交，PR #34 开着，**没有合并，等主人说**。agent 模块的 `make lint test` 过了，仓库全量的靠 CI。
-- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`（镜像里没有构建信息里的提交号），没有改。Agent 的 webhook 仍然关着。
+- **提交**（分支 `phase-8-coupon`，这次 8 个提交，都推送了，PR #35）：order 接入和失败原因码、对账、e2e、集群的清单、文档两个。提交前 `make lint`、`make test`（110 个包）、`make e2e` 都通过。
+- **订单对外给出失败的原因码**（主人 12-19 同意）：`Order.fail_reason`，只在 `failed` 时出现，proto 和 OpenAPI 都加了。
+- **部署**（做法和结果在[计划文件](plan/phase-8-coupon.md)“部署到集群”那一项下面）：`mysql-main` 上建了 `coupon_db`；coupon、order、gateway 换成 `ee89a38-p4`；order 启动时给两个订单库和冷库加了列（热库 `INSTANT`，冷库三张表是空的）。滚动期间探针每分钟 60 次下单没有失败，除 Watchdog 外没有告警。
+- **集群上的冒烟**（用户 88000001、SKU 1002、批次 1）：领券，带券下单（应付 109 元、优惠 20 元），支付后券变成已核销；另一张券下单后取消，券退回；拿已核销的券再下单，订单 `failed`、`fail_reason` 是 `COUPON_ALREADY_USED`；第三次领券被每人限领挡住。
+- **部署前改了一个数**：order 到 coupon 这一跳的预算从 2 秒改成 3 秒。coupon 访问自己的库的时限是 2 秒，调用方的路由必须比它长（ADR-0047）；原来没有测试核对，现在有了。
+- **券服务的熔断器主人定了保留**，并在集群上验证过（13:21 UTC 把 coupon 缩到 0 个副本约 40 秒）：带券的订单重试 5 次后失败，之后在受理时被拒绝；不带券的订单落库时间没有变；恢复后第一笔带券的订单成功，券都退回了。结果在计划文件那一项下面。
+- **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 这次会话连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了，不挡留出集；做了之后回头看留出集的结论要不要改。
+1. 熔断器验证时看到的两件小事要不要改：打开熔断器的那条消息还要等完自己的退避（分区因此停 3.6 秒而不是 1.8 秒）；券服务不在时领券答的是 503 `UNAVAILABLE`，不是带原因码的降级错误。都不急。
+2. **没配 `COUPON_ADDR` 时带券的订单**：现在是受理时拒绝，503 `FEATURE_DISABLED`（照上次的建议做的）。集群上配了，这条路径只在回退时走到。
+3. **合并 PR #35**（阶段 8a）：CI 全部通过（`faults` 第一次失败、重跑通过，见“阻塞项与待确认”）。
+4. `recon-daily` 要不要带上券这一对：订单那一侧按“带券”过滤，没有索引，每个订单表是一次全表扫描（上千万行）。建议先手工跑一次量出耗时再定。
+5. 领券的 Redis 预筛：建议留到 8b 压测之后（计划文件“领券第一版”那一项）。
+6. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-19：推送并开 PR（#35）。
+- 12-19：券服务的熔断器保留（ADR-0066 的补充里的第一种做法），并做了集群上的验证。
+- 12-19：订单失败的原因对外给出（`Order.fail_reason`）；阶段 8a 提交并部署到集群。
+- 12-19：阶段 8 的设计第 11 节八件事都按建议（[设计 8a](design/8a-coupon.md)、ADR-0066）。
+- 12-19：合并 PR #34，开始阶段 8。
 - 12-19：MCP server 提交、推送、开 PR，并部署到集群。
 - 12-19：合并 PR #33；MCP server 的设计第 8 节六件事都按建议（集群里的 `/mcp` 为主加本机 stdio；工具原样暴露加 `system_overview`；不加鉴权；仍然藏着 `chaos-mesh`；并发 4；官方 Go SDK v1.9.1 加 ADR）。
 - 12-19：合并 PR #32；接下来的顺序是线上的 Agent 换成 O、做成 MCP server、转阶段 8。
@@ -43,43 +55,28 @@
 - 12-19：检索暂时不再评（花时间又花钱），代码留着不启用；判分的抽查暂时不做；**合并 PR #31**（合了，见“当前状态”）。
 - 12-18：**最终配置定 O**（F 加新观测），留出集跑 A 和 O；`s006` 改场景后跑验证（做了，过了）；检索先读完 S 没命中的 13 份再定（读完了）。
 - 12-18：R3 剩下的 5 个场景 12-18 补跑，写进同一轮 `r3-v1`；稳态检查没过时等 2 分钟重试、最多 3 次（都做了）。
-- 12-16：部署 `podstat`；R3 12-17 UTC 09:30 起压测、10:00 开始注入，期间暂停三个备份的 CronJob。
-- 12-16：“补观测”的四件事都按建议（[设计](design/6b-pod-stats.md)第 10 节）：自己写 `podstat`；不报进程名；R3 跑 F、S、O、B 四个变体；R3 之前不配告警。
-- 12-16：接入检索这一批提交并推送；R3 除了检索放“补观测”（按进程的内存、TCP 重传），先写设计给主人看，模型分层往后放。
-- 12-16：接入检索的四件事都按建议（[设计](design/6b-knowledge-tool.md)第 8 节）：评测语料用 2026-11-24 的快照；只引用文档的证据由程序打回；不单独跑 R3，和下一批改动合成一轮；进最终配置的三个条件。
-- 12-16：R2 的文档提交并推送；3 个卡住的占用清掉；留出集把 A 和 F 放进同一轮，跑之前主人抽查 12 份判分；`mysql_inspect` 改成也接受 Pod 名，提交并推送。
-- 12-15：R2 当晚跑（不等 12-16）；Kafka 的 `offsets.retention.minutes` 不调；开机恢复的文档提交并推送。
-- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计；R2 的强模型三个选项里选了“这一轮不放模型这一维”，提交并推送后按计划跑 R2；**现在关机、停掉 R2、做手册的第 1 到 4 步、提交并推送**。
-- NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
-- 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
-- 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
-- 判分器的抽查推后到 6b 跑留出集之前，6b 先开始（12-06，记在计划变更里）。
-- 停机超过 binlog 保留期不改配置、不加告警，照手册手工处理（12-06）：[runbooks/planned-shutdown.md](runbooks/planned-shutdown.md)，12-07、12-15 照着做过一遍。
-- 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
-- 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
-- 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
-- 拐点以上比原来差先记着；入口 Envoy 的替身差 5m 不专门去挤。
+- 12-16 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
 ## 下一步
 
-主人 12-19 定的顺序：线上换成 O（做完）→ 做成 MCP server（做完）→ 转阶段 8。
-
-1. **PR #34**：看 CI，主人说合并就合并；合并后新的工作从 `main` 开新分支。
-2. **阶段 8（优惠券）**：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始；涉及资金的代码由 Fable 写或评审。动工前和主人确认范围。
-3. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
-4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
+1. **PR #35**：CI 通过了，等主人合并。合并之后从 `main` 开 8b 的分支。以后提交前除了 `make lint test` 还要跑 `make test-faults`（这次漏了）。
+2. 8a 收尾的小项（都不急）：`recon-daily` 带上券（见“等主人定的”第 4 条）；`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；coupon 的看板和告警；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
+3. 8b：从“下单用券：多券叠加与互斥规则、最优券推荐”开始；退款分摊动工前要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
+4. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
+5. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
 ## 集群现在
 
-**节点、Pod、告警、故障对象是 2026-12-19 05:00 UTC（留出集结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
+**节点、Pod、告警、故障对象是 2026-12-19 05:00 UTC（留出集结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。 镜像、coupon、订单表的新列是 12-19 13:10 UTC 看的。**
 
-- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
+- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog。
-- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **镜像**：gateway、order、coupon `ee89a38-p4`（12-19 13:08 UTC 部署，coupon 是新的 release，两个副本），inventory、payment、orderindex `289bbed-p4`（都带 V6）；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
+- **券**：`mysql-main` 上多了 `coupon_db`（备份带上了它）；网格里多了 `coupon` 的路由、两条并发上限和访问控制 `coupon-callers`。库里有冒烟留下的模板 1、批次 1（满 100 减 20，总量 10，12-20 过期）和用户 88000001 的两张券、三笔订单，用户 88000002、88000003 各两张可用的券（验证熔断器时领的）；SKU 1002 因此卖出 1 件。回退：gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
 - **SKU 下次从 14326 起**（14286 到 14325 是留出集用的，13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的，14266 到 14285 是验证 `s006` 用的）。gateway 两个副本的重启次数是 2 和 1（12-18 验证 `s006` 时被 OOM 杀的，计划内）。
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
@@ -91,6 +88,8 @@
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
 ## 阻塞项与待确认
+
+- **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。
 
 - **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。
 
@@ -139,6 +138,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [progress/phase-8.md](progress/phase-8.md) | 阶段 8：2026-12-19 起每次会话的断点 |
 | [progress/phase-6.md](progress/phase-6.md) | 6a：2026-12-03 起每次会话的断点 |
 | [progress/phase-4.md](progress/phase-4.md) | 4a、4b：2026-11-24 到 12-02 每次会话的断点；“4b：B3 的准备”“4a 收尾”“Agent 的模型后端可换”“mysql-main 的内存”等分段记录 |
 | [progress/phase-3.md](progress/phase-3.md) | 3a 到 3e：3b 各轮压测、“3b 收尾”、3c 告警质量检查、3d、3e；“开发和操作搬到 Mac mini” |

@@ -1,0 +1,220 @@
+// Package service 实现 coupon 的 gRPC 接口与券的业务规则：领券（防超发、每人限领），
+// 以及一笔订单对券的锁定、核销、释放。设计见 docs/design/8a-coupon.md。
+package service
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/common/v1"
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
+	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/pkg/retry"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
+)
+
+// 事务遇到死锁时的重试参数，和 inventory 的一样（理由见那边的 defaultTxRetry）。
+//
+// 加锁的次序是固定的（领券：用户的计数行，再批次行；锁定、核销、释放：订单的锁定记录，再券），
+// 剩下的死锁只有一种：一笔订单的 Lock 回滚（券不能用）时，排队等它的重复请求继承了同一个间隙锁又都要插入。
+// 五个操作都幂等，整个事务重来是安全的。只重试死锁，其他错误原样返回。
+var defaultTxRetry = retry.Policy{
+	MaxAttempts: 5,
+	Initial:     2 * time.Millisecond,
+	Max:         50 * time.Millisecond,
+	Jitter:      1,
+	Retryable:   mysqlx.IsDeadlock,
+}
+
+// dbTimeout 是请求路径上访问库的时限（mysqlx.Guard，ADR-0047）。要比调用方边车那条路由的超时短：
+// gateway 和 order 到 coupon 的路由都是 3 秒。
+const dbTimeout = 2 * time.Second
+
+// errCorrupt 标记“券的数据本身不对”（锁定记录说锁着，券却不在锁定状态）。重试多少次结果都一样，
+// 处理订单事件时遇到它直接进死信（见 HandleOrderEvent）。
+var errCorrupt = errors.New("corrupt coupon data")
+
+// IDGenerator 生成带分片基因的 ID。券号和订单号用同一个生成器（pkg/idgen），基因来自用户号：
+// 以后 user_coupon 按用户分片时，从券号就能算出它在哪个分片。
+type IDGenerator interface {
+	Next(shardKey int64) (int64, error)
+}
+
+// Service 实现 couponv1.CouponServiceServer。
+type Service struct {
+	couponv1.UnimplementedCouponServiceServer
+
+	store  *store.Store
+	ids    IDGenerator
+	logger *slog.Logger
+	now    func() time.Time
+	// txRetry 的 MaxAttempts 只在测试中调为 1，用来证明某些场景根本不会死锁，而不是靠重试掩盖。
+	txRetry retry.Policy
+	// db 包住请求路径上对库的访问：熔断器加时限（见 dbCall）。
+	db *mysqlx.Guard
+
+	// templates、batches 缓存模板和批次里不会变的部分（规则、总量、限领、领取时间），键是 ID。
+	// 模板建好之后不改；批次只有 claimed 会变，它不在缓存里。所以不用过期，也不用失效。
+	templates sync.Map // int64 -> store.Template
+	batches   sync.Map // int64 -> store.Batch（Claimed 字段不可信）
+	// soldOut 记着已经领完的批次。已领数只增不减，领完是不可逆的：记下之后这个批次的请求不再进数据库。
+	soldOut sync.Map // int64 -> struct{}
+}
+
+// Option 是 New 的可选配置。
+type Option func(*Service)
+
+// WithClock 换掉时钟，测试用。
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) { s.now = now }
+}
+
+// WithTxRetry 换掉事务的死锁重试策略，测试用。
+func WithTxRetry(p retry.Policy) Option {
+	return func(s *Service) { s.txRetry = p }
+}
+
+// New 返回使用 st 的 Service，券号由 ids 生成。
+func New(st *store.Store, ids IDGenerator, logger *slog.Logger, opts ...Option) *Service {
+	s := &Service{store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry}
+	for _, opt := range opts {
+		opt(s)
+	}
+	s.db = mysqlx.NewGuard("coupon-db", logger)
+	return s
+}
+
+// dbCall 是请求路径上对库的一次访问（一次读，或者一个事务连同它的死锁重试），经过熔断器和时限。
+func (s *Service) dbCall(ctx context.Context, fn func(context.Context) error) error {
+	return s.db.Do(ctx, dbTimeout, fn)
+}
+
+func (s *Service) inTx(ctx context.Context, fn func(*store.Tx) error) error {
+	return s.dbCall(ctx, func(ctx context.Context) error {
+		return retry.Do(ctx, s.txRetry, func(ctx context.Context, attempt int) error {
+			if attempt > 1 {
+				s.logger.WarnContext(ctx, "transaction deadlocked, retrying", "attempt", attempt)
+			}
+			return s.store.InTx(ctx, fn)
+		})
+	})
+}
+
+// template 返回一个模板，先看缓存。不存在时 found 为 false。
+func (s *Service) template(ctx context.Context, id int64) (t store.Template, found bool, err error) {
+	if v, ok := s.templates.Load(id); ok {
+		return v.(store.Template), true, nil
+	}
+	err = s.dbCall(ctx, func(ctx context.Context) error {
+		t, found, err = s.store.GetTemplate(ctx, id)
+		return err
+	})
+	if err != nil || !found {
+		return store.Template{}, false, err
+	}
+	s.templates.Store(id, t)
+	return t, true, nil
+}
+
+// batch 返回一个批次里不会变的部分，先看缓存。不存在时 found 为 false。返回值的 Claimed 不可信。
+func (s *Service) batch(ctx context.Context, id int64) (b store.Batch, found bool, err error) {
+	if v, ok := s.batches.Load(id); ok {
+		return v.(store.Batch), true, nil
+	}
+	err = s.dbCall(ctx, func(ctx context.Context) error {
+		b, found, err = s.store.GetBatch(ctx, id)
+		return err
+	})
+	if err != nil || !found {
+		return store.Batch{}, false, err
+	}
+	s.batches.Store(id, b)
+	if b.Claimed >= b.Total {
+		// 刚读到的就是领完的：已领数只增不减，这个结论不会过时。
+		s.soldOut.Store(id, struct{}{})
+	}
+	return b, true, nil
+}
+
+// toStatus 把 handler 的错误转换为返回给调用方的 gRPC 错误。
+// 业务错误原样返回；库用不了是降级错误；其他错误在这里记录细节，对外只给出不含内部信息的 Internal。
+func (s *Service) toStatus(ctx context.Context, op string, err error, attrs ...any) error {
+	if reason := errx.Reason(err); reason != "" {
+		otelx.SetReason(ctx, reason)
+		return err
+	}
+	switch {
+	case errors.Is(err, mysqlx.ErrUnavailable), mysqlx.Unavailable(err):
+		// 库用不了：降级错误，不让调用方的边车把 coupon 摘除（理由见 errx.Degraded）。
+		// 排在取消、超时之前：ErrUnavailable 里包着的超时是 dbCall 自己的时限，调用方还在等。
+		// “什么都没有发生”不一定成立（提交的应答丢了时事务可能已经提交）；五个操作都幂等，调用方带同样的键重试。
+		s.logger.WarnContext(ctx, "coupon database unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
+		otelx.SetReason(ctx, errx.ReasonCouponUnavailable)
+		return errx.Degraded(errx.ReasonCouponUnavailable, "coupon service unavailable, retry later")
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	}
+	s.logger.ErrorContext(ctx, "coupon operation failed", append([]any{"op", op, "error", err.Error()}, attrs...)...)
+	return status.Error(codes.Internal, "internal error")
+}
+
+func invalidArgument(format string, args ...any) error {
+	return errx.New(codes.InvalidArgument, errx.ReasonInvalidArgument, format, args...)
+}
+
+// effectiveStatus 是一张券现在对用户来说的状态：还标着可用、但已经过了有效期的，算过期。
+// 批量把它们改成 EXPIRED 的任务在 8b；在那之前（和任务两次运行之间）读的时候这样判断。
+func effectiveStatus(c store.UserCoupon, now time.Time) store.CouponStatus {
+	if c.Status == store.CouponAvailable && !now.Before(c.ValidUntil) {
+		return store.CouponExpired
+	}
+	return c.Status
+}
+
+func toProtoCoupon(c store.UserCoupon, t store.Template, now time.Time) *couponv1.UserCoupon {
+	return &couponv1.UserCoupon{
+		UserCouponId: c.ID,
+		UserId:       c.UserID,
+		BatchId:      c.BatchID,
+		TemplateId:   c.TemplateID,
+		Title:        t.Title,
+		//nolint:gosec // 状态只有 1 到 4
+		Status:     couponv1.UserCouponStatus(effectiveStatus(c, now)),
+		Rule:       toProtoRule(t.Rule),
+		ValidFrom:  timestamppb.New(c.ValidFrom),
+		ValidUntil: timestamppb.New(c.ValidUntil),
+		ClaimTime:  timestamppb.New(c.ClaimedAt),
+		OrderId:    c.OrderID,
+	}
+}
+
+func toProtoRule(r rule.Rule) *couponv1.CouponRule {
+	money := func(amount int64) *commonv1.Money { return &commonv1.Money{Amount: amount, Currency: r.Currency} }
+	out := &couponv1.CouponRule{
+		Kind:       couponv1.CouponKind(r.Kind),
+		Threshold:  money(r.Threshold),
+		PayRateBps: r.PayRateBps,
+		Scope:      couponv1.CouponScope(r.Scope),
+		MerchantId: r.MerchantID,
+		SkuIds:     r.SKUIDs,
+	}
+	if r.FaceValue > 0 {
+		out.FaceValue = money(r.FaceValue)
+	}
+	if r.MaxDiscount > 0 {
+		out.MaxDiscount = money(r.MaxDiscount)
+	}
+	return out
+}

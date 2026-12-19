@@ -79,10 +79,12 @@ const (
 	admissionReadBusy           = "read_busy"
 	admissionOutOfRange         = "out_of_delivery_range"
 	admissionStoreNotFound      = "store_not_found"
-	admissionCanceled           = "canceled"
-	admissionDeadlineExceeded   = "deadline_exceeded"
-	admissionUnavailable        = "unavailable"
-	admissionInternal           = "internal"
+	// admissionCouponUnavailable：带券的请求，券服务的熔断器开着（用券被关掉的记在 feature_disabled 上）。
+	admissionCouponUnavailable = "coupon_unavailable"
+	admissionCanceled          = "canceled"
+	admissionDeadlineExceeded  = "deadline_exceeded"
+	admissionUnavailable       = "unavailable"
+	admissionInternal          = "internal"
 )
 
 var admissionOpts = optsByValue("outcome",
@@ -91,7 +93,7 @@ var admissionOpts = optsByValue("outcome",
 	admissionInventoryUnavail,
 	admissionKeyReused, admissionSKUNotFound, admissionInsufficientStock, admissionPurchaseLimit,
 	admissionBacklogged, admissionQueueUnavailable, admissionArchiveUnavailable, admissionReadBusy,
-	admissionOutOfRange, admissionStoreNotFound,
+	admissionOutOfRange, admissionStoreNotFound, admissionCouponUnavailable,
 	admissionCanceled, admissionDeadlineExceeded, admissionUnavailable, admissionInternal,
 )
 
@@ -115,6 +117,7 @@ var admissionByReason = map[string]string{
 	errx.ReasonOrderLandingUnavailable: admissionLandingUnavailable,
 	errx.ReasonStockGateUnavailable:    admissionGateUnavailable,
 	errx.ReasonInventoryUnavailable:    admissionInventoryUnavail,
+	errx.ReasonCouponUnavailable:       admissionCouponUnavailable,
 	errx.ReasonIdempotencyKeyReused:    admissionKeyReused,
 	errx.ReasonSKUNotFound:             admissionSKUNotFound,
 	errx.ReasonInsufficientStock:       admissionInsufficientStock,
@@ -178,6 +181,8 @@ const (
 	persistPendingPayment = "pending_payment"
 	// persistReserveRejected：本次预占被库存拒绝，订单置为失败。
 	persistReserveRejected = "reserve_rejected"
+	// persistCouponRejected：预占成功，但券不能用（或者券服务不可用），订单置为失败。
+	persistCouponRejected = "coupon_rejected"
 	// persistExpired：落库时支付时限已过，不预占直接置为失败。
 	persistExpired = "expired"
 	// persistTooOld：订单号老到可能已经归档，消息被丢弃。
@@ -191,7 +196,7 @@ const (
 )
 
 var persistOpts = optsByValue("outcome",
-	persistPendingPayment, persistReserveRejected, persistExpired, persistTooOld,
+	persistPendingPayment, persistReserveRejected, persistCouponRejected, persistExpired, persistTooOld,
 	persistHoldMissing, persistReplayDropped, persistAlreadyProcessed,
 )
 

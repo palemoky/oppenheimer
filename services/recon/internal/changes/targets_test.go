@@ -100,6 +100,8 @@ func (o ord) img() map[string]*cdcv1.Value {
 		"payment_id": cdcNullableInt(o.paymentID), "fail_reason": cdcNullableStr(o.failReason),
 		"expire_at": cdcStr(o.expireAt), "paid_at": cdcNullableStr(o.paidAt),
 		"created_at": cdcStr(o.createdAt), "updated_at": cdcStr(o.updatedAt),
+		// 测试里的订单都没有用券，派生端的这两列是默认值 0。
+		"user_coupon_id": cdcInt(0), "discount_amount": cdcInt(0),
 	}
 }
 
@@ -221,6 +223,9 @@ func orderOnlyColumnCases(want Verdict) []targetCase {
 		{name: "可空的字符列非 NULL 对 NULL", image: func(_ *ord, img map[string]*cdcv1.Value) { img["fail_reason"] = cdcStr("NO_STOCK") }, want: want, detail: "fail_reason"},
 		{name: "商家列不同", derived: func(o *ord) { o.merchant = 0 }, want: want, detail: "merchant_id"},
 		{name: "更新时间不同", derived: func(o *ord) { o.updatedAt = "2026-06-01 12:05:01.123456" }, want: want, detail: "updated_at"},
+		// 阶段 8 加的两列。商家索引里没有它们，所以只放在这里。
+		{name: "优惠不同", image: func(_ *ord, img map[string]*cdcv1.Value) { img["discount_amount"] = cdcInt(5) }, want: want, detail: "discount_amount"},
+		{name: "券号不同", image: func(_ *ord, img map[string]*cdcv1.Value) { img["user_coupon_id"] = cdcInt(7001) }, want: want, detail: "user_coupon_id"},
 	}
 }
 

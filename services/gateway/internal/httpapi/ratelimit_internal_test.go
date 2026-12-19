@@ -223,7 +223,7 @@ func TestHopTimeoutMatchesEnvoy(t *testing.T) {
 		t.Errorf("DownstreamHopTimeout %v must be shorter than DefaultCallTimeout %v", DownstreamHopTimeout, DefaultCallTimeout)
 	}
 	// gateway 的边车只有出站监听，每个下游一个。
-	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true}
+	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true, "to_coupon": true}
 	for _, l := range doc.StaticResources.Listeners {
 		if !want[l.Name] {
 			t.Errorf("unexpected listener %q; update this test if the gateway got a new downstream", l.Name)
@@ -586,11 +586,11 @@ func meshEdgeRoute(t *testing.T, path string, routes []meshRoute, caller string)
 	return meshRoute{}, false
 }
 
-// TestHopTimeoutMatchesMesh：gateway 到四个下游的 VirtualService 路由都存在，timeout 等于 DownstreamHopBudget、不重试；
+// TestHopTimeoutMatchesMesh：gateway 到五个下游的 VirtualService 路由都存在，timeout 等于 DownstreamHopBudget、不重试；
 // 并且每个文件里的每条路由都有 timeout 和 retries.attempts: 0，没有 match 的兜底路由在最后
 // （Istio 取第一条匹配的，兜底放前面会吃掉后面所有的路由）。
 func TestHopTimeoutMatchesMesh(t *testing.T) {
-	for _, callee := range []string{"order", "inventory", "payment", "orderindex"} {
+	for _, callee := range []string{"order", "inventory", "payment", "orderindex", "coupon"} {
 		t.Run(callee, func(t *testing.T) {
 			path := "../../../../deploy/cluster/mesh/" + callee + ".yaml"
 			routes := meshRoutes(t, path)

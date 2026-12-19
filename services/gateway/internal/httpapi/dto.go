@@ -44,13 +44,38 @@ func toOrder(o *orderv1.Order) oas.Order {
 			SkuId:     oas.ID(it.GetSkuId()),
 			Quantity:  it.GetQuantity(),
 			UnitPrice: toMoney(it.GetUnitPrice()),
+			Discount:  optMoney(it.GetDiscount()),
 		})
 	}
 	if o.GetPayTime() != nil {
 		t := utc(o.GetPayTime())
 		d.PayTime = &t
 	}
+	// 没有用券的订单和以前一样，没有这两个字段。
+	d.UserCouponId = optID(o.GetUserCouponId())
+	d.Discount = optMoney(o.GetDiscount())
+	if r := o.GetFailReason(); r != "" {
+		d.FailReason = &r
+	}
 	return d
+}
+
+// optMoney 把可以没有的金额转成对外的可选字段：下游没给时不出现。
+func optMoney(m *commonv1.Money) *oas.Money {
+	if m == nil {
+		return nil
+	}
+	v := toMoney(m)
+	return &v
+}
+
+// optID 把可以没有的 ID 转成对外的可选字段：0 表示没有。
+func optID(id int64) *oas.ID {
+	if id <= 0 {
+		return nil
+	}
+	v := oas.ID(id)
+	return &v
 }
 
 func toPayment(p *paymentv1.Payment) oas.Payment {
