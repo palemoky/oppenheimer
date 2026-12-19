@@ -183,7 +183,7 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 - 第一次跑 `make test` 时有一个包失败，输出被截掉了没有看到是哪个，原样重跑全过。和这次的改动（原因码常量换了个包、span 的辅助函数换了个包）看不出关系，像是 `PROGRESS.md` 里登记过的偶发失败之一，但**没有证据**。再遇到时把完整输出留下来。
 - 设计 10b 第 9 节的八条主人都按建议定了。
 - 之后：gateway 的两个只读路由做完（`GET /api/v1/stores/nearby`、`GET /api/v1/stores/{store_id}/deliverable`）。`deploy/envoy/gateway.yaml` 多一条到 location 的出站（15085，3 秒），compose 的 `envoy-gateway` 多发布这个端口（**容器要重建才生效**：`make up` 一次）；`scripts/run-local.sh` 多起 location。`make lint test MODULES=$PWD/services/gateway`、`make envoy-validate` 通过。
-- 没配 `LOCATION_ADDR` 时：gateway 启动时把 `nearby_stores`、`delivery_check_query` 两个开关关上（`/degrade` 里看得到，请求在限流之前被挡），handler 里另有兜底。`main.go` 里这几行没有单独的测试。
+- 没配 `LOCATION_ADDR` 时：gateway 启动时把 `nearby_stores`、`delivery_check_query` 两个开关关上（`/degrade` 里看得到，请求在限流之前被挡），handler 里另有兜底。2026-12-19 起用 `degrade.Set.Absent` 关：开关同样是关的，但 `degrade.switch.off` 报 0，`DegradeSwitchLeftOff` 不为没部署的功能响（那天集群上 9 条一起响了）。`main.go` 里这几行没有单独的测试。
 - **留下没做的**：
   - `scripts/e2e*`、`chaos.sh`、`bench.sh`、`fault.sh` 都 source `scripts/lib/sidecar.sh`，那里的 gateway 现在带着 `LOCATION_ADDR` 但没有人起 location：门店的两个接口在那些环境里答 503 `UNAVAILABLE`，别的接口不受影响。e2e 起 location、加门店的用例放在“端到端测试”那一项。
   - 两个接口沿用全局的 `X-User-Id`（和 `getStock` 一样）。附近的门店该不该允许不带用户号，没有定。
