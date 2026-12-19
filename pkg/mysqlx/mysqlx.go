@@ -21,7 +21,6 @@ import (
 	"github.com/XSAM/otelsql"
 	"github.com/go-sql-driver/mysql"
 	"github.com/pressly/goose/v3"
-	"github.com/pressly/goose/v3/lock"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -365,18 +364,35 @@ func RenderMigrations(fsys fs.FS, dir string, data any) (fs.FS, error) {
 	return out, nil
 }
 
-func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, lockTimeout time.Duration) error {
-	provider, err := goose.NewProvider(goose.DialectMySQL, db, fsys,
-		goose.WithSlog(slog.New(slog.DiscardHandler)),
-		goose.WithSessionLocker(getLockLocker{timeout: lockTimeout}),
-	)
+func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, lockTimeout time.Duration) (err error) {
+	provider, err := goose.NewProvider(goose.DialectMySQL, db, fsys, goose.WithSlog(slog.New(slog.DiscardHandler)))
 	if err != nil {
 		return fmt.Errorf("mysqlx: new migration provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("mysqlx: migrate up: %w", err)
+	// 锁拿在 provider.Up 的外面，不交给 goose（WithSessionLocker）：goose v3.30.0 的 Up 先不加锁地查一次
+	// “有没有没应用的版本”，这一步会建版本表再插入 0 号版本。MySQL 的 DDL 隐式提交，两步之间表是空的；
+	// 另一个实例这时拿着锁读到空表，就报 missing zero version migration。几个副本同时在空库上启动时会撞上。
+	// 锁包住整个 Up，建版本表也在锁里。
+	//
+	// 代价是锁和迁移不在同一条连接上：这里占一条，goose 另取一条。所以连接池至少要两条连接。
+	if n := db.Stats().MaxOpenConnections; n == 1 {
+		return errors.New("mysqlx: migrate needs a pool of at least 2 connections: one holds the migration lock")
 	}
-	return nil
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("mysqlx: connection for the migration lock: %w", err)
+	}
+	defer func() { err = errors.Join(err, conn.Close()) }()
+	l := getLockLocker{timeout: lockTimeout}
+	if err := l.Lock(ctx, conn); err != nil {
+		return err
+	}
+	_, upErr := provider.Up(ctx)
+	if upErr != nil {
+		upErr = fmt.Errorf("mysqlx: migrate up: %w", upErr)
+	}
+	// ctx 可能已经取消，锁仍然要放。放不掉（这条连接中途断了）说明迁移期间的互斥可能没有成立，要报出来。
+	return errors.Join(upErr, l.Unlock(context.WithoutCancel(ctx), conn))
 }
 
 // migrationLockTimeout 是等待迁移锁的上限。正常的迁移几秒内做完；等这么久还拿不到，
@@ -386,18 +402,16 @@ const migrationLockTimeout = 60 * time.Second
 // ErrMigrationLockTimeout 表示在时限内没有拿到迁移锁。
 var ErrMigrationLockTimeout = errors.New("mysqlx: timed out waiting for migration lock")
 
-// getLockLocker 用 MySQL 的 GET_LOCK 实现 goose 的 SessionLocker。goose v3.30.0 只为 MySQL 提供了
+// getLockLocker 用 MySQL 的 GET_LOCK 做迁移锁。goose v3.30.0 只为 MySQL 提供了
 // 基于表和租约的 Locker，需要额外的锁表和心跳；GET_LOCK 是会话级的，连接断开（包括进程被杀）
-// 时服务端自动释放，不会留下需要人工清理的死锁。goose 拿锁和执行迁移用的是同一条连接。
+// 时服务端自动释放，不会留下需要人工清理的死锁。
 //
 // GET_LOCK 的等待时间只能精确到秒，不足一秒按一秒算。
 type getLockLocker struct {
 	timeout time.Duration
 }
 
-var _ lock.SessionLocker = getLockLocker{}
-
-func (l getLockLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
+func (l getLockLocker) Lock(ctx context.Context, conn *sql.Conn) error {
 	name, err := migrationLockName(ctx, conn)
 	if err != nil {
 		return err
@@ -426,7 +440,7 @@ func (l getLockLocker) SessionLock(ctx context.Context, conn *sql.Conn) error {
 // lockWaitChunk 是等迁移锁时每一次 GET_LOCK 的秒数，要明显小于连接的读超时。
 const lockWaitChunk = 5
 
-func (getLockLocker) SessionUnlock(ctx context.Context, conn *sql.Conn) error {
+func (getLockLocker) Unlock(ctx context.Context, conn *sql.Conn) error {
 	name, err := migrationLockName(ctx, conn)
 	if err != nil {
 		return err
