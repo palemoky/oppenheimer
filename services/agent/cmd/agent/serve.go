@@ -231,6 +231,7 @@ func serve(ctx context.Context, cfg serveConfig, logger *slog.Logger) error {
 		logger: logger,
 		store:  store,
 		budget: budget,
+		mcp:    mcpHandler(newMCPServer(tools, briefFn, logger)),
 		runner: &loop.Runner{
 			LLM:    client,
 			Tools:  tools,
@@ -542,6 +543,8 @@ type app struct {
 	budget     *trigger.DailyBudget
 	runner     *loop.Runner
 	dispatcher *trigger.Dispatcher
+	// mcp 是 /mcp 上的入口（设计 6c），nil 时不挂。
+	mcp http.Handler
 }
 
 func (a *app) mux() *http.ServeMux {
@@ -551,6 +554,9 @@ func (a *app) mux() *http.ServeMux {
 	mux.HandleFunc("GET /runs", a.handleRuns)
 	mux.HandleFunc("GET /runs/{id}/{file...}", a.handleRunFile)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	if a.mcp != nil {
+		mux.Handle("/mcp", a.mcp)
+	}
 	return mux
 }
 

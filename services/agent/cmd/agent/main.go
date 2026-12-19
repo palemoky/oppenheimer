@@ -21,6 +21,7 @@ commands:
   ask      ask a running agent a question and print its report
   replay   print a recorded run step by step
   tool     call one tool by hand and print what the model would see
+  mcp      serve the read-only tools to an MCP client on stdin/stdout
   eval     run evaluation contestants locally (agent eval help)
 `
 
@@ -42,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return replayCmd(args[1:], stdout, stderr)
 	case "tool":
 		return toolCmd(args[1:], stdout, stderr)
+	case "mcp":
+		return mcpCmd(args[1:], os.Stdin, stdout, stderr)
 	case "eval":
 		return evalCmd(args[1:], stdout, stderr)
 	case "-h", "--help", "help":

@@ -14,20 +14,20 @@
 | | |
 |---|---|
 | 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，最终配置定了 O），留出集 12-19 跑完（O 18/24、A 11/24）**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6b-deploy-o`（2026-12-19 从 `main` 开的），PR 开着、没有合并；PR #32（`phase-6b-holdout`）已经合进 `main`。提交时只 add 自己的文件 |
+| 分支 | `phase-6c-mcp`（2026-12-19 从 `main` 开的，没有提交）；PR #32、#33 已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集 |
-| 没做的 | 6a 留下的主人抽查判分器（推后）；6c 的 MCP server（下一个）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
+| 没做的 | 6a 留下的主人抽查判分器（推后）；6c 的 MCP server（代码写完，没有提交和部署）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 07:00 UTC。留出集做完并合进了 `main`（PR #32）；线上的 Agent 换成了最终配置 O（镜像 `a2e5db3`），验证过了，提交并推送了。**
+**写于 2026-12-19 约 07:30 UTC。留出集和“线上换成 O”都合进了 `main`（PR #32、#33）；6c 的 MCP server 代码写完、本机验过，没有提交，没有部署。**
 
-- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比它在开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
-- **线上换成 O**（计划文件“线上的 Agent 换成最终配置 O”那一项，取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)）：`serve` 接上了概况、轮数提示、运维备注，提示词换成 v3，清单加了 Tempo、Istio、MySQL、`podstat`。06:40 UTC 部署，问了两次验证：备注带上了、概况 6 节、五种新工具都通，内存最高约 20 MiB。
-- 验证是在工作区构建的镜像上做的；提交之后用 `a2e5db3` 再部署了一次（同一份代码，只看了 Pod 起来、工具数对）。
-- **提交**：分支 `phase-6b-deploy-o`（从 `main` 开的），`a2e5db3` 和它后面的文档提交，推送并开了 PR，**没有合并，等主人说**。agent 模块的 `make lint test` 过了，仓库全量的靠 CI。
-- Agent 的 webhook 仍然关着。
+- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
+- **线上的 Agent 是最终配置 O**（镜像 `a2e5db3`，取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)）：概况、轮数提示、运维备注、提示词 v3、Tempo、Istio、MySQL、`podstat`。
+- **MCP server**（[设计 6c](design/6c-mcp-server.md)，[ADR-0065](adr/0065-mcp-server-thin-adapter.md)，主人定了六件事都按建议）：适配层 `services/agent/internal/mcpserver`，`serve` 多了 `/mcp`（无状态的 Streamable HTTP），另有 `agent mcp`（stdio）。agent 模块的 `make lint test` 过了；本机用 `agent mcp` 对着集群的 Prometheus 走了初始化、列工具、调 `prom_alerts`。实现时定下的在设计 8.1。
+- **没有提交**：分支 `phase-6c-mcp`（从 `main` 开的）。新文件：`services/agent/internal/mcpserver/`、`services/agent/cmd/agent/mcp.go`、设计 6c、ADR-0065。改了：`services/agent/cmd/agent/{main.go,serve.go,serve_test.go}`、`services/agent/go.{mod,sum}`、`go.work.sum`、`docs/adr/README.md`、`docs/infra/versions.md`、计划文件、本文件、`docs/progress/phase-6.md`。
+- **没有部署**：集群里的 Agent 还没有 `/mcp`。Agent 的 webhook 仍然关着。
 
 ## 等主人定的
 
@@ -35,6 +35,7 @@
 
 主人已经定了的：
 
+- 12-19：合并 PR #33；MCP server 的设计第 8 节六件事都按建议（集群里的 `/mcp` 为主加本机 stdio；工具原样暴露加 `system_overview`；不加鉴权；仍然藏着 `chaos-mesh`；并发 4；官方 Go SDK v1.9.1 加 ADR）。
 - 12-19：合并 PR #32；接下来的顺序是线上的 Agent 换成 O、做成 MCP server、转阶段 8。
 - 12-19：跳过判分的抽查直接跑留出集，当天跑；文档里阶段的状态更新（`ROADMAP.md`）。
 - 12-19：检索暂时不再评（花时间又花钱），代码留着不启用；判分的抽查暂时不做；**合并 PR #31**（合了，见“当前状态”）。
@@ -59,13 +60,12 @@
 
 ## 下一步
 
-主人 12-19 定的顺序：线上换成 O → 做成 MCP server（6c）→ 转阶段 8。
+主人 12-19 定的顺序：线上换成 O（做完）→ 做成 MCP server（6c，进行中）→ 转阶段 8。
 
-1. **收尾“线上换成 O”**：看 PR 的 CI，主人说合并就合并；合并后新的工作从 `main` 开新分支。
-2. **6c 的 MCP server**：把诊断工具做成 MCP server，让 Claude Code 等客户端直接用。动工前先查 MCP 的最新规范和 Go SDK 的文档，不凭记忆；先写设计给主人看（传输方式、暴露哪些工具、只读的边界和鉴权、和 `serve` 共用工具登记的代码）。
-3. 阶段 8（优惠券）：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始。
-4. 留出集带出来、没有排进去的两件：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景排在影响大的场景后面会看到它的尾巴，以后排次序时对照放最前。
-5. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
+1. **MCP server 收尾**（计划文件 6c 那一项下面两个没勾的）：主人说提交就提交（只 add 上一节列的文件）、推送、开 PR，等 CI 派给 Haiku；**部署要先问主人**（只换 Agent 的镜像，回退用 `AGENT_IMAGE_TAG=a2e5db3`）；部署后端口转发 `kubectl -n monitoring port-forward svc/agent 18080:8080`，在 Claude Code 里接上 `http://127.0.0.1:18080/mcp`（加 server 的命令和 `.mcp.json` 的写法对着 Claude Code 的文档核对，不凭记忆），列工具、答一个巡检问题，看 Agent 的日志和 `agent.mcp.calls`。接法写进 runbook。
+2. 阶段 8（优惠券）：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始。
+3. 留出集带出来、没有排进去的两件：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景排在影响大的场景后面会看到它的尾巴，以后排次序时对照放最前。
+4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
 ## 集群现在
 
