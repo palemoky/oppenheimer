@@ -1,0 +1,21 @@
+# coupon 服务（设计文档 8a）。release 名 coupon。
+replicas: 2   # 节点号各自从库里租（ADR-0028）
+ports: {http: 8088, grpc: 9088}
+# 资源先照 payment 的数（同样是“一个库、一个消费者、请求量跟着下单走”）：还没有压测过，8b 的抢券压测之后按实测重定。
+# 边车用网格的默认值 50m。
+resources: {cpu: 100m, memoryRequestMi: 64, memoryLimitMi: 512}
+
+config:
+  # mutex、block 剖析的采样（和其余服务一样常开；起步值和开销的对照见设计 4b 第 8 节、chart 的 values 注释）。
+  DEBUG_MUTEX_FRACTION: "100"
+  DEBUG_BLOCK_RATE: "1ms"
+  # 消费 order.events：已支付核销、取消和关单和失败释放（设计文档 8a 第 6 节）。
+  KAFKA_BROKERS: kafka-kafka-bootstrap.kafka.svc:9092
+
+# 库在共享实例上，和 inventory_db、payment_db 一起（deploy/cluster/mysql/mysql-main.yaml 的 databases）。
+secretEnv:
+  - {name: MYSQL_MAIN_PASSWORD, key: main-app-password}
+expandEnv:
+  - name: MYSQL_DSN
+    value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db"
+  # 不设 WORKER_ID：节点号启动时从自己的库里租（ADR-0028），每个副本各一个。

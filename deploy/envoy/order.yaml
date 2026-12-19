@@ -155,9 +155,9 @@ static_resources:
                           route:
                             cluster: to_coupon
                             # 这一跳的预算，也是慢下游能被摘除的唯一途径。和 Go 代码里的 couponHopBudget 一致。
-                            # Lock 在落库的消费者里调用，没有用户在等，按“区分慢和坏”定；它排在 Reserve（3 秒）后面，
-                            # 两跳加上订单库的事务要在处理一条消息的时限（10 秒）之内，所以取 2 秒。
-                            timeout: 2s
+                            # Lock 在落库的消费者里调用，没有用户在等，按“区分慢和坏”定。必须比 coupon 访问自己的库的
+                            # 时限（2 秒）长；它排在 Reserve（3 秒）后面，两跳加上订单库的事务要在处理一条消息的时限（10 秒）之内。
+                            timeout: 3s
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:

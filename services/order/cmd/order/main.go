@@ -190,13 +190,17 @@ const (
 	locationHopTimeout = locationHopBudget + grpcx.SidecarMargin
 )
 
-// couponHopBudget 是 order 调 coupon 这一跳的预算（deploy/envoy/order.yaml 的 to_coupon 出站路由的 timeout），
-// 有测试核对。这一跳只有“带券的订单落库、预占成功之后锁券”（设计文档 8a 第 5 节），在落库的消费者里、
-// 没有用户在等，和 Reserve 一样按“区分慢和坏”定：Lock 要提交一个事务。取 2 秒而不是 Reserve 的 3 秒，
-// 因为它排在 Reserve 后面：两跳加上落库的订单库事务要在消费者处理一条消息的时限（service.DefaultEventTimeout）
+// couponHopBudget 是 order 调 coupon 这一跳的预算（deploy/envoy/order.yaml 的 to_coupon 出站路由、
+// 集群上 deploy/cluster/mesh/coupon.yaml 的 from-order 路由的 timeout），有测试核对。这一跳只有“带券的订单落库、
+// 预占成功之后锁券”（设计文档 8a 第 5 节），在落库的消费者里、没有用户在等，和 Reserve 一样按“区分慢和坏”定：
+// Lock 要提交一个事务。
+//
+// 3 秒，下限是 coupon 访问自己的库的时限（2 秒，ADR-0047）：路由的超时必须比它长，库挂住时 coupon 才来得及
+// 自己答出降级错误，而不是被边车截断、算成 coupon 的 5xx 被摘除（coupon 那边有测试核对每一条路由）。
+// 上限是它排在 Reserve 后面：两跳加上落库的订单库事务要在消费者处理一条消息的时限（service.DefaultEventTimeout）
 // 之内，有测试核对。超时按“结果未知”处理，由消费者重试；连续失败几次之后带券的订单不再等它（service 的 lockCoupon）。
 const (
-	couponHopBudget  = 2 * time.Second
+	couponHopBudget  = 3 * time.Second
 	couponHopTimeout = couponHopBudget + grpcx.SidecarMargin
 )
 

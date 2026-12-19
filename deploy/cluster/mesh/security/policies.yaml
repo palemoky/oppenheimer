@@ -73,3 +73,18 @@ spec:
     - from:
         - source:
             principals: [cluster.local/ns/__NS__/sa/gateway]
+---
+# coupon：gateway（领券、“我的券”）和 order（落库时锁券）。对账的修复（recon -repair 重放核销和释放）不在名单里：
+# 它不常驻、不在网格里，要用时从操作端 kubectl port-forward 到 coupon 的 Pod（不经过边车）。
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: coupon-callers
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: coupon}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/__NS__/sa/gateway, cluster.local/ns/__NS__/sa/order]

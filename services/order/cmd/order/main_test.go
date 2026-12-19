@@ -151,6 +151,17 @@ func TestCouponHopTimeoutMatchesEnvoy(t *testing.T) {
 	checkHopConstants(t)
 }
 
+// 集群上 coupon 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 couponHopBudget。
+func TestCouponHopTimeoutMatchesMesh(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(repoRoot(t), "deploy", "cluster", "mesh", "coupon.yaml")
+	routes := meshRoutes(t, path)
+	if i, ok := meshEdgeRoute(t, path, routes, "order", ""); ok {
+		checkMeshRoute(t, path, routes[i], couponHopBudget)
+	}
+	checkHopConstants(t)
+}
+
 // order 调 location（受理带配送的订单之前校验配送范围，设计文档 10b 第 4 节）的按跳时限和 Envoy 上 to_location
 // 唯一的一条出站路由是同样的数。
 func TestLocationHopTimeoutMatchesEnvoy(t *testing.T) {

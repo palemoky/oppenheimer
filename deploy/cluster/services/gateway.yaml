@@ -31,6 +31,8 @@ config:
   INVENTORY_ADDR: inventory:9082
   PAYMENT_ADDR: payment:9083
   ORDERINDEX_ADDR: orderindex:9084
+  # 领券和“我的券”（设计文档 8a）。没配时这两个接口答 503 FEATURE_DISABLED，下单不受影响。
+  COUPON_ADDR: coupon:9088
   RATE_LIMIT_REDIS_ADDR: cluster://redis-cache.redis.svc:6379
   # 入口的 Envoy 会在 X-Forwarded-For 里追加客户端地址。入口 Pod 的地址不固定，先信整个 Pod 网段；
   # 任何 Pod 都能伪造这个头的问题留给 2d 的 NetworkPolicy（设计文档 7.5）。
