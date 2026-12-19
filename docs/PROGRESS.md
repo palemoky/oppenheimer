@@ -13,29 +13,32 @@
 
 | | |
 |---|---|
-| 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，最终配置定了 O），留出集 12-19 跑完（O 18/24、A 11/24）**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6c-mcp`（2026-12-19 从 `main` 开的），PR #34 开着、没有合并；PR #32、#33 已经合进 `main`。提交时只 add 自己的文件 |
-| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集；线上换成最终配置；6c 的 MCP server |
-| 没做的 | 6a 留下的主人抽查判分器（推后）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
+| 阶段 | **8（优惠券），8a 在做**：接口定义、gateway、券服务本身做完（测试和本机冒烟通过）；**order 还没接**，所以带券下单还走不通（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 分支 | `phase-8-coupon`（2026-12-19 从 `main` 开的）；PR #32、#33、#34 已经合进 `main`。提交时只 add 自己的文件 |
+| 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
+| 没做的 | 8a 剩下的：order 接入、边车到 coupon 的路由、对账、e2e、部署；8b 全部。阶段 6 的可选项见“下一步”第 3 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 08:00 UTC。留出集、线上换成 O、MCP server 都做完了；阶段 6 主人排的三件事到此做完，下一个是阶段 8。**
+**写于 2026-12-19 约 08:30 UTC。阶段 6 主人排的三件事做完并合进了 `main`；阶段 8（优惠券）写了设计和细化的计划，等主人定，还没有写代码。**
 
-- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
-- **线上的 Agent 是最终配置 O，并且带 `/mcp`**（镜像 `fb4c21b`）。取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)。
-- **MCP server**（[设计 6c](design/6c-mcp-server.md)、[ADR-0065](adr/0065-mcp-server-thin-adapter.md)）：只读工具原样开放给 MCP 客户端，另加 `system_overview`；集群里是 Agent 的 `/mcp`，本机另有 `agent mcp`（stdio）。部署后经端口转发验了保护（405、403）、15 个工具、错误在结果里、`chaos-mesh` 藏着；在 Claude Code 里实际接了一次并答了一个巡检问题。怎么用在设计 8.2。
-- **本机的 Claude Code 里加了这个 server**（`oppenheimer`，local 范围，写在 `~/.claude.json`）。要用时先开端口转发：`kubectl -n monitoring port-forward svc/agent 18080:8080`。
-- **提交**：分支 `phase-6c-mcp`，`fb4c21b` 和它后面的文档提交，PR #34 开着，**没有合并，等主人说**。agent 模块的 `make lint test` 过了，仓库全量的靠 CI。
-- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`（镜像里没有构建信息里的提交号），没有改。Agent 的 webhook 仍然关着。
+- **阶段 6**：留出集（O 18/24、基线 11/24，结果在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面）、线上换成最终配置 O、MCP server（[设计 6c](design/6c-mcp-server.md)、ADR-0065）都做完了，PR #32、#33、#34 合进了 `main`。线上的 Agent 是 `fb4c21b`，带 `/mcp`。本机的 Claude Code 里加了 MCP server `oppenheimer`（local 范围），用之前先开端口转发 `kubectl -n monitoring port-forward svc/agent 18080:8080`。
+- **阶段 8**：[设计 8a](design/8a-coupon.md) 主人 12-19 确认了，取舍在 [ADR-0066](adr/0066-coupon-as-third-resource.md)。计划文件 [phase-8-coupon.md](plan/phase-8-coupon.md) 分成 8a（单券的整条链路）和 8b，每一项下面记着做了什么、没做什么、和设计不一样的地方。8a 到现在：
+  - 做完：proto 和 OpenAPI、gateway 的两个接口、金额计算与分摊、数据模型、`services/coupon` 整个服务（领券、“我的券”、锁定、核销、释放、订单事件的消费者、建模板和批次的子命令），并发测试和本机冒烟通过。
+  - 没做：order 接入（最要紧的一项）、本机边车里到 coupon 的路由、对账、e2e、部署。
+- **order 还不认识券**：下单请求里的 `user_coupon_id` 现在被 order 忽略（proto 字段加了，order 的代码没动）。在 order 接入之前不要部署 gateway 的这一版。
+- **提交并推送了**（12-19）：分支 `phase-8-coupon`（从 `main` 开的），三个提交（设计和计划、接口定义和 gateway、券服务），还没开 PR。`go work sync` 会顺手改 `services/gateway/go.mod`，和这件事无关，不要带进提交。本机的 compose 可能还起着（`make up-core`），`coupon_db` 里有冒烟留下的一个模板、一个批次、两张券。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。
 
 ## 等主人定的
 
-1. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了，不挡留出集；做了之后回头看留出集的结论要不要改。
+1. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-19：阶段 8 的设计第 11 节八件事都按建议（[设计 8a](design/8a-coupon.md)、ADR-0066）。
+- 12-19：合并 PR #34，开始阶段 8。
 - 12-19：MCP server 提交、推送、开 PR，并部署到集群。
 - 12-19：合并 PR #33；MCP server 的设计第 8 节六件事都按建议（集群里的 `/mcp` 为主加本机 stdio；工具原样暴露加 `system_overview`；不加鉴权；仍然藏着 `chaos-mesh`；并发 4；官方 Go SDK v1.9.1 加 ADR）。
 - 12-19：合并 PR #32；接下来的顺序是线上的 Agent 换成 O、做成 MCP server、转阶段 8。
@@ -43,29 +46,18 @@
 - 12-19：检索暂时不再评（花时间又花钱），代码留着不启用；判分的抽查暂时不做；**合并 PR #31**（合了，见“当前状态”）。
 - 12-18：**最终配置定 O**（F 加新观测），留出集跑 A 和 O；`s006` 改场景后跑验证（做了，过了）；检索先读完 S 没命中的 13 份再定（读完了）。
 - 12-18：R3 剩下的 5 个场景 12-18 补跑，写进同一轮 `r3-v1`；稳态检查没过时等 2 分钟重试、最多 3 次（都做了）。
-- 12-16：部署 `podstat`；R3 12-17 UTC 09:30 起压测、10:00 开始注入，期间暂停三个备份的 CronJob。
-- 12-16：“补观测”的四件事都按建议（[设计](design/6b-pod-stats.md)第 10 节）：自己写 `podstat`；不报进程名；R3 跑 F、S、O、B 四个变体；R3 之前不配告警。
-- 12-16：接入检索这一批提交并推送；R3 除了检索放“补观测”（按进程的内存、TCP 重传），先写设计给主人看，模型分层往后放。
-- 12-16：接入检索的四件事都按建议（[设计](design/6b-knowledge-tool.md)第 8 节）：评测语料用 2026-11-24 的快照；只引用文档的证据由程序打回；不单独跑 R3，和下一批改动合成一轮；进最终配置的三个条件。
-- 12-16：R2 的文档提交并推送；3 个卡住的占用清掉；留出集把 A 和 F 放进同一轮，跑之前主人抽查 12 份判分；`mysql_inspect` 改成也接受 Pod 名，提交并推送。
-- 12-15：R2 当晚跑（不等 12-16）；Kafka 的 `offsets.retention.minutes` 不调；开机恢复的文档提交并推送。
-- 12-07：R1 的文档提交并推送；R1 的记录备份到 NAS；**可以给三组 MySQL 加只读账号**（做 MySQL 只读工具时用，具体做法动手前登记在计划文件里）；开始做 Tempo；Tempo 的空块挪走并补告警；Tempo 那一批提交并推送；做 Istio 的类型，验收后下发 ClusterRole；Istio 那一批提交并推送；做 MySQL 只读工具；MySQL 那一批提交并推送；做提示词 v3 和 R2 的设计；R2 的强模型三个选项里选了“这一轮不放模型这一维”，提交并推送后按计划跑 R2；**现在关机、停掉 R2、做手册的第 1 到 4 步、提交并推送**。
-- NAS 在集群开着的时候一直开着（12-07 问过：镜像仓库的存储一直挂着它，备份和 etcd 快照同步每天三个时段要用；要省电用硬盘休眠，不用定时关机）。这是给的建议，主人没有回话说照不照做。
-- 同意跑 R1；改动提交并开 PR；R1 12-06 当天一口气跑，期间暂停备份的定时任务（都是 12-06）。
-- 设计 6b 第 7 节的八件事都按建议（12-06）：先修评测再改 Agent、运维备注算数、场景之间加闸、R1 的四个变体、主要看 K 对 A 的成对检验、加“没有故障”的对照、更强的主模型放到 R2、计划照新的次序重排。
-- 判分器的抽查推后到 6b 跑留出集之前，6b 先开始（12-06，记在计划变更里）。
-- 停机超过 binlog 保留期不改配置、不加告警，照手册手工处理（12-06）：[runbooks/planned-shutdown.md](runbooks/planned-shutdown.md)，12-07、12-15 照着做过一遍。
-- 6a 的九项（12-03，设计第 2 节）：参照标注主会话标、主人只抽查已经知道答案的场景；判分用 `deepseek-flash`、只在低谷价调；参赛者是 Mac mini 上的本地进程。
-- 3c 留下的 A2 不做，A3 等下一次发压时顺带量；四条新告警不重验；`s028` 不进盲测；首选 leader 选举那两三秒不处理；DNS 的假地址在路由器上改（都是 12-03）。
-- 盲测暂时不做；清单里剩下的 24 项类别留给盲测。
-- 拐点以上比原来差先记着；入口 Envoy 的替身差 5m 不专门去挤。
+- 12-16 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
 ## 下一步
 
-主人 12-19 定的顺序：线上换成 O（做完）→ 做成 MCP server（做完）→ 转阶段 8。
-
-1. **PR #34**：看 CI，主人说合并就合并；合并后新的工作从 `main` 开新分支。
-2. **阶段 8（优惠券）**：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始；涉及资金的代码由 Fable 写或评审。动工前和主人确认范围。
+1. **order 接入**（计划文件 8a 里“order 接入”那一项；涉及金额和订单状态，由主会话写）。要做的：
+   - 订单表加列：`orders_S` 加 `user_coupon_id`、`discount_amount`，`order_items_S` 加 `discount_amount`，默认 0；归档库的两张表同样加；归档和 CDC 的列清单跟着改。
+   - 受理：请求摘要里算上券号；`order.submit` 的消息带券号；落库时把券号写进订单行。
+   - `advance`：`Reserve` 成功、算出各行金额之后，带券的订单调 `coupon.Lock`；券不能用（四个原因码）走 `failAdvance`；结果不明和 `Reserve` 的结果不明一样处理；`MarkReserved` 写应付（商品金额减优惠）、优惠、每行的分摊；order 核对返回的数自洽。
+   - 所有订单事件带 `user_coupon_id`（券服务靠它决定处理不处理）。
+   - `COUPON_ADDR` 可选（没配时带券的订单怎么办要定：建议受理时就拒绝，原因 `FEATURE_DISABLED`）；这一跳的时限写在 `deploy/envoy/order.yaml` 和进程里；本机的 `scripts/lib/sidecar.sh`、`deploy/envoy/gateway.yaml` 加到 coupon 的路由（照 `to_location` 的样子）。
+   - 之后是对账的两对一核对、e2e 的四条路径。
+2. 模型分工：order 的改动、金额计算和分摊、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。集群上的部署和订单表加列要另外登记、另外问。
 3. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
 4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
