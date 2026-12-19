@@ -14,20 +14,20 @@
 | | |
 |---|---|
 | 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，最终配置定了 O），留出集 12-19 跑完（O 18/24、A 11/24）**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | **PR #32（`phase-6b-holdout`）2026-12-19 合进 `main` 了**。新的工作从 `main` 开新分支；提交时只 add 自己的文件 |
+| 分支 | `phase-6b-deploy-o`（2026-12-19 从 `main` 开的，没有提交）；PR #32（`phase-6b-holdout`）已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集 |
-| 没做的 | 6a 留下的主人抽查判分器（推后）；Kafka 和 Redis 工具、模型分层、多 Agent 对比、6c（都不是验收必须的） |
+| 没做的 | 6a 留下的主人抽查判分器（推后）；6c 的 MCP server（下一个）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 05:30 UTC。留出集跑完、判分、汇总了；阶段 6 计划里必须做的到此做完。**
+**写于 2026-12-19 约 07:00 UTC。留出集做完并合进了 `main`（PR #32）；线上的 Agent 换成了最终配置 O，验证过了，代码还没有提交。**
 
-- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：8 个没见过的场景各 3 遍，O 18/24、A（基线）11/24；O 赢 4 个场景、平 4 个、没有输的，p 0.125（8 个场景能到的最小值）。对照 O 4/6、A 1/6。
-- **要打的折扣**：O 在开发集上是 56/60，留出集 75%，低了一截，弱在 app 类（`s012` 一次都没中）；判分每份一遍，主人的抽查没有做；O 的对照有 2 份把已经结束的事报成了结论。
-- **过程**：00:30 到 04:57 UTC，10 项都是 `recovered`、60 份报告、对账差异 0；压测停了，集群没有残留。诊断 2.31 美元，判分 0.10 美元。DeepSeek 前后都查过，没有换版本。记录备份在 NAS 的 `~/oppenheimer-backup/2026-12-19/`。
-- **提交**：都提交并推送了，PR #32（`phase-6b-holdout`）CI 全过，12-19 合进了 `main`。工作区是干净的。
-- 线上的 Agent 还是 `2ad4fab`，没有部署检索和新观测。
+- **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比它在开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
+- **线上换成 O**（计划文件“线上的 Agent 换成最终配置 O”那一项，取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)）：`serve` 接上了概况、轮数提示、运维备注，提示词换成 v3，清单加了 Tempo、Istio、MySQL、`podstat`。06:40 UTC 部署，问了两次验证：备注带上了、概况 6 节、五种新工具都通，内存最高约 20 MiB。
+- **线上现在跑的是没提交的工作区构建的镜像**（`agent:129f584-dirty-20261219063923`）。**提交之后要再跑一次 `scripts/cluster/monitoring.sh agent`**，换成以提交号为 tag 的镜像，然后勾掉计划里那一项、改“集群现在”的镜像一行。
+- **没有提交**：分支 `phase-6b-deploy-o`（从 `main` 开的）。改了 `services/agent/cmd/agent/{serve.go,serve_test.go,system.md}`、`deploy/cluster/monitoring/agent.yaml`、四份旧的变体清单（空的 `system_file` 改成 `system-v1.md`）、加了 `chaos/eval/variants/system-v1.md`、设计 6b、计划文件、本文件、`docs/progress/phase-6.md`。agent 模块的 `make lint test` 过了，仓库全量的没有跑。
+- Agent 的 webhook 仍然关着。
 
 ## 等主人定的
 
@@ -35,6 +35,7 @@
 
 主人已经定了的：
 
+- 12-19：合并 PR #32；接下来的顺序是线上的 Agent 换成 O、做成 MCP server、转阶段 8。
 - 12-19：跳过判分的抽查直接跑留出集，当天跑；文档里阶段的状态更新（`ROADMAP.md`）。
 - 12-19：检索暂时不再评（花时间又花钱），代码留着不启用；判分的抽查暂时不做；**合并 PR #31**（合了，见“当前状态”）。
 - 12-18：**最终配置定 O**（F 加新观测），留出集跑 A 和 O；`s006` 改场景后跑验证（做了，过了）；检索先读完 S 没命中的 13 份再定（读完了）。
@@ -58,11 +59,13 @@
 
 ## 下一步
 
-1. PR #32 合并了；新的工作从 `main` 开新分支。
-2. **问主人阶段 6 怎么收尾**：留出集做完了，计划里没勾的都不是验收必须的。候选：线上的 Agent 换成 O（带新观测的镜像）；Kafka、Redis 工具；模型分层；多 Agent 对比；6c（带确认的处置、MCP server）；或者就此收尾转别的阶段。
-3. 留出集带出来的两件可以做的事：app 类为什么弱（`s012` 6 份都是“部分”，读报告，带场景内容的写进 `chaos/eval/notes/`）；对照场景排在影响大的场景后面会看到它的尾巴（闸不等慢档的 SLO 告警），以后排次序时对照放最前。
-4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**），做了之后回头看留出集的结论要不要改。
-5. 盲测（推后）。主人要参加，**和主人说话时不要讲没揭晓的场景的内容**（留出集的 8 个也在池里）。
+主人 12-19 定的顺序：线上换成 O → 做成 MCP server（6c）→ 转阶段 8。
+
+1. **收尾“线上换成 O”**：主人说提交就提交这一批（只 add 上一节列的文件）、推送、开 PR，等 CI 派给 Haiku；提交后再部署一次换成干净的 tag，勾掉计划里那一项。
+2. **6c 的 MCP server**：把诊断工具做成 MCP server，让 Claude Code 等客户端直接用。动工前先查 MCP 的最新规范和 Go SDK 的文档，不凭记忆；先写设计给主人看（传输方式、暴露哪些工具、只读的边界和鉴权、和 `serve` 共用工具登记的代码）。
+3. 阶段 8（优惠券）：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始。
+4. 留出集带出来、没有排进去的两件：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景排在影响大的场景后面会看到它的尾巴，以后排次序时对照放最前。
+5. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
 ## 集群现在
 
@@ -70,7 +73,7 @@
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog。
-- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `2ad4fab`。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `129f584-dirty-20261219063923`（12-19 换成最终配置 O，工作区构建的，提交后要换成干净的 tag；回退用 `AGENT_IMAGE_TAG=2ad4fab scripts/cluster/monitoring.sh agent`）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
@@ -82,7 +85,7 @@
 - Tempo 的块列表修好后恢复了（12-07 约 02:30 UTC 看的）：块数从 1694 降到 52，轮询没有再出错，除 Watchdog 外没有告警在响。
 - Agent 的 ClusterRole `oppenheimer-agent-readonly` 12-07 多了 Istio 六种资源的只读。
 - 三组 MySQL 12-07 各多了一个只读账号 `agent`（只有 `PROCESS`、`REPLICATION CLIENT`、`performance_schema` 的 `SELECT`），Secret `monitoring/agent-mysql-auth`。
-- Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
+- Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测，12-19 起带概况、运维备注（ConfigMap 挂成卷）、Tempo、Istio、MySQL、`podstat`；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
 
 ## 阻塞项与待确认

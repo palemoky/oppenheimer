@@ -9,10 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/palemoky/oppenheimer/services/agent/internal/llm"
 	"github.com/palemoky/oppenheimer/services/agent/internal/loop"
@@ -320,4 +323,101 @@ func TestPeakHoursDeferAlertsAndGateAsk(t *testing.T) {
 		t.Errorf("ask off-peak = %d", code)
 	}
 	_ = a
+}
+
+// configMapDir 造一个和 kubelet 挂 ConfigMap 时一样的目录：数据在带时间戳的隐藏目录里，..data 指向它，每个键是指向 ..data/<键> 的符号链接。
+func configMapDir(t *testing.T, data map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	stamp := filepath.Join(dir, "..2026_12_19_00_00_00.1")
+	if err := os.Mkdir(stamp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(stamp), filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range data {
+		if err := os.WriteFile(filepath.Join(stamp, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..data", k), filepath.Join(dir, k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestReadOpsNotes(t *testing.T) {
+	t.Run("sorted by key, blank notes dropped, kubelet entries skipped", func(t *testing.T) {
+		dir := configMapDir(t, map[string]string{"steady-load": "k6 at 570 req/s\n", "backup": "  nightly backup 19:00 UTC", "empty": " \n"})
+		got, err := readOpsNotes(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "nightly backup 19:00 UTC\n\nk6 at 570 req/s"; got != want {
+			t.Errorf("notes = %q, want %q", got, want)
+		}
+	})
+	t.Run("no directory given or it does not exist", func(t *testing.T) {
+		for _, dir := range []string{"", filepath.Join(t.TempDir(), "missing")} {
+			if got, err := readOpsNotes(dir); err != nil || got != "" {
+				t.Errorf("readOpsNotes(%q) = %q, %v", dir, got, err)
+			}
+		}
+	})
+	t.Run("empty ConfigMap", func(t *testing.T) {
+		if got, err := readOpsNotes(configMapDir(t, nil)); err != nil || got != "" {
+			t.Errorf("notes = %q, %v", got, err)
+		}
+	})
+	t.Run("too long is cut", func(t *testing.T) {
+		got, err := readOpsNotes(configMapDir(t, map[string]string{"long": strings.Repeat("备注", maxOpsNotesBytes)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > maxOpsNotesBytes+40 || !strings.HasSuffix(got, "[operator notes truncated]") || !utf8.ValidString(got) {
+			t.Errorf("len = %d, valid = %v, tail = %q", len(got), utf8.ValidString(got), got[max(0, len(got)-40):])
+		}
+	})
+}
+
+// 运维备注接在问题后面交给模型，也记进运行记录的问题里；每次诊断现读，所以中途改了下一次就用上。
+func TestAskAppendsOpsNotes(t *testing.T) {
+	dir := t.TempDir()
+	_, model, srv := newTestApp(t, 20, func(a *app) { a.cfg.opsNotesDir = dir })
+	lastQuestion := func() string {
+		model.mu.Lock()
+		defer model.mu.Unlock()
+		return model.questions[len(model.questions)-1]
+	}
+	if _, err := ask(t.Context(), srv.URL, "is anything wrong?", false); err != nil {
+		t.Fatal(err)
+	}
+	if q := lastQuestion(); strings.Contains(q, "Operator notes") {
+		t.Errorf("no notes yet, but the question is %q", q)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "steady-load"), []byte("k6 at 570 req/s until 07:30 UTC"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := ask(t.Context(), srv.URL, "is anything wrong?", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := lastQuestion(); !strings.Contains(q, "Operator notes") || !strings.Contains(q, "k6 at 570 req/s until 07:30 UTC") {
+		t.Errorf("question given to the model = %q", q)
+	}
+	if !strings.Contains(reply.Report, "k6 at 570 req/s until 07:30 UTC") {
+		t.Errorf("the recorded question lacks the notes: %q", reply.Report)
+	}
+}
+
+// 线上编译进去的系统提示就是评测选出来的那一版：改提示词要先在评测里量过，再把两份一起换。
+func TestSystemPromptIsTheEvaluatedOne(t *testing.T) {
+	evaluated, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "chaos", "eval", "variants", "system-v3.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if systemPrompt != string(evaluated) {
+		t.Error("cmd/agent/system.md differs from chaos/eval/variants/system-v3.md")
+	}
 }

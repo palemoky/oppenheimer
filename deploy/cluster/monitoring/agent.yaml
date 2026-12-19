@@ -210,6 +210,25 @@ spec:
               value: http://kps-prometheus.monitoring:9090
             - name: LOKI_URL
               value: http://loki.monitoring:3100
+            # 下面五项是评测选出来的最终配置（O）比最小版本多的工具和背景，见设计 6b 的“线上换成最终配置”。
+            - name: TEMPO_URL
+              value: http://tempo.monitoring:3200
+            # 读 Istio 的六种资源：权限在上面的 ClusterRole 里。
+            - name: KUBE_MESH_KINDS
+              value: "true"
+            # podstat 部署了（podstat.yaml）：概况多一节按 Pod 的 TCP 重传和容器里的内存。
+            - name: PODSTAT
+              value: "true"
+            # mysql_inspect 能查的三组主库。账号 agent 只有 PROCESS、REPLICATION CLIENT 和 performance_schema 的 SELECT
+            # （monitoring.sh agentmysql 建的）；Secret 不存在时工具每次调用都报连不上，别的不受影响。
+            - name: MYSQL_INSTANCES
+              value: mysql-main=mysql-main-primary.mysql:3306,mysql-order-0=mysql-order-0-primary.mysql:3306,mysql-order-1=mysql-order-1-primary.mysql:3306
+            - name: MYSQL_AGENT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: agent-mysql-auth, key: password, optional: true}
+            # 运维备注：ConfigMap agent-ops-notes 挂成的卷，每次诊断开始时读。
+            - name: OPS_NOTES_DIR
+              value: /etc/agent/ops-notes
             # 模型的后端（anthropic、deepseek、openai、openai-compatible，见设计 3d 第 9 节、ADR-0040）。这四个值由
             # monitoring.sh agent 从 .env 的同名变量填进来；空着的用程序里的默认值（后端是 anthropic，模型是那个后端的默认模型）。
             - name: AGENT_PROVIDER
@@ -239,6 +258,9 @@ spec:
           volumeMounts:
             - name: runs
               mountPath: /var/lib/agent/runs
+            - name: ops-notes
+              mountPath: /etc/agent/ops-notes
+              readOnly: true
           # /healthz 只表示进程在接请求，不查 Claude API、Prometheus 或 Loki：依赖不可用不该让 Pod 被重启。
           readinessProbe:
             httpGet: {path: /healthz, port: http}
@@ -264,6 +286,12 @@ spec:
         - name: runs
           persistentVolumeClaim:
             claimName: agent-runs
+        # 只挂这一个 ConfigMap，不给 ServiceAccount 读 configmaps 的权限（别的 ConfigMap 里可能有配置和密钥）。
+        # kubelet 把改动同步到卷里要一分钟上下：压测刚起的那一分钟里触发的诊断可能读不到备注。
+        - name: ops-notes
+          configMap:
+            name: agent-ops-notes
+            optional: true
 ---
 # 只有集群内部能访问，没有 Ingress 或别的外部路由：POST /ask 每次都要花 Claude API 的钱，
 # 而且没有鉴权，不能让集群外的人（或者集群里不该碰它的东西）随便调。看记录、手动提问用端口转发。
