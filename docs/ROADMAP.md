@@ -10,7 +10,7 @@
 | 3 | 可观测（OpenTelemetry）、压测基线、SLO 与告警、最小诊断 Agent | Ubuntu + Mac mini | [phase-3-observability.md](plan/phase-3-observability.md) | ✅（3d 剩一项在阶段 4 里补） |
 | 4 | 故障注入与复盘（Agent 同步参与并迭代） | Ubuntu + Mac mini | [phase-4-chaos.md](plan/phase-4-chaos.md) | 🟡 4b（只剩盲测，推后） |
 | 5 | eBPF（可选）：内核视角的可观测与排查 | Ubuntu | [phase-5-ebpf.md](plan/phase-5-ebpf.md) | ⬜ |
-| 6 | 诊断 Agent 的评测与完善 | Mac mini | [phase-6-agent.md](plan/phase-6-agent.md) | 🟡 6a 做完（主人抽查判分器推后）；6b 的 R1 到 R3 做完，最终配置定了，留出集 2026-12-19 跑完（O 18/24，基线 11/24）；线上的 Agent 12-19 换成了最终配置；模型分层、多 Agent 对比、6c 没做 |
+| 6 | 诊断 Agent 的评测与完善 | Mac mini | [phase-6-agent.md](plan/phase-6-agent.md) | 🟡 6a 做完（主人抽查判分器推后）；6b 的 R1 到 R3 做完，最终配置定了，留出集 2026-12-19 跑完（O 18/24，基线 11/24）；线上的 Agent 12-19 换成了最终配置；6c 的 MCP server 12-19 做完并部署；模型分层、多 Agent 对比、带确认的处置没做 |
 | 7 | 推荐（可选）：7a 入门（多路召回、排序、兜底），7b 按需深入 | 集群 | [phase-7-recommendation.md](plan/phase-7-recommendation.md) | ⬜ |
 | 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | ⬜ |
 | 9 | 风控 | 集群 | [phase-9-risk.md](plan/phase-9-risk.md) | ⬜ |

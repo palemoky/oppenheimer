@@ -354,10 +354,15 @@ Agent 的开发分散在三个阶段：
 ### 6c 可选
 
 - [ ] 带人工确认的处置动作（重启、扩容、切流）
-- [ ] 做成 MCP server，让 Claude Code 等客户端直接使用这些诊断工具（[设计 6c](../design/6c-mcp-server.md)，主人 2026-12-19 定了六件事都按建议；[ADR-0065](../adr/0065-mcp-server-thin-adapter.md)）
+- [x] 做成 MCP server，让 Claude Code 等客户端直接使用这些诊断工具（[设计 6c](../design/6c-mcp-server.md)，主人 2026-12-19 定了六件事都按建议；[ADR-0065](../adr/0065-mcp-server-thin-adapter.md)）
   - [x] 适配层 `services/agent/internal/mcpserver`、`serve` 的 `/mcp`、`agent mcp` 子命令、指标、测试（2026-12-19 写完，`make lint test MODULES=$PWD/services/agent` 过了；本机用 stdio 对着集群的 Prometheus 走通了，见设计 8.1）
-  - [ ] 部署到集群（动集群：只换 Agent 的镜像，`scripts/cluster/monitoring.sh agent`，`Recreate`，Agent 有几秒到一分钟不在，webhook 关着；回退用 `AGENT_IMAGE_TAG=a2e5db3`），然后端口转发、在 Claude Code 里接上，列工具、用它们答一个巡检问题，看日志和指标里有这几次调用。**先问主人**
-  - [ ] Claude Code 里怎么加这个 server（命令和 `.mcp.json` 的写法对着它的文档核对），写进 runbook 或 README
+  - [x] 部署到集群（主人 2026-12-19 同意；约 07:45 UTC，镜像 `agent:fb4c21b`，`scripts/cluster/monitoring.sh agent`；回退用 `AGENT_IMAGE_TAG=a2e5db3`）。经端口转发用 curl 手写协议消息验的：
+    - `GET /mcp` 回 405；带跨站头的 `POST` 回 403；`Host` 不是本机的回 403。
+    - 初始化协商到 `2025-11-25`（客户端报的那个）；列出 15 个工具（14 个加 `system_overview`），都带只读的提示。
+    - `system_overview` 61 毫秒返回 8800 字节；`kube_get` 查 `chaos-mesh` 的 Pod 回 0 个（藏着）；`mysql_inspect`、`tempo_search` 不带必填参数时错误在结果里（`isError`），文字说明了该怎么填。
+    - Agent 的日志里每次调用一行（工具名、结果、字节数、耗时）。
+    - 发现一处小毛病：server 报给客户端的版本是 `unknown`（`version()` 读的是构建信息里的提交号，镜像里没有），不影响使用，没有改。
+  - [x] Claude Code 里怎么加这个 server：对着它的文档核对了命令和 `.mcp.json` 的写法，实际接了一次并用工具答了一个巡检问题（2026-12-19）。接法和结果在[设计 6c 的 8.2](../design/6c-mcp-server.md)；没有写成 runbook（runbook 是按告警组织的，也是检索的语料）。本机的 Claude Code 里已经加了这个 server（local 范围）。
 
 ## 验收标准
 

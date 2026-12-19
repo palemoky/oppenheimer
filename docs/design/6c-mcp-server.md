@@ -96,6 +96,24 @@ Claude Code 里怎么加 HTTP 的 MCP server（命令和 `.mcp.json` 的写法�
 - **本机验过的**（不动集群）：`agent mcp` 加一条 Prometheus 的端口转发，手写 JSON-RPC 走了初始化、列工具（9 个加 `system_overview`）、调 `prom_alerts`，拿到了集群里真实的告警。协商到的协议版本是客户端报的那个（试的是 `2025-11-25`）。
 - **`go work sync` 顺带改了 gateway 的 `go.mod`**（把一个直接依赖标成间接的，和这件事无关），没有带进这次改动。
 
+## 8.2 怎么用（2026-12-19 对着 Claude Code 的文档核对过，并实际接了一次）
+
+集群里的那个（平时用这个）：
+
+```sh
+export KUBECONFIG=$HOME/.kube/oppenheimer.yaml
+kubectl -n monitoring port-forward svc/agent 18080:8080      # 开着，用完再关
+claude mcp add --transport http oppenheimer http://127.0.0.1:18080/mcp   # 只用做一次，默认是 local 范围
+claude mcp list                                              # oppenheimer ... ✔ Connected
+```
+
+会话里用 `/mcp` 看连接状态。工具的名字是 `mcp__oppenheimer__<工具名>`，例如 `mcp__oppenheimer__system_overview`。端口转发没开时这个 server 显示连不上，不影响别的。
+
+- **范围**：`claude mcp add` 默认写到 `~/.claude.json` 里这个项目名下（local，只有自己看得到）。要放进仓库给别人用是 `--scope project`，写的是 `.mcp.json`：`{"mcpServers": {"oppenheimer": {"type": "http", "url": "http://127.0.0.1:18080/mcp"}}}`（`url` 的条目必须带 `type`）。仓库里现在没有放。
+- **本机的 stdio**（集群里的 Agent 不在时）：先给要用的后端各开一条端口转发，`.mcp.json` 的条目是 `command` 加 `args`，例如 `agent mcp -prometheus-url http://127.0.0.1:19090 -loki-url http://127.0.0.1:13100 -kubeconfig ... -impersonate system:serviceaccount:monitoring:agent`。二进制用 `scripts/cluster/agent-eval.sh build` 出的那个。
+- **输出的大小**：Claude Code 对一次 MCP 工具的输出默认到 25000 个 token 为止（`MAX_MCP_OUTPUT_TOKENS` 可调），超过 1 万会提示。我们单个工具的上限是 20 KiB，`system_overview` 实测 8.8 KB，都在里面。
+- **实际接的那一次**：`claude mcp list` 显示已连接；用 `claude -p` 起了一个只许用这组工具的会话问巡检问题，它调了 `system_overview`，据此答了“没有告警、错误率没有抬高”，并指出两处想再看的；Agent 的日志里有这一次调用（8693 字节、63 毫秒）。它还想调一个没放进许可名单的 `prom_query_range`，被 Claude Code 的权限拦了，这是会话那边的限制，不是 server 的。
+
 ## 9. 面试上值得记的
 
 - MCP 的工具错误分两层：协议错误（找不到工具、请求不合法）和工具自己的错误（放在结果里、`isError`）。后一种必须让模型看得见，它才能改参数重试；这和自己写 Agent 循环时“把错误当成工具结果交回去”是同一个道理。

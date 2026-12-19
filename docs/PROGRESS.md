@@ -14,20 +14,21 @@
 | | |
 |---|---|
 | 阶段 | **6b（诊断 Agent 的补全与迭代），R1、R2、R3 都做完了（R3 12-18 跑完，最终配置定了 O），留出集 12-19 跑完（O 18/24、A 11/24）**：Tempo 的两个工具、Kubernetes 工具里 Istio 的六种资源、MySQL 只读工具都写完并验收了（12-07），第三步的工具到此齐了；提示词 v3 写了；**R2 2026-12-15 跑完了**（F 53/60、K 47/60，最终配置选 F；R1 之后模型换过版本，两轮不能比）。R1 的结果在[计划文件](plan/phase-6-agent.md) R1 那一项的最后一段（K 命中 34/60，A 是 21/60）。设计：[design/6b-agent-iteration.md](design/6b-agent-iteration.md)，6a 的设计：[design/6a-agent-eval.md](design/6a-agent-eval.md)，ADR-0062。6a 除了推后的主人抽查都做完了。阶段 4 只剩盲测（主人 2026-12-02 说推后） |
-| 分支 | `phase-6c-mcp`（2026-12-19 从 `main` 开的，没有提交）；PR #32、#33 已经合进 `main`。提交时只 add 自己的文件 |
-| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集 |
-| 没做的 | 6a 留下的主人抽查判分器（推后）；6c 的 MCP server（代码写完，没有提交和部署）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
+| 分支 | `phase-6c-mcp`（2026-12-19 从 `main` 开的），PR #34 开着、没有合并；PR #32、#33 已经合进 `main`。提交时只 add 自己的文件 |
+| 做完的 | 评测的设计、分集、历史运行存档、参赛者、编排脚本、判分器、汇总、28 加 40 份参照标注；6b 的评测四处、对照场景、运维备注、概况、轮数提示、提示词 v2；R1；三组工具、提示词 v3、R2；检索、`podstat`、R3；留出集；线上换成最终配置；6c 的 MCP server |
+| 没做的 | 6a 留下的主人抽查判分器（推后）；Kafka 和 Redis 工具、模型分层、多 Agent 对比（都不是验收必须的） |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 07:30 UTC。留出集和“线上换成 O”都合进了 `main`（PR #32、#33）；6c 的 MCP server 代码写完、本机验过，没有提交，没有部署。**
+**写于 2026-12-19 约 08:00 UTC。留出集、线上换成 O、MCP server 都做完了；阶段 6 主人排的三件事到此做完，下一个是阶段 8。**
 
 - **留出集的结果**在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面：O 18/24、A（基线）11/24，O 赢 4 个场景、平 4 个、没有输的（p 0.125）；对照 O 4/6、A 1/6。O 比开发集上的 56/60 低一截，弱在 app 类。判分每份一遍，主人的抽查没有做。
-- **线上的 Agent 是最终配置 O**（镜像 `a2e5db3`，取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)）：概况、轮数提示、运维备注、提示词 v3、Tempo、Istio、MySQL、`podstat`。
-- **MCP server**（[设计 6c](design/6c-mcp-server.md)，[ADR-0065](adr/0065-mcp-server-thin-adapter.md)，主人定了六件事都按建议）：适配层 `services/agent/internal/mcpserver`，`serve` 多了 `/mcp`（无状态的 Streamable HTTP），另有 `agent mcp`（stdio）。agent 模块的 `make lint test` 过了；本机用 `agent mcp` 对着集群的 Prometheus 走了初始化、列工具、调 `prom_alerts`。实现时定下的在设计 8.1。
-- **没有提交**：分支 `phase-6c-mcp`（从 `main` 开的）。新文件：`services/agent/internal/mcpserver/`、`services/agent/cmd/agent/mcp.go`、设计 6c、ADR-0065。改了：`services/agent/cmd/agent/{main.go,serve.go,serve_test.go}`、`services/agent/go.{mod,sum}`、`go.work.sum`、`docs/adr/README.md`、`docs/infra/versions.md`、计划文件、本文件、`docs/progress/phase-6.md`。
-- **没有部署**：集群里的 Agent 还没有 `/mcp`。Agent 的 webhook 仍然关着。
+- **线上的 Agent 是最终配置 O，并且带 `/mcp`**（镜像 `fb4c21b`）。取舍在[设计 6b 的 5.8](design/6b-agent-iteration.md)。
+- **MCP server**（[设计 6c](design/6c-mcp-server.md)、[ADR-0065](adr/0065-mcp-server-thin-adapter.md)）：只读工具原样开放给 MCP 客户端，另加 `system_overview`；集群里是 Agent 的 `/mcp`，本机另有 `agent mcp`（stdio）。部署后经端口转发验了保护（405、403）、15 个工具、错误在结果里、`chaos-mesh` 藏着；在 Claude Code 里实际接了一次并答了一个巡检问题。怎么用在设计 8.2。
+- **本机的 Claude Code 里加了这个 server**（`oppenheimer`，local 范围，写在 `~/.claude.json`）。要用时先开端口转发：`kubectl -n monitoring port-forward svc/agent 18080:8080`。
+- **提交**：分支 `phase-6c-mcp`，`fb4c21b` 和它后面的文档提交，PR #34 开着，**没有合并，等主人说**。agent 模块的 `make lint test` 过了，仓库全量的靠 CI。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`（镜像里没有构建信息里的提交号），没有改。Agent 的 webhook 仍然关着。
 
 ## 等主人定的
 
@@ -35,6 +36,7 @@
 
 主人已经定了的：
 
+- 12-19：MCP server 提交、推送、开 PR，并部署到集群。
 - 12-19：合并 PR #33；MCP server 的设计第 8 节六件事都按建议（集群里的 `/mcp` 为主加本机 stdio；工具原样暴露加 `system_overview`；不加鉴权；仍然藏着 `chaos-mesh`；并发 4；官方 Go SDK v1.9.1 加 ADR）。
 - 12-19：合并 PR #32；接下来的顺序是线上的 Agent 换成 O、做成 MCP server、转阶段 8。
 - 12-19：跳过判分的抽查直接跑留出集，当天跑；文档里阶段的状态更新（`ROADMAP.md`）。
@@ -60,11 +62,11 @@
 
 ## 下一步
 
-主人 12-19 定的顺序：线上换成 O（做完）→ 做成 MCP server（6c，进行中）→ 转阶段 8。
+主人 12-19 定的顺序：线上换成 O（做完）→ 做成 MCP server（做完）→ 转阶段 8。
 
-1. **MCP server 收尾**（计划文件 6c 那一项下面两个没勾的）：主人说提交就提交（只 add 上一节列的文件）、推送、开 PR，等 CI 派给 Haiku；**部署要先问主人**（只换 Agent 的镜像，回退用 `AGENT_IMAGE_TAG=a2e5db3`）；部署后端口转发 `kubectl -n monitoring port-forward svc/agent 18080:8080`，在 Claude Code 里接上 `http://127.0.0.1:18080/mcp`（加 server 的命令和 `.mcp.json` 的写法对着 Claude Code 的文档核对，不凭记忆），列工具、答一个巡检问题，看 Agent 的日志和 `agent.mcp.calls`。接法写进 runbook。
-2. 阶段 8（优惠券）：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始。
-3. 留出集带出来、没有排进去的两件：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景排在影响大的场景后面会看到它的尾巴，以后排次序时对照放最前。
+1. **PR #34**：看 CI，主人说合并就合并；合并后新的工作从 `main` 开新分支。
+2. **阶段 8（优惠券）**：读 `docs/plan/phase-8-coupon.md`，从第一个没勾的任务开始；涉及资金的代码由 Fable 写或评审。动工前和主人确认范围。
+3. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
 4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
 ## 集群现在
@@ -73,7 +75,7 @@
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog。
-- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `a2e5db3`（12-19 换成最终配置 O；回退用 `AGENT_IMAGE_TAG=2ad4fab scripts/cluster/monitoring.sh agent`）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
