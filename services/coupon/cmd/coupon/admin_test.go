@@ -1,0 +1,157 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/palemoky/oppenheimer/pkg/testdb"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
+)
+
+func TestParseTemplate(t *testing.T) {
+	got, err := parseTemplate(strings.Fields(
+		"-title 8折 -kind percent -pay-rate-bps 8000 -max-discount 5000 -threshold 100 -scope skus -skus 1,2,3 -valid-days 7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := rule.Rule{Kind: rule.KindPercent, Currency: "CNY", Threshold: 100, PayRateBps: 8000, MaxDiscount: 5000, Scope: rule.ScopeSKUs}
+	r := got.Rule
+	if got.Title != "8折" || got.ValidDays != 7 || !got.ValidFrom.IsZero() ||
+		r.Kind != want.Kind || r.Currency != want.Currency || r.Threshold != want.Threshold || r.PayRateBps != want.PayRateBps ||
+		r.MaxDiscount != want.MaxDiscount || r.Scope != want.Scope || len(r.SKUIDs) != 3 || r.SKUIDs[2] != 3 {
+		t.Errorf("unexpected template: %+v", got)
+	}
+
+	// 固定有效期：带时区的时刻换成 UTC。
+	got, err = parseTemplate(strings.Fields(
+		"-title t -kind threshold -threshold 10000 -face 2000 -scope merchant -merchant 7 -valid-from 2026-12-01T08:00:00+08:00 -valid-until 2027-01-01T00:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ValidFrom.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || got.ValidFrom.Location() != time.UTC ||
+		got.ValidDays != 0 || got.Rule.MerchantID != 7 || got.Rule.Scope != rule.ScopeMerchant {
+		t.Errorf("unexpected template: %+v", got)
+	}
+
+	for name, args := range map[string]string{
+		"no title":                  "-kind fixed -face 100 -valid-days 7",
+		"no kind":                   "-title t -face 100 -valid-days 7",
+		"unknown kind":              "-title t -kind bogo -face 100 -valid-days 7",
+		"unknown scope":             "-title t -kind fixed -face 100 -scope city -valid-days 7",
+		"rule not self-consistent":  "-title t -kind threshold -threshold 100 -face 100 -valid-days 7",
+		"bad sku list":              "-title t -kind fixed -face 100 -scope skus -skus 1,x -valid-days 7",
+		"pay rate out of range":     "-title t -kind percent -pay-rate-bps 10000 -valid-days 7",
+		"no validity":               "-title t -kind fixed -face 100",
+		"both kinds of validity":    "-title t -kind fixed -face 100 -valid-days 7 -valid-from 2026-12-01T00:00:00Z -valid-until 2027-01-01T00:00:00Z",
+		"half a validity period":    "-title t -kind fixed -face 100 -valid-from 2026-12-01T00:00:00Z",
+		"validity period backwards": "-title t -kind fixed -face 100 -valid-from 2027-01-01T00:00:00Z -valid-until 2026-12-01T00:00:00Z",
+		"not a time":                "-title t -kind fixed -face 100 -valid-from yesterday -valid-until tomorrow",
+		"stray argument":            "-title t -kind fixed -face 100 -valid-days 7 extra",
+		"unknown flag":              "-title t -kind fixed -face 100 -valid-days 7 -stackable",
+	} {
+		if _, err := parseTemplate(strings.Fields(args)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestParseBatch(t *testing.T) {
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	mk, err := parseBatch(strings.Fields("-template 3 -total 1000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := mk(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 默认：每人一张，从现在起领一天。
+	if b.TemplateID != 3 || b.Total != 1000 || b.PerUserLimit != 1 || !b.ClaimFrom.Equal(now) || !b.ClaimUntil.Equal(now.Add(24*time.Hour)) {
+		t.Errorf("unexpected batch: %+v", b)
+	}
+	mk, err = parseBatch(strings.Fields("-template 3 -total 5 -per-user 2 -claim-from 2026-12-20T00:00:00Z -claim-until 2026-12-20T01:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err = mk(now); err != nil || b.PerUserLimit != 2 || b.ClaimUntil.Sub(b.ClaimFrom) != time.Hour {
+		t.Errorf("unexpected batch: %+v, %v", b, err)
+	}
+
+	for name, args := range map[string]string{
+		"no template":    "-total 10",
+		"no total":       "-template 3",
+		"zero per user":  "-template 3 -total 10 -per-user 0",
+		"stray argument": "-template 3 -total 10 extra",
+	} {
+		if _, err := parseBatch(strings.Fields(args)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for name, args := range map[string]string{
+		"window backwards": "-template 3 -total 10 -claim-from 2026-12-20T01:00:00Z -claim-until 2026-12-20T00:00:00Z",
+		"not a time":       "-template 3 -total 10 -claim-until soon",
+	} {
+		mk, err := parseBatch(strings.Fields(args))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := mk(now); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// 两个子命令对着真的库走一遍：建模板，再用它建批次；批次指向不存在的模板时拒绝。
+func TestAdminCommands(t *testing.T) {
+	// 一个全新的空库；子命令自己连它、自己跑迁移。
+	db, name := testdb.Empty(t)
+	parsed, err := mysql.ParseDSN(os.Getenv(testdb.DSNEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.DBName = name
+	cfg := config{mysqlDSN: parsed.FormatDSN()}
+
+	run := func(args string) (map[string]int64, error) {
+		var out bytes.Buffer
+		if err := runAdmin(t.Context(), cfg, strings.Fields(args), &out); err != nil {
+			return nil, err
+		}
+		var res map[string]int64
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("output is not JSON: %q", out.String())
+		}
+		return res, nil
+	}
+	tmpl, err := run("template -title 满100减20 -kind threshold -threshold 10000 -face 2000 -valid-days 30")
+	if err != nil || tmpl["template_id"] <= 0 {
+		t.Fatalf("template: %v, %v", tmpl, err)
+	}
+	batch, err := run("batch -template 1 -total 500 -per-user 2")
+	if err != nil || batch["batch_id"] <= 0 {
+		t.Fatalf("batch: %v, %v", batch, err)
+	}
+	st := store.New(db)
+	got, found, err := st.GetTemplate(t.Context(), tmpl["template_id"])
+	if err != nil || !found || got.Title != "满100减20" || got.Rule.FaceValue != 2000 || got.ValidDays != 30 {
+		t.Errorf("stored template: %+v, found %v, err %v", got, found, err)
+	}
+	b, found, err := st.GetBatch(t.Context(), batch["batch_id"])
+	if err != nil || !found || b.Total != 500 || b.PerUserLimit != 2 || b.Claimed != 0 {
+		t.Errorf("stored batch: %+v, found %v, err %v", b, found, err)
+	}
+
+	if _, err := run("batch -template 999 -total 5"); err == nil {
+		t.Error("a batch for a missing template was accepted")
+	}
+	if _, err := run("refund"); err == nil {
+		t.Error("an unknown subcommand was accepted")
+	}
+}

@@ -141,6 +141,10 @@ start orderindex 8084 MYSQL_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_inde
 start cdc 8085 CDC_SOURCE_NAMES="$cdc_names" CDC_SERVER_IDS="$cdc_ids" CDC_SOURCE_DSNS="$cdc_dsns"
 # 门店、配送范围和骑手位置（设计文档 10a）。门店在单实例 mysql 的 location_db 里；骑手位置在单独的 redis-geo 实例上。
 start location 8087 MYSQL_DSN="$(dsn location_db)" GEO_REDIS_ADDR="127.0.0.1:${GEO_REDIS_PORT:-6381}"
+# 优惠券（设计文档 8a）。库在单实例 mysql 的 coupon_db 里。
+# 现在只是把进程起起来：gateway 和 order 还没有配它的地址（边车的出站路由、COUPON_ADDR 在 order 接入时一起加），
+# 所以 gateway 的领券、“我的券”在本机答 503 FEATURE_DISABLED，要试就用 grpcurl 直连 127.0.0.1:9088。
+start coupon 8088 MYSQL_DSN="$(dsn coupon_db)" WORKER_ID=4
 # shellcheck disable=SC2086 # 有意按空格拆成几个 KEY=VALUE
 start gateway   8080 $gateway_addrs
 
