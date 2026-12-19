@@ -13,27 +13,34 @@
 
 | | |
 |---|---|
-| 阶段 | **8（优惠券），8a 在做**：接口定义、gateway、券服务本身做完（测试和本机冒烟通过）；**order 还没接**，所以带券下单还走不通（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 阶段 | **8（优惠券），8a 本机做完、还没部署**：带券下单的整条链路（领券、落库时锁券、支付核销、取消和关单退券）、对账、e2e 都通了；**改动还没有提交**，集群上什么都没动（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
 | 分支 | `phase-8-coupon`（2026-12-19 从 `main` 开的）；PR #32、#33、#34 已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：order 接入、边车到 coupon 的路由、对账、e2e、部署；8b 全部。阶段 6 的可选项见“下一步”第 3 条 |
+| 没做的 | 8a 剩下的：部署到集群（要先登记、先问）、领券的 Redis 预筛（建议留到 8b 压测之后）；8b 全部。阶段 6 的可选项见“下一步”第 4 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-19 约 08:30 UTC。阶段 6 主人排的三件事做完并合进了 `main`；阶段 8（优惠券）写了设计和细化的计划，等主人定，还没有写代码。**
+**写于 2026-12-19 约 11:00 UTC。阶段 8a 的 order 接入、对账、e2e 三项做完，本机 `make lint test` 和 `make e2e` 全部通过；改动都在工作区里，没有提交。**
 
-- **阶段 6**：留出集（O 18/24、基线 11/24，结果在[计划文件](plan/phase-6-agent.md)“留出集做最终测试”那一项下面）、线上换成最终配置 O、MCP server（[设计 6c](design/6c-mcp-server.md)、ADR-0065）都做完了，PR #32、#33、#34 合进了 `main`。线上的 Agent 是 `fb4c21b`，带 `/mcp`。本机的 Claude Code 里加了 MCP server `oppenheimer`（local 范围），用之前先开端口转发 `kubectl -n monitoring port-forward svc/agent 18080:8080`。
-- **阶段 8**：[设计 8a](design/8a-coupon.md) 主人 12-19 确认了，取舍在 [ADR-0066](adr/0066-coupon-as-third-resource.md)。计划文件 [phase-8-coupon.md](plan/phase-8-coupon.md) 分成 8a（单券的整条链路）和 8b，每一项下面记着做了什么、没做什么、和设计不一样的地方。8a 到现在：
-  - 做完：proto 和 OpenAPI、gateway 的两个接口、金额计算与分摊、数据模型、`services/coupon` 整个服务（领券、“我的券”、锁定、核销、释放、订单事件的消费者、建模板和批次的子命令），并发测试和本机冒烟通过。
-  - 没做：order 接入（最要紧的一项）、本机边车里到 coupon 的路由、对账、e2e、部署。
-- **order 还不认识券**：下单请求里的 `user_coupon_id` 现在被 order 忽略（proto 字段加了，order 的代码没动）。在 order 接入之前不要部署 gateway 的这一版。
-- **提交并推送了**（12-19）：分支 `phase-8-coupon`（从 `main` 开的），三个提交（设计和计划、接口定义和 gateway、券服务），还没开 PR。`go work sync` 会顺手改 `services/gateway/go.mod`，和这件事无关，不要带进提交。本机的 compose 可能还起着（`make up-core`），`coupon_db` 里有冒烟留下的一个模板、一个批次、两张券。
-- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。
+- **order 接入**（主会话写的）：订单表和归档表加了券号和优惠的列；受理时券号算进请求哈希并随消息传下去；落库时在 `Reserve` 之后调 `coupon.Lock`，应付写“商品金额减优惠”；每一条订单事件都带券号。细节、测试、没做的事在[计划文件](plan/phase-8-coupon.md)“order 接入”那一项下面。
+- **和设计不一样的一处，主人还没有看过**：order 里给券服务加了一个熔断器。券服务连续失败 5 次之后，带券的订单直接置为 `FAILED`（`COUPON_UNAVAILABLE`），不再原地重试。原因是落库的消费者没有重试上限，一笔等券服务的订单会停住整个分区，不带券的订单跟着等。写在 [ADR-0066](adr/0066-coupon-as-third-resource.md) 的“2026-12-19 补充”和 `plan-changes.md`。
+- **对账**：`make recon RECON_ARGS="-pairs coupon"`，两个比对加一个计数核对，`-repair` 按订单的状态重放核销或释放（走券服务的接口）。对着真的券服务演练过：人为制造“付了款券没核销”“订单关了券没退”各一笔，都被发现并修好。
+- **e2e**：`test/e2e/coupon_test.go` 五个用例（支付、取消、关单、券不可用、同一张券并发），走边车。顺带修了 `scripts/e2e.sh` 没有建 `e2e_coupon_db` 的问题（券服务合进来之后 `make e2e` 其实起不来）。
+- **本机边车**：`deploy/envoy/order.yaml`（15185，2 秒）和 `gateway.yaml`（15086，3 秒）加了到 coupon 的出站；compose 的端口、`scripts/lib/sidecar.sh`、`run-local.sh` 跟着改了。两个 Envoy 容器已经用新配置重建。
+- **工作区的状态**：分支 `phase-8-coupon`，上面三个提交已推送；这次的改动约 45 个文件，**没有提交**（主人没有要求）。`services/recon/go.mod` 多了对 `services/coupon` 的依赖（测试用它的迁移），这个要一起提交；`go work sync` 顺手改的 `services/gateway/go.mod` 不要带。
+- **镜像的 Dockerfile 补了一行，没有构建验证过**：`deploy/docker/` 下三个 Dockerfile 原来没有复制 `services/coupon/go.mod`，而 `go.work` 里有这个模块，所以券服务合进来之后镜像其实构建不了。部署前先构建一次确认。
+- **本机现在**：compose 起着（`make up`）；`e2e_*` 的库是 e2e 留下的，演练对账时改过又修好了，下次 `make e2e` 会重建。六个服务没有在跑。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 这次会话连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+1. **券服务的熔断器**（上面“和设计不一样的一处”）：同意这样做，还是改成别的（结果不明立刻失败；或者照原设计一直重试）。三种做法的取舍在 ADR-0066 的补充里。
+2. **没配 `COUPON_ADDR` 时带券的订单**：现在是受理时拒绝，503 `FEATURE_DISABLED`（照上次的建议做的）。
+3. **订单失败的原因要不要对外给出**：券不可用的订单先 202、后变成 `failed`，但 `GET /orders/{id}` 里没有原因码，客户端没法显示“券不可用”（ADR-0066 的“后果”里说客户端要能显示）。建议在 `Order` 里加 `fail_reason`，要改 OpenAPI。
+4. **部署到集群**：做法还没有登记。要动的有：建 `coupon_db`、券服务的 chart、gateway 和 order 的边车加路由和时限、订单库在线加列（order 启动时自己跑迁移；冷库的两张表是压缩格式，加列会重建表）、`recon-daily` 带上 `coupon`。次序：先 order，再 gateway。
+5. 领券的 Redis 预筛：建议留到 8b 压测之后（计划文件“领券第一版”那一项）。
+6. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
@@ -50,22 +57,17 @@
 
 ## 下一步
 
-1. **order 接入**（计划文件 8a 里“order 接入”那一项；涉及金额和订单状态，由主会话写）。要做的：
-   - 订单表加列：`orders_S` 加 `user_coupon_id`、`discount_amount`，`order_items_S` 加 `discount_amount`，默认 0；归档库的两张表同样加；归档和 CDC 的列清单跟着改。
-   - 受理：请求摘要里算上券号；`order.submit` 的消息带券号；落库时把券号写进订单行。
-   - `advance`：`Reserve` 成功、算出各行金额之后，带券的订单调 `coupon.Lock`；券不能用（四个原因码）走 `failAdvance`；结果不明和 `Reserve` 的结果不明一样处理；`MarkReserved` 写应付（商品金额减优惠）、优惠、每行的分摊；order 核对返回的数自洽。
-   - 所有订单事件带 `user_coupon_id`（券服务靠它决定处理不处理）。
-   - `COUPON_ADDR` 可选（没配时带券的订单怎么办要定：建议受理时就拒绝，原因 `FEATURE_DISABLED`）；这一跳的时限写在 `deploy/envoy/order.yaml` 和进程里；本机的 `scripts/lib/sidecar.sh`、`deploy/envoy/gateway.yaml` 加到 coupon 的路由（照 `to_location` 的样子）。
-   - 之后是对账的两对一核对、e2e 的四条路径。
-2. 模型分工：order 的改动、金额计算和分摊、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。集群上的部署和订单表加列要另外登记、另外问。
-3. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
-4. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
+1. **等主人看过之后提交**：这次的改动没有提交。提交时只 add 自己的文件；建议分三个提交（order 接入和本机边车、对账、e2e 和脚本）。提交前再跑一次 `make lint test`。
+2. **部署到集群**（计划文件 8a 的最后一项）：先把做法登记进计划文件，问过主人再动。本机先构建一次镜像，确认 Dockerfile 补的那一行是对的。
+3. 8b：从“下单用券：多券叠加与互斥规则、最优券推荐”开始；退款分摊动工前要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
+4. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
+5. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
 ## 集群现在
 
 **节点、Pod、告警、故障对象是 2026-12-19 05:00 UTC（留出集结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
-- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），**本机 compose 是停着的**（本机跑测试前先 `make up`）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
+- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog。
 - **镜像**：gateway、order、inventory、payment、orderindex `289bbed-p4`（带 V6）；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。五个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
@@ -131,6 +133,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [progress/phase-8.md](progress/phase-8.md) | 阶段 8：2026-12-19 起每次会话的断点 |
 | [progress/phase-6.md](progress/phase-6.md) | 6a：2026-12-03 起每次会话的断点 |
 | [progress/phase-4.md](progress/phase-4.md) | 4a、4b：2026-11-24 到 12-02 每次会话的断点；“4b：B3 的准备”“4a 收尾”“Agent 的模型后端可换”“mysql-main 的内存”等分段记录 |
 | [progress/phase-3.md](progress/phase-3.md) | 3a 到 3e：3b 各轮压测、“3b 收尾”、3c 告警质量检查、3d、3e；“开发和操作搬到 Mac mini” |
