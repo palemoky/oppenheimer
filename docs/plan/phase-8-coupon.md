@@ -68,7 +68,7 @@
   - 模板和批次用 `coupon` 可执行文件的子命令建（`E2E_COUPON_BIN`、`E2E_COUPON_DSN`，`scripts/e2e.sh` 设）；没有设时这些用例跳过，所以集群上的 e2e 在券服务部署之前不受影响。
   - 顺带修了一处：`scripts/e2e.sh` 没有建 `e2e_coupon_db`，券服务合进来之后 `make e2e` 其实起不来。
   - **订单对外给出失败的原因码**（12-19 主人同意后加的）：`Order` 多一个 `fail_reason`（proto 的字段 11、OpenAPI 的 `Order.fail_reason`），只在 `failed` 时出现，取值和错误响应里的 `reason` 是同一套码。先答 202、后来才失败的订单，客户端靠它知道是库存不足还是券不能用。用例改成从查询接口核对原因码，不再读订单表。
-- [ ] 部署到集群（chart、`coupon_db`、边车的路由和时限、订单表在线加列）。**动集群，登记后先问主人**（主人 12-19 同意部署）
+- [x] 部署到集群（chart、`coupon_db`、边车的路由和时限、订单表在线加列）（2026-12-19，主人同意后做的）
   - **清单**（都入库）：`deploy/cluster/services/coupon.yaml`（两个副本，资源先照 payment 的数，没有压测过）；`deploy/cluster/mesh/coupon.yaml`（gateway 和 order 到 coupon 的路由都是 3 秒、不重试，并发上限和摘除照 payment 的）；`mesh/security/policies.yaml` 加 `coupon-callers`（只放行 gateway 和 order）；`mysql-main.yaml` 的 `databases` 加 `coupon_db`；order 和 gateway 的 values 加 `COUPON_ADDR: coupon:9088`；`services.sh` 的服务清单加 coupon（排在 order 前面），`images.sh` 加 coupon 的镜像。e2e 那一套也跟着有了 coupon（`e2e_coupon_db`、`e2e/coupon.yaml`、`loadtest-empty/coupon.yaml`），集群上的 e2e 这次没有跑。
   - **次序**（每一步做完核对再做下一步）：
     1. 动之前只读地看：冷库三张表是空的（0 行），重建表是瞬间的事；现在跑的镜像（`289bbed-p4`）是本分支的祖先。
@@ -78,6 +78,13 @@
     5. 核对：两个订单库和冷库的新列都在；coupon 两个副本就绪、消费者组在消费 `order.events`；探针的下单没有中断；从入口走一遍“领券、带券下单、支付、券核销”和“带券下单、取消、券退回”。
   - **回退**：gateway 和 order 的 values 里删掉 `COUPON_ADDR` 再滚动（带券的请求答 503 `FEATURE_DISABLED`，不带券的照常），或者把镜像退回 `289bbed-p4`。新加的列留着：旧版本的语句写明了列名，不受影响。`coupon_db` 和 coupon 的 release 留着无害。
   - **这次不做**：`recon-daily` 带上券这一对、coupon 的看板和告警、8b 的压测。
+  - **结果**（12-19 13:00 到 13:15 UTC）：
+    - `mysql-main` 升级后只有建库的 hook 和备份的库清单变了，StatefulSet 没有滚动；`coupon_db` 和授权在主库和从库上都在。
+    - 镜像 `ee89a38-p4` 构建通过：Dockerfile 补的那一行（复制 `services/coupon/go.mod`）是对的。
+    - coupon 先上，两个副本就绪后分到了 `order.events` 的分区。order 滚动时新 Pod 自己跑了迁移：两个订单库各 12 个新列（4 张订单表各 2 列、4 张明细表各 1 列），主库和从库都在；冷库 3 个新列，迁移用了 2 秒。gateway 最后上。渲染结果和线上的 release 比过，只差镜像 tag 和 `COUPON_ADDR`；流量规则和访问控制只有新增。
+    - 滚动期间探针每分钟 60 次下单都成功，三个服务的日志里没有新的警告和错误，告警只有 Watchdog。
+    - 从入口冒烟（`api.oppenheimer.test`，用户 88000001，SKU 1002，满 100 减 20 的券）：领券后是 `available`；带券下单应付 10900、优惠 2000，券 `locked`；支付后订单 `paid`、券 `redeemed`。第二张券下单后取消，券回到 `available`。拿已核销的券再下单，订单 `failed`，`fail_reason` 是 `COUPON_ALREADY_USED`。第三次领券答 409 `COUPON_CLAIM_LIMIT_REACHED`。
+    - 没有验证的：券服务挂掉时熔断器在集群上的行为（要做故障注入，另行登记）；带券下单的吞吐（8b）。
 
 ### 8b 规则、退款、过期、分片、压测
 
