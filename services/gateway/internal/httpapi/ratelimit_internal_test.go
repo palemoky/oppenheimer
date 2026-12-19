@@ -223,7 +223,7 @@ func TestHopTimeoutMatchesEnvoy(t *testing.T) {
 		t.Errorf("DownstreamHopTimeout %v must be shorter than DefaultCallTimeout %v", DownstreamHopTimeout, DefaultCallTimeout)
 	}
 	// gateway 的边车只有出站监听，每个下游一个。
-	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true}
+	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true, "to_coupon": true}
 	for _, l := range doc.StaticResources.Listeners {
 		if !want[l.Name] {
 			t.Errorf("unexpected listener %q; update this test if the gateway got a new downstream", l.Name)

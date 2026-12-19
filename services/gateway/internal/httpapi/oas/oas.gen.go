@@ -395,7 +395,10 @@ type Order struct {
 	Discount *Money `json:"discount,omitempty"`
 
 	// ExpireTime 支付截止时间，过期未支付的订单会被关闭
-	ExpireTime time.Time   `json:"expire_time"`
+	ExpireTime time.Time `json:"expire_time"`
+
+	// FailReason 下单失败的原因码，只在 `failed` 时出现。下单接口先返回 `creating`，失败是之后才知道的， 轮询到 `failed` 时靠它区分原因：例如 `INSUFFICIENT_STOCK`（库存不足）、 `PURCHASE_LIMIT_EXCEEDED`（超过限购）、`COUPON_ALREADY_USED`（券已经被别的订单占用或用掉）、 `COUPON_EXPIRED`（券过期）、`COUPON_NOT_APPLICABLE`（券不适用于这笔订单）、 `COUPON_UNAVAILABLE`（券服务暂时不可用，可以不带券重新下单）、`CREATE_TIMEOUT`（下单超时）。 取值和错误响应里的 `reason` 是同一套码，客户端遇到不认识的码按“下单失败”处理。
+	FailReason *string     `json:"fail_reason,omitempty"`
 	Items      []OrderItem `json:"items"`
 
 	// OrderId 64 位 ID 的十进制字符串。

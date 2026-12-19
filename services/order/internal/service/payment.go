@@ -163,6 +163,8 @@ func (s *Service) HandlePaymentEvent(ctx context.Context, ev *eventv1.PaymentEve
 				paidBody.Delivery = paidDelivery(d)
 			}
 			paidEv := newEvent(ref, now)
+			// 券服务靠它核销（设计文档 8a 第 5 节）。订单行刚在本事务里锁住读出来，券号落库之后不改。
+			paidEv.UserCouponId = o.UserCouponID
 			paidEv.Body = &eventv1.OrderEvent_Paid{Paid: paidBody}
 			events = append(events, paidEv)
 			paid = true

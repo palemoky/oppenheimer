@@ -292,3 +292,24 @@ func TestOrderWithCouponInResponse(t *testing.T) {
 		t.Errorf("body = %s", r.raw)
 	}
 }
+
+// 下单失败的订单把原因码给客户端；别的状态没有这个字段。
+func TestFailedOrderCarriesReason(t *testing.T) {
+	h, order := couponHandler(t, &fakeCoupon{})
+	o := sampleOrder()
+	order.get = func(*orderv1.GetOrderRequest) (*orderv1.GetOrderResponse, error) {
+		return &orderv1.GetOrderResponse{Order: o}, nil
+	}
+	r := do(t, h, "GET", "/api/v1/orders/9007199254741994", "7", "")
+	if _, ok := r.body["fail_reason"]; r.status != http.StatusOK || ok {
+		t.Fatalf("status = %d, order that did not fail has fail_reason: %s", r.status, r.raw)
+	}
+
+	o.Status = orderv1.OrderStatus_ORDER_STATUS_FAILED
+	o.UserCouponId = 8
+	o.FailReason = errx.ReasonCouponExpired
+	r = do(t, h, "GET", "/api/v1/orders/9007199254741994", "7", "")
+	if r.status != http.StatusOK || r.body["status"] != "failed" || r.body["fail_reason"] != errx.ReasonCouponExpired {
+		t.Fatalf("status = %d, body %s", r.status, r.raw)
+	}
+}

@@ -175,7 +175,10 @@ type Order struct {
 	// 用的券。没有用券的订单是 0。
 	UserCouponId int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
-	Discount      *v1.Money `protobuf:"bytes,10,opt,name=discount,proto3" json:"discount,omitempty"`
+	Discount *v1.Money `protobuf:"bytes,10,opt,name=discount,proto3" json:"discount,omitempty"`
+	// 下单失败的原因码（INSUFFICIENT_STOCK、COUPON_EXPIRED、CREATE_TIMEOUT 这一类），只有 FAILED 的订单有值。
+	// 异步下单先答 CREATING，失败是之后才知道的，客户端靠它知道为什么失败。
+	FailReason    string `protobuf:"bytes,11,opt,name=fail_reason,json=failReason,proto3" json:"fail_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -278,6 +281,13 @@ func (x *Order) GetDiscount() *v1.Money {
 		return x.Discount
 	}
 	return nil
+}
+
+func (x *Order) GetFailReason() string {
+	if x != nil {
+		return x.FailReason
+	}
+	return ""
 }
 
 type SubmitOrderItem struct {
@@ -948,7 +958,7 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\x12;\n" +
 	"\n" +
 	"unit_price\x18\x03 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x128\n" +
-	"\bdiscount\x18\x04 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"\xf2\x03\n" +
+	"\bdiscount\x18\x04 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"\x93\x04\n" +
 	"\x05Order\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x129\n" +
@@ -962,7 +972,9 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\bpay_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\apayTime\x12$\n" +
 	"\x0euser_coupon_id\x18\t \x01(\x03R\fuserCouponId\x128\n" +
 	"\bdiscount\x18\n" +
-	" \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"D\n" +
+	" \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\x12\x1f\n" +
+	"\vfail_reason\x18\v \x01(\tR\n" +
+	"failReason\"D\n" +
 	"\x0fSubmitOrderItem\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\xf5\x01\n" +

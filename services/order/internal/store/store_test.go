@@ -3,6 +3,8 @@ package store_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -271,7 +273,7 @@ func TestEveryOrderUpdateBumpsVersion(t *testing.T) {
 	pending := func(t *testing.T, key string) *store.Order {
 		t.Helper()
 		o := insert(t, key)
-		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID, 7, 100, "CNY", o.Items, now); err != nil || !ok {
+		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID, store.Reserved{MerchantID: 7, Total: 100, Currency: "CNY", Items: o.Items}, now); err != nil || !ok {
 			t.Fatalf("MarkReserved = %v, %v", ok, err)
 		}
 		if v := version(t, o.OrderID); v != 1 {
@@ -303,6 +305,54 @@ func TestEveryOrderUpdateBumpsVersion(t *testing.T) {
 			t.Errorf("merchant_id = %d, %v; want 7", got.MerchantID, err)
 		}
 	})
+	// 带券的订单：券号落库时写入，优惠和各行的分摊在 MarkReserved 时写入，读出来原样；事务里读得到券号。
+	t.Run("coupon and discount round trip", func(t *testing.T) {
+		o := f.newOrder(t, 1, "coupon")
+		o.UserCouponID = 7001
+		o.Items = []store.Item{{SKUID: 1, Quantity: 2}, {SKUID: 2, Quantity: 1}}
+		if err := f.store.InsertOrder(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil || got.UserCouponID != 7001 || got.DiscountAmount != 0 {
+			t.Fatalf("after insert coupon=%d discount=%d err=%v; want 7001, 0", got.UserCouponID, got.DiscountAmount, err)
+		}
+		priced := []store.Item{{SKUID: 1, Quantity: 2, UnitPrice: 100, Discount: 45}, {SKUID: 2, Quantity: 1, UnitPrice: 250, Discount: 55}}
+		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID,
+			store.Reserved{MerchantID: 7, Total: 350, Discount: 100, Currency: "CNY", Items: priced}, now); err != nil || !ok {
+			t.Fatalf("MarkReserved = %v, %v", ok, err)
+		}
+		got, err = f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.TotalAmount != 350 || got.DiscountAmount != 100 || got.UserCouponID != 7001 || !slices.Equal(got.Items, priced) {
+			t.Fatalf("after MarkReserved: total=%d discount=%d coupon=%d items=%+v", got.TotalAmount, got.DiscountAmount, got.UserCouponID, got.Items)
+		}
+		if err := f.store.InTx(t.Context(), o.OrderID, func(tx *store.Tx) error {
+			id, err := tx.UserCouponID(t.Context(), o.OrderID)
+			if err != nil || id != 7001 {
+				return fmt.Errorf("Tx.UserCouponID = %d, %w; want 7001", id, err)
+			}
+			locked, err := tx.LockOrder(t.Context(), o.OrderID)
+			if err != nil || locked.UserCouponID != 7001 || locked.DiscountAmount != 100 {
+				return fmt.Errorf("LockOrder coupon=%d discount=%d err=%w", locked.UserCouponID, locked.DiscountAmount, err)
+			}
+			if _, err := tx.UserCouponID(t.Context(), o.OrderID+64); !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("Tx.UserCouponID of a missing order: %w, want ErrNotFound", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("order without a coupon reads zero", func(t *testing.T) {
+		o := pending(t, "plain")
+		got, err := f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil || got.UserCouponID != 0 || got.DiscountAmount != 0 || got.Items[0].Discount != 0 {
+			t.Fatalf("coupon=%d discount=%d item=%+v err=%v; want zeros", got.UserCouponID, got.DiscountAmount, got.Items, err)
+		}
+	})
 	t.Run("MarkCreateFailed", func(t *testing.T) {
 		o := insert(t, "failed")
 		inTx(t, o, 1, func(tx *store.Tx) (bool, error) { return tx.MarkCreateFailed(t.Context(), o.OrderID, "X", now) })
@@ -324,7 +374,7 @@ func TestEveryOrderUpdateBumpsVersion(t *testing.T) {
 	// 条件不满足的更新不改行，版本也不动。
 	t.Run("rejected update leaves the version alone", func(t *testing.T) {
 		o := pending(t, "noop")
-		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID, 8, 1, "CNY", o.Items, now); err != nil || ok {
+		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID, store.Reserved{MerchantID: 8, Total: 1, Currency: "CNY", Items: o.Items}, now); err != nil || ok {
 			t.Fatalf("second MarkReserved = %v, %v; want false, nil", ok, err)
 		}
 		if v := version(t, o.OrderID); v != 1 {

@@ -157,14 +157,20 @@ func hashDelivery(h interface{ Write([]byte) (int, error) }, d *store.Delivery) 
 	_, _ = h.Write(buf[:])
 }
 
-// requestHashWithDelivery 是带配送信息的请求的哈希；d 为 nil 时等于 requestHash(sorted)。
-func requestHashWithDelivery(sorted []store.Item, d *store.Delivery) []byte {
-	if d == nil {
+// submitHash 是一个下单请求的哈希：商品明细，加上配送信息（有的话）和券号（有的话）。
+// 两样都没有时等于 requestHash(sorted)，和加这两个功能之前的哈希相同。
+func submitHash(sorted []store.Item, d *store.Delivery, couponID int64) []byte {
+	if d == nil && couponID == 0 {
 		return requestHash(sorted)
 	}
 	h := sha256.New()
 	hashItems(h, sorted)
-	hashDelivery(h, d)
+	if d != nil {
+		hashDelivery(h, d)
+	}
+	if couponID != 0 {
+		hashCoupon(h, couponID)
+	}
 	return h.Sum(nil)
 }
 

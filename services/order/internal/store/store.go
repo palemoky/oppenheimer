@@ -42,9 +42,15 @@ type Order struct {
 	// MerchantID 是订单所属的商家，预占成功时写入；0 表示还没有（CREATING，或预占前就失败）。
 	MerchantID int64
 	// Version 是行版本号，每次更新加一。只由数据库维护，写入时忽略。
-	Version        int64
-	Status         orderv1.OrderStatus
-	TotalAmount    int64
+	Version int64
+	Status  orderv1.OrderStatus
+	// TotalAmount 是应付金额：商品金额减去 DiscountAmount。支付单的金额以它为准。
+	TotalAmount int64
+	// UserCouponID 是这笔订单要用的券，落库时写入、之后不改；0 表示没有用券。
+	// 它不等于“券已经锁定”：锁券失败的订单（FAILED）上也有它，那时 DiscountAmount 是 0。
+	UserCouponID int64
+	// DiscountAmount 是券减掉的金额，锁券成功（进入 PENDING_PAYMENT）时写入；没有用券或者还没锁定时是 0。
+	DiscountAmount int64
 	Currency       string
 	IdempotencyKey string
 	RequestHash    []byte
@@ -77,6 +83,8 @@ type Item struct {
 	SKUID     int64
 	Quantity  int32
 	UnitPrice int64
+	// Discount 是这一行分摊到的优惠，锁券成功时写入；各行加起来等于订单的 DiscountAmount。
+	Discount int64
 }
 
 // PaymentResult 是 payment_results 表的一行。
@@ -203,7 +211,7 @@ func (s *Store) checkSlot(slot int) error {
 }
 
 const orderColumns = `order_id, user_id, merchant_id, version, status, total_amount, currency, idempotency_key, request_hash,
-	payment_id, fail_reason, expire_at, paid_at, created_at, updated_at`
+	payment_id, fail_reason, expire_at, paid_at, created_at, updated_at, user_coupon_id, discount_amount`
 
 // queryer 让读订单的代码在事务内外共用。
 type queryer interface {
@@ -229,10 +237,10 @@ func (s *Store) InsertOrder(ctx context.Context, o *Order) error {
 		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 		_, err := tx.ExecContext(ctx, `INSERT INTO `+tb.orders+`
 			(order_id, user_id, status, total_amount, currency, idempotency_key, request_hash,
-			 expire_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 expire_at, created_at, updated_at, user_coupon_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			o.OrderID, o.UserID, int32(o.Status), o.TotalAmount, o.Currency, o.IdempotencyKey, o.RequestHash,
-			o.ExpireAt, o.CreatedAt, o.UpdatedAt)
+			o.ExpireAt, o.CreatedAt, o.UpdatedAt, o.UserCouponID)
 		if err != nil {
 			return fmt.Errorf("insert order: %w", err)
 		}
@@ -331,7 +339,7 @@ func scanOrder(row *sql.Row) (*Order, error) {
 		paidAt     sql.NullTime
 	)
 	err := row.Scan(&o.OrderID, &o.UserID, &merchantID, &o.Version, &status, &o.TotalAmount, &o.Currency, &o.IdempotencyKey, &o.RequestHash,
-		&paymentID, &failReason, &o.ExpireAt, &paidAt, &o.CreatedAt, &o.UpdatedAt)
+		&paymentID, &failReason, &o.ExpireAt, &paidAt, &o.CreatedAt, &o.UpdatedAt, &o.UserCouponID, &o.DiscountAmount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -348,7 +356,7 @@ func scanOrder(row *sql.Row) (*Order, error) {
 
 func listItems(ctx context.Context, q queryer, tb tables, orderID int64) ([]Item, error) {
 	rows, err := q.QueryContext(ctx,
-		"SELECT sku_id, quantity, unit_price FROM "+tb.items+" WHERE order_id = ? ORDER BY sku_id", orderID)
+		"SELECT sku_id, quantity, unit_price, discount_amount FROM "+tb.items+" WHERE order_id = ? ORDER BY sku_id", orderID)
 	if err != nil {
 		return nil, fmt.Errorf("query order items: %w", err)
 	}
@@ -356,7 +364,7 @@ func listItems(ctx context.Context, q queryer, tb tables, orderID int64) ([]Item
 	var items []Item
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.SKUID, &it.Quantity, &it.UnitPrice); err != nil {
+		if err := rows.Scan(&it.SKUID, &it.Quantity, &it.UnitPrice, &it.Discount); err != nil {
 			return nil, fmt.Errorf("scan order item: %w", err)
 		}
 		items = append(items, it)
@@ -367,21 +375,35 @@ func listItems(ctx context.Context, q queryer, tb tables, orderID int64) ([]Item
 	return items, nil
 }
 
-// MarkReserved 把 CREATING 的订单改为 PENDING_PAYMENT，写入所属商家、总金额、币种和各商品单价。
+// Reserved 是预占（以及带券订单的锁券）成功之后要写进订单的内容。
+type Reserved struct {
+	MerchantID int64
+	// Total 是应付金额（商品金额减去 Discount）。
+	Total int64
+	// Discount 是券减掉的金额；没有用券的订单是 0。
+	Discount int64
+	Currency string
+	// Items 带着每一行的单价和分摊到的优惠。
+	Items []Item
+}
+
+// MarkReserved 把 CREATING 的订单改为 PENDING_PAYMENT，写入所属商家、应付金额、优惠、币种，以及各商品的单价和分摊。
 // 订单已不在 CREATING 时返回 false，什么都不改。
+//
+// 金额之间的关系（应付加优惠等于各行单价乘数量之和、各行分摊之和等于优惠）由调用方保证，这里原样写入。
 //
 // 更新 orders 的每条语句都带 version = version + 1（见迁移 00002）。漏掉的后果是 CDC 的下游
 // 把这次变更当成重复的旧映像丢掉；TestEveryOrderUpdateBumpsVersion 检查本文件里的每条语句。
-func (s *Store) MarkReserved(ctx context.Context, orderID, merchantID, total int64, currency string, items []Item, now time.Time) (bool, error) {
+func (s *Store) MarkReserved(ctx context.Context, orderID int64, r Reserved, now time.Time) (bool, error) {
 	slot := s.router.ForOrder(orderID)
 	tb := s.tables[slot]
 	var done bool
 	err := mysqlx.InTx(ctx, s.dbOf(slot), func(tx *sql.Tx) error {
 		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
-		res, err := tx.ExecContext(ctx, `UPDATE `+tb.orders+` SET status = ?, merchant_id = ?, total_amount = ?, currency = ?, updated_at = ?,
+		res, err := tx.ExecContext(ctx, `UPDATE `+tb.orders+` SET status = ?, merchant_id = ?, total_amount = ?, discount_amount = ?, currency = ?, updated_at = ?,
 			version = version + 1
 			WHERE order_id = ? AND status = ?`,
-			int32(orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT), merchantID, total, currency, now,
+			int32(orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT), r.MerchantID, r.Total, r.Discount, r.Currency, now,
 			orderID, int32(orderv1.OrderStatus_ORDER_STATUS_CREATING))
 		if err != nil {
 			return fmt.Errorf("mark reserved: %w", err)
@@ -389,9 +411,9 @@ func (s *Store) MarkReserved(ctx context.Context, orderID, merchantID, total int
 		if done, err = affectedOne(res); err != nil || !done {
 			return err
 		}
-		for _, it := range items {
-			if _, err := tx.ExecContext(ctx, "UPDATE "+tb.items+" SET unit_price = ? WHERE order_id = ? AND sku_id = ?", //nolint:gosec // 表名只来自 sharding.Table
-				it.UnitPrice, orderID, it.SKUID); err != nil {
+		for _, it := range r.Items {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+tb.items+" SET unit_price = ?, discount_amount = ? WHERE order_id = ? AND sku_id = ?", //nolint:gosec // 表名只来自 sharding.Table
+				it.UnitPrice, it.Discount, orderID, it.SKUID); err != nil {
 				return fmt.Errorf("update unit price: %w", err)
 			}
 		}
@@ -472,6 +494,25 @@ func (t *Tx) LockOrder(ctx context.Context, orderID int64) (*Order, error) {
 	}
 	return scanOrder(t.tx.QueryRowContext(ctx,
 		"SELECT "+orderColumns+" FROM "+t.tables.orders+" WHERE order_id = ? FOR UPDATE", orderID))
+}
+
+// UserCouponID 在事务里读订单用的券；0 表示没有用券。订单不存在时返回 ErrNotFound。
+//
+// 给写订单事件的事务用：每条事件都要带上券号（券服务靠它决定处理不处理）。在刚做完条件更新的事务里读，
+// 这一行已经被本事务锁住；券号落库之后不改，读到的就是事件该带的那一个。
+func (t *Tx) UserCouponID(ctx context.Context, orderID int64) (int64, error) {
+	if err := t.own(orderID); err != nil {
+		return 0, err
+	}
+	var id int64
+	err := t.tx.QueryRowContext(ctx, "SELECT user_coupon_id FROM "+t.tables.orders+" WHERE order_id = ?", orderID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("get coupon of order %d: %w", orderID, err)
+	}
+	return id, nil
 }
 
 // GetDelivery 在事务里读订单的配送信息。订单没有带配送信息时 ok 为 false。

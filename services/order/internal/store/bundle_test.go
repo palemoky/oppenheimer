@@ -40,6 +40,10 @@ func (f *fixture) oldOrder(t *testing.T, userID, seq int64, status orderv1.Order
 		ExpireAt: oldAt.Add(15 * time.Minute), CreatedAt: oldAt, UpdatedAt: oldAt,
 		Items: []store.Item{{SKUID: 7, Quantity: 2}, {SKUID: 3, Quantity: 1}},
 	}
+	if !nulls {
+		// 非 NULL 的那一种同时是带券的订单：券号、优惠、每行的分摊都不是 0。
+		o.UserCouponID = 500 + seq
+	}
 	if err := f.store.InsertOrder(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +58,8 @@ func (f *fixture) oldOrder(t *testing.T, userID, seq int64, status orderv1.Order
 		updated_at = ? WHERE order_id = ?`,
 		int32(status), merchant, payment, reason, paid, oldAt.Add(5*time.Minute+1*time.Microsecond), id)
 	if !nulls {
+		testdb.MustExec(t, db, "UPDATE "+sharding.Table("orders", slot)+" SET discount_amount = 30 WHERE order_id = ?", id)
+		testdb.MustExec(t, db, "UPDATE "+sharding.Table("order_items", slot)+" SET discount_amount = sku_id WHERE order_id = ?", id)
 		testdb.MustExec(t, db, "INSERT INTO "+sharding.Table("payment_results", slot)+
 			" (payment_id, order_id, succeeded, amount, disposition, created_at) VALUES (?, ?, 1, 990, 2, ?)",
 			900+seq, id, oldAt.Add(4*time.Minute+5*time.Microsecond))
@@ -85,6 +91,12 @@ func TestBundleDigestSameHotAndCold(t *testing.T) {
 	if !hot[0].Order.MerchantID.Valid || hot[1].Order.MerchantID.Valid || !hot[0].Order.FailReason.Valid {
 		t.Fatalf("nullable columns read wrong: %+v / %+v", hot[0].Order, hot[1].Order)
 	}
+	if o := hot[0].Order; o.UserCouponID != 501 || o.DiscountAmount != 30 || hot[0].Items[0].DiscountAmount != 3 || hot[0].Items[1].DiscountAmount != 7 {
+		t.Fatalf("coupon columns read wrong: %+v items %+v", o, hot[0].Items)
+	}
+	if o := hot[1].Order; o.UserCouponID != 0 || o.DiscountAmount != 0 {
+		t.Fatalf("order without a coupon reads coupon=%d discount=%d", o.UserCouponID, o.DiscountAmount)
+	}
 	if err := cold.UpsertBundles(t.Context(), hot); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +110,9 @@ func TestBundleDigestSameHotAndCold(t *testing.T) {
 	}
 	if len(back) != len(hot) {
 		t.Fatalf("read back %d bundles, want %d", len(back), len(hot))
+	}
+	if o := back[0].Order; o.UserCouponID != 501 || o.DiscountAmount != 30 || back[0].Items[1].DiscountAmount != 7 {
+		t.Fatalf("coupon columns read back from the archive wrong: %+v items %+v", o, back[0].Items)
 	}
 	for i := range hot {
 		if hot[i].Digest() != back[i].Digest() {
@@ -116,10 +131,11 @@ func baseBundle() store.Bundle {
 			RequestHash: []byte{1, 2, 0}, PaymentID: sql.Null[int64]{V: 9, Valid: true},
 			FailReason: sql.Null[string]{V: "", Valid: true}, ExpireAt: at.Add(time.Minute),
 			PaidAt: sql.Null[time.Time]{V: at.Add(2 * time.Minute), Valid: true}, CreatedAt: at, UpdatedAt: at.Add(3 * time.Minute),
+			UserCouponID: 77, DiscountAmount: 30,
 		},
 		Items: []store.ItemRow{
-			{OrderID: 1 << 30, SKUID: 1, Quantity: 2, UnitPrice: 100, CreatedAt: at},
-			{OrderID: 1 << 30, SKUID: 2, Quantity: 1, UnitPrice: 790, CreatedAt: at},
+			{OrderID: 1 << 30, SKUID: 1, Quantity: 2, UnitPrice: 100, CreatedAt: at, DiscountAmount: 6},
+			{OrderID: 1 << 30, SKUID: 2, Quantity: 1, UnitPrice: 790, CreatedAt: at, DiscountAmount: 24},
 		},
 		Payments: []store.PaymentRow{
 			{PaymentID: 9, OrderID: 1 << 30, Succeeded: true, Amount: 990, Disposition: eventv1.PaymentDisposition_PAYMENT_DISPOSITION_ACCEPTED, CreatedAt: at},
@@ -155,6 +171,10 @@ func TestBundleDigestCoversEveryColumn(t *testing.T) {
 		"paid_at zero":           func(b *store.Bundle) { b.Order.PaidAt.V = time.Time{} },
 		"created_at":             func(b *store.Bundle) { b.Order.CreatedAt = b.Order.CreatedAt.Add(us) },
 		"updated_at":             func(b *store.Bundle) { b.Order.UpdatedAt = b.Order.UpdatedAt.Add(us) },
+		"user_coupon_id":         func(b *store.Bundle) { b.Order.UserCouponID++ },
+		"discount_amount":        func(b *store.Bundle) { b.Order.DiscountAmount++ },
+		// 优惠从订单行挪到明细行上：两处都算进摘要，挪动不会抵消。
+		"discount moved to item": func(b *store.Bundle) { b.Order.DiscountAmount--; b.Items[0].DiscountAmount++ },
 		// 相邻两个字符串之间挪一个字符：没有长度前缀时这两种拼接是一样的。
 		"currency/key boundary": func(b *store.Bundle) { b.Order.Currency, b.Order.IdempotencyKey = "CN", "Yk" },
 		"item order_id":         func(b *store.Bundle) { b.Items[0].OrderID++ },
@@ -162,6 +182,7 @@ func TestBundleDigestCoversEveryColumn(t *testing.T) {
 		"item quantity":         func(b *store.Bundle) { b.Items[0].Quantity++ },
 		"item unit_price":       func(b *store.Bundle) { b.Items[0].UnitPrice++ },
 		"item created_at":       func(b *store.Bundle) { b.Items[0].CreatedAt = b.Items[0].CreatedAt.Add(us) },
+		"item discount_amount":  func(b *store.Bundle) { b.Items[0].DiscountAmount++ },
 		"item removed":          func(b *store.Bundle) { b.Items = b.Items[:1] },
 		"payment payment_id":    func(b *store.Bundle) { b.Payments[0].PaymentID++ },
 		"payment order_id":      func(b *store.Bundle) { b.Payments[0].OrderID++ },

@@ -209,6 +209,9 @@ type Deps struct {
 	// Location 可选，下单时校验配送范围用（设计文档 10b 第 4 节，见 delivery.go）。
 	// 为空时带配送的订单不校验、直接放行（和开关 delivery_check 关着一样）；不带配送的订单从来不用它。
 	Location DeliveryChecker
+	// Coupon 可选，带券的订单落库时锁券用（设计文档 8a 第 5 节，见 coupon.go）。
+	// 为空时带券的下单请求在受理时被拒绝（FEATURE_DISABLED）；不带券的订单从来不用它。
+	Coupon CouponLocker
 	// Payments 可选，超时关单前查支付单用（ADR-0049，见 closecheck.go）。为空时关单前不查，行为和以前一样。
 	Payments PaymentLookup
 	IDs      IDGenerator
@@ -242,7 +245,12 @@ type Service struct {
 	location  DeliveryChecker
 	// swDelivery 关掉时带配送的订单不问 location，直接放行。
 	swDelivery *degrade.Switch
-	payments   PaymentLookup
+	// coupon 为 nil 表示没有配置券服务。swCoupon 关掉时不受理带券的订单；
+	// couponBreaker 由落库时的 Lock 喂，打开时带券的订单不再等券服务（见 lockCoupon）。
+	coupon        CouponLocker
+	swCoupon      *degrade.Switch
+	couponBreaker *breaker.Breaker
+	payments      PaymentLookup
 	// warmUps 合并对同一组 SKU 的并发预热，见 warmUp。
 	warmUps        singleflight.Group
 	ids            IDGenerator
@@ -365,6 +373,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		sender:         d.Sender,
 		inventory:      d.Inventory,
 		location:       d.Location,
+		coupon:         d.Coupon,
 		payments:       d.Payments,
 		ids:            d.IDs,
 		logger:         logger,
@@ -414,6 +423,10 @@ func New(d Deps, cfg Config) (*Service, error) {
 	s.swDelivery = set.Switch(SwitchDeliveryCheck,
 		"orders with delivery are admitted without asking location whether the destination is in range")
 	s.swDelivery.Watch(s.deliveryStatus)
+	s.couponBreaker = s.newBreaker(couponBreakerName, cfg.BreakerFailures, cooldown)
+	s.swCoupon = set.Switch(SwitchCoupon,
+		"orders with a coupon are rejected (503); orders without a coupon keep working")
+	s.swCoupon.Watch(s.couponStatus)
 
 	// 从库：初始都不健康，探测（ReplicaProber）连续通过之后才读（设计文档 1d 的 6.7）。
 	if d.Store != nil && d.Store.HasReplicas() {
@@ -541,8 +554,10 @@ var errReserveUnknown = errors.New("reserve outcome unknown")
 // advance 把一个已落库的订单往前推进一步，返回推进后的订单。对任意状态的订单都可以安全地重复调用：
 // Reserve 以 order_id 幂等，状态更新都带前置条件。
 //
-// 被库存拒绝不是错误：订单置为 FAILED（同事务写 failed 事件）后正常返回。
-// 返回错误时订单保持 CREATING：errReserveUnknown 和数据库错误可以重试，ErrUnrecoverable 不行。
+// 带券的订单在预占成功之后接着锁券（lockCoupon），两样都成了才进待支付。
+//
+// 被库存拒绝、券不能用都不是错误：订单置为 FAILED（同事务写 failed 事件）后正常返回。
+// 返回错误时订单保持 CREATING：errReserveUnknown、errCouponUnknown 和数据库错误可以重试，ErrUnrecoverable 不行。
 func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int64) (*store.Order, error) {
 	if o.Status != orderv1.OrderStatus_ORDER_STATUS_CREATING {
 		return o, nil
@@ -575,9 +590,29 @@ func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int
 			"order_id", o.OrderID, "merchant_id", merchantID, "store_merchant_id", storeMerchant)
 		return s.failAdvance(ctx, o, errx.ReasonStoreMerchantMismatch)
 	}
+	// 带券的订单接着锁券。排在预占后面：券服务要按各行的金额算优惠，而价格是预占给的。
+	// 券不能用和被库存拒绝走同一条路：置为 FAILED 并写 failed 事件，库存服务据此释放刚才的预占，
+	// 券服务据此释放（这一次没锁上的话，留下标记挡住之后的 Lock）。
+	var discount int64
+	if o.UserCouponID != 0 {
+		var reason string
+		discount, priced, reason, err = s.lockCoupon(ctx, o, merchantID, currency, total, priced)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			s.logger.InfoContext(ctx, "order failed, its coupon cannot be used",
+				"order_id", o.OrderID, "user_coupon_id", o.UserCouponID, "reason", reason)
+			return s.failAdvance(ctx, o, reason)
+		}
+	}
+	// 应付 = 商品金额 - 优惠。lockCoupon 核对过优惠大于 0、严格小于商品金额，所以应付大于 0。
+	payable := total - discount
 	now := s.now()
 	s.pin(ctx, o.OrderID)
-	ok, err := s.store.MarkReserved(ctx, o.OrderID, merchantID, total, currency, priced, now)
+	ok, err := s.store.MarkReserved(ctx, o.OrderID, store.Reserved{
+		MerchantID: merchantID, Total: payable, Discount: discount, Currency: currency, Items: priced,
+	}, now)
 	if err != nil {
 		return nil, fmt.Errorf("mark order %d reserved: %w", o.OrderID, err)
 	}
@@ -586,16 +621,17 @@ func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int
 		s.stamp(ctx, o.OrderID)
 		o.Status = orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT
 		o.MerchantID = merchantID
-		o.TotalAmount = total
+		o.TotalAmount = payable
+		o.DiscountAmount = discount
 		o.Currency = currency
 		o.Items = priced
 		o.UpdatedAt = now
 		return o, nil
 	}
 
-	// 走到这里说明订单在 Reserve 期间被别人改了状态。若它已是 FAILED，本次成功的预占
-	// 不需要在这里处理：把订单置为 FAILED 的一方在同一个事务里写了 failed 事件，
-	// 库存服务消费它时会 Release 掉这份预占（或留下“已释放”标记挡住还在路上的 Reserve）。
+	// 走到这里说明订单在 Reserve（和 Lock）期间被别人改了状态。若它已是 FAILED，本次成功的预占和锁定
+	// 不需要在这里处理：把订单置为 FAILED 的一方在同一个事务里写了 failed 事件（带着券号），
+	// 库存服务消费它时会 Release 掉这份预占（或留下“已释放”标记挡住还在路上的 Reserve），券服务同样释放这次锁定。
 	return s.reload(ctx, o.OrderID)
 }
 
@@ -702,25 +738,40 @@ func addAmount(a, b int64) (int64, bool) {
 }
 
 func toProto(o *store.Order) *orderv1.Order {
+	// 优惠只在券锁定之后才有（DiscountAmount 大于 0）：没有用券、还在 CREATING、因为券失败的订单都不带。
+	discounted := o.DiscountAmount > 0
 	items := make([]*orderv1.OrderItem, 0, len(o.Items))
 	for _, it := range o.Items {
-		items = append(items, &orderv1.OrderItem{
+		pi := &orderv1.OrderItem{
 			SkuId:     it.SKUID,
 			Quantity:  it.Quantity,
 			UnitPrice: &commonv1.Money{Amount: it.UnitPrice, Currency: o.Currency},
-		})
+		}
+		if discounted {
+			// 不在券的适用范围里的行分摊是 0，也写出来：有这个字段就表示“这笔订单用了券”。
+			pi.Discount = &commonv1.Money{Amount: it.Discount, Currency: o.Currency}
+		}
+		items = append(items, pi)
 	}
 	p := &orderv1.Order{
-		OrderId:    o.OrderID,
-		UserId:     o.UserID,
-		Status:     o.Status,
-		Total:      &commonv1.Money{Amount: o.TotalAmount, Currency: o.Currency},
-		Items:      items,
-		CreateTime: timestamppb.New(o.CreatedAt),
-		ExpireTime: timestamppb.New(o.ExpireAt),
+		OrderId:      o.OrderID,
+		UserId:       o.UserID,
+		Status:       o.Status,
+		Total:        &commonv1.Money{Amount: o.TotalAmount, Currency: o.Currency},
+		Items:        items,
+		CreateTime:   timestamppb.New(o.CreatedAt),
+		ExpireTime:   timestamppb.New(o.ExpireAt),
+		UserCouponId: o.UserCouponID,
+	}
+	if discounted {
+		p.Discount = &commonv1.Money{Amount: o.DiscountAmount, Currency: o.Currency}
 	}
 	if !o.PaidAt.IsZero() {
 		p.PayTime = timestamppb.New(o.PaidAt)
+	}
+	// 只有 FAILED 的订单带原因码；库里别的状态这一列本来就是空的，这里再按状态挡一次，不让它出现在别的状态上。
+	if o.Status == orderv1.OrderStatus_ORDER_STATUS_FAILED {
+		p.FailReason = o.FailReason
 	}
 	return p
 }
@@ -1330,6 +1381,11 @@ func (s *Service) addEvents(ctx context.Context, tx *store.Tx, evs ...*eventv1.O
 // transition 在一个事务里执行一次带前置条件的状态更新，并且只在它真的完成了转换（影响 1 行）时
 // 写入对应的事件。这样“事件存在”与“转换由本事务完成”严格等价：
 // 并发的几方里只有赢的那一方发事件，输的一方什么都不写。
+//
+// 事件带上订单用的券（没有用券是 0），在同一个事务里从订单行读：券服务只处理带券号的事件，
+// cancelled、closed、failed 靠它释放券（设计文档 8a 第 5 节）。这里的几个转换（取消、关单、置为失败）
+// 都是不先读订单的条件更新，调用方手里没有券号，所以更新成功之后按主键读一次；这一行刚被本事务改过，
+// 已经锁住、也在缓冲池里。漏带券号的后果是券一直锁着（对账能查出来），所以不让各个调用方各自去填。
 func (s *Service) transition(ctx context.Context, ev *eventv1.OrderEvent,
 	update func(ctx context.Context, tx *store.Tx) (bool, error),
 ) (bool, error) {
@@ -1340,6 +1396,11 @@ func (s *Service) transition(ctx context.Context, ev *eventv1.OrderEvent,
 		if err != nil || !ok {
 			return err
 		}
+		couponID, err := tx.UserCouponID(ctx, ev.GetOrderId())
+		if err != nil {
+			return fmt.Errorf("read coupon of order %d for its event: %w", ev.GetOrderId(), err)
+		}
+		ev.UserCouponId = couponID
 		if err := s.addEvents(ctx, tx, ev); err != nil {
 			return err
 		}

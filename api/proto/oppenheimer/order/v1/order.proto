@@ -97,6 +97,9 @@ message Order {
   int64 user_coupon_id = 9;
   // 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
   oppenheimer.common.v1.Money discount = 10;
+  // 下单失败的原因码（INSUFFICIENT_STOCK、COUPON_EXPIRED、CREATE_TIMEOUT 这一类），只有 FAILED 的订单有值。
+  // 异步下单先答 CREATING，失败是之后才知道的，客户端靠它知道为什么失败。
+  string fail_reason = 11;
 }
 
 message SubmitOrderItem {

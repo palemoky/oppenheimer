@@ -54,6 +54,9 @@ func toOrder(o *orderv1.Order) oas.Order {
 	// 没有用券的订单和以前一样，没有这两个字段。
 	d.UserCouponId = optID(o.GetUserCouponId())
 	d.Discount = optMoney(o.GetDiscount())
+	if r := o.GetFailReason(); r != "" {
+		d.FailReason = &r
+	}
 	return d
 }
 

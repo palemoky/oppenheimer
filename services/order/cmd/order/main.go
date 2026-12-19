@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/palemoky/oppenheimer/api/eventx"
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
@@ -189,6 +190,16 @@ const (
 	locationHopTimeout = locationHopBudget + grpcx.SidecarMargin
 )
 
+// couponHopBudget 是 order 调 coupon 这一跳的预算（deploy/envoy/order.yaml 的 to_coupon 出站路由的 timeout），
+// 有测试核对。这一跳只有“带券的订单落库、预占成功之后锁券”（设计文档 8a 第 5 节），在落库的消费者里、
+// 没有用户在等，和 Reserve 一样按“区分慢和坏”定：Lock 要提交一个事务。取 2 秒而不是 Reserve 的 3 秒，
+// 因为它排在 Reserve 后面：两跳加上落库的订单库事务要在消费者处理一条消息的时限（service.DefaultEventTimeout）
+// 之内，有测试核对。超时按“结果未知”处理，由消费者重试；连续失败几次之后带券的订单不再等它（service 的 lockCoupon）。
+const (
+	couponHopBudget  = 2 * time.Second
+	couponHopTimeout = couponHopBudget + grpcx.SidecarMargin
+)
+
 // reserveMethod 是 Reserve 的完整方法名：进程里按它取时限，两份边车配置里按它（HTTP/2 的 :path）匹配路由。
 const reserveMethod = inventoryv1.InventoryService_Reserve_FullMethodName
 
@@ -267,7 +278,9 @@ type config struct {
 	inventoryAddr    string
 	paymentAddr      string
 	// locationAddr 为空表示没有配置 location：带配送的订单不校验配送范围，直接放行。
-	locationAddr       string
+	locationAddr string
+	// couponAddr 为空表示没有配置 coupon：带券的下单请求在受理时被拒绝（FEATURE_DISABLED）。
+	couponAddr         string
 	paymentTimeout     time.Duration
 	idempotencyTTL     time.Duration
 	sweeper            service.SweeperConfig
@@ -307,9 +320,11 @@ func loadConfig() (config, error) {
 		paymentAddr:   cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083"),
 		// 没有默认地址：order 的这份代码会先于 location 部署。
 		locationAddr: os.Getenv("LOCATION_ADDR"),
-		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
-		redisAddr:    cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix:  os.Getenv("REDIS_PREFIX"),
+		// 同样没有默认地址：order 的这份代码会先于 coupon 部署。
+		couponAddr:  os.Getenv("COUPON_ADDR"),
+		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
+		redisAddr:   cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
+		redisPrefix: os.Getenv("REDIS_PREFIX"),
 	}
 	// 旧的 MYSQL_DSN 指向分片前的 order_db，不能当作任何一个分片库。还设着它说明部署配置没跟上，
 	// 静默忽略会让服务连上默认的本机库，所以直接拒绝启动。
@@ -748,6 +763,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	} else {
 		logger.WarnContext(ctx, "LOCATION_ADDR is not set; orders with delivery are admitted without a delivery range check")
 	}
+	// 带券的订单落库时锁券（设计文档 8a 第 5 节）。没有配置时是 nil：带券的下单请求在受理时被拒绝。
+	// 拨号是惰性的，coupon 此刻不在也照样启动。声明成接口类型的理由同上。
+	var coupon service.CouponLocker
+	if cfg.couponAddr != "" {
+		couponConn, err := grpcx.Dial(cfg.couponAddr, grpcx.WithHopTimeout(couponHopTimeout))
+		if err != nil {
+			return err
+		}
+		defer couponConn.Close()
+		coupon = couponv1.NewCouponServiceClient(couponConn)
+	} else {
+		logger.WarnContext(ctx, "COUPON_ADDR is not set; orders with a coupon are rejected with FEATURE_DISABLED")
+	}
 
 	rctx, rcancel := context.WithTimeout(ctx, redisStartTimeout)
 	defer rcancel()
@@ -867,6 +895,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Inventory:  inventoryv1.NewInventoryServiceClient(conn),
 		Payments:   paymentv1.NewPaymentServiceClient(payConn),
 		Location:   location,
+		Coupon:     coupon,
 		IDs:        ids,
 		Logger:     logger,
 		OrderCache: orderCache,
