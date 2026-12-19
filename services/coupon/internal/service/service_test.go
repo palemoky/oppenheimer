@@ -62,14 +62,21 @@ var (
 	over100 = rule.Rule{Kind: rule.KindThreshold, Currency: "CNY", Threshold: 10000, FaceValue: 2000, Scope: rule.ScopeAll}
 )
 
-// template 建一个固定有效期（t0 前一天到后三十天）的模板。
+// template 建一个固定有效期（t0 前一天到后三十天）的平台券模板。
 func (e *env) template(t *testing.T, r rule.Rule) int64 {
+	t.Helper()
+	return e.layered(t, r, rule.LayerPlatform, false)
+}
+
+// layered 建一个指定层的模板，exclusive 为真时只能单独用。
+func (e *env) layered(t *testing.T, r rule.Rule, layer rule.Layer, exclusive bool) int64 {
 	t.Helper()
 	if err := r.Validate(); err != nil {
 		t.Fatalf("invalid rule: %v", err)
 	}
 	id, err := e.store.CreateTemplate(t.Context(), store.Template{
 		Title: "test coupon", Rule: r, ValidFrom: t0.Add(-24 * time.Hour), ValidUntil: t0.Add(30 * 24 * time.Hour),
+		Layer: layer, Exclusive: exclusive,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +362,7 @@ func TestClaimKeysAreComparedByteForByte(t *testing.T) {
 // 领取后若干天有效的券：有效期从领的那一刻算起。
 func TestClaimRelativeValidity(t *testing.T) {
 	e := newEnv(t)
-	tmpl, err := e.store.CreateTemplate(t.Context(), store.Template{Title: "7 days", Rule: fixed20, ValidDays: 7})
+	tmpl, err := e.store.CreateTemplate(t.Context(), store.Template{Layer: rule.LayerPlatform, Title: "7 days", Rule: fixed20, ValidDays: 7})
 	if err != nil {
 		t.Fatal(err)
 	}

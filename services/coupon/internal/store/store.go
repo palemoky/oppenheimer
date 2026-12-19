@@ -67,6 +67,9 @@ type Template struct {
 	ID    int64
 	Title string
 	Rule  rule.Rule
+	// Layer 和 Exclusive 是叠加的规则（ADR-0067）：每层最多一张，Exclusive 的只能单独用。
+	Layer     rule.Layer
+	Exclusive bool
 	// 有效期两种写法只用一种：ValidDays 大于 0 时是“领取后这么多天”，否则是固定的 [ValidFrom, ValidUntil)。
 	ValidFrom  time.Time
 	ValidUntil time.Time
@@ -105,11 +108,20 @@ type LineDiscount struct {
 	Discount int64 `json:"discount"`
 }
 
+// LockItem 是 coupon_lock_item 的一行：一笔订单锁的一张券。
+type LockItem struct {
+	UserCouponID int64
+	// Discount 是这张券的优惠，Lines 是它在每一行上的分摊。
+	Discount int64
+	Lines    []LineDiscount
+}
+
 // Lock 是 coupon_lock 的一行。
 type Lock struct {
 	OrderID int64
 	UserID  int64
-	// UserCouponID 为 0 表示这一行是先到的 Release 留下的标记，没有券。
+	// UserCouponID 为 0 表示这一行是先到的 Release 留下的标记，没有券。锁了两张券时是券号小的那一张；
+	// 这笔订单的全部券在 coupon_lock_item 里。
 	UserCouponID int64
 	Status       LockStatus
 	Discount     int64
@@ -158,10 +170,10 @@ func (s *Store) CreateTemplate(ctx context.Context, t Template) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO coupon_template
 		       (title, kind, currency, threshold, face_value, pay_rate_bps, max_discount, scope, merchant_id, sku_ids,
-		        valid_from, valid_until, valid_days)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		        valid_from, valid_until, valid_days, layer, exclusive)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Title, t.Rule.Kind, t.Rule.Currency, t.Rule.Threshold, t.Rule.FaceValue, t.Rule.PayRateBps, t.Rule.MaxDiscount,
-		t.Rule.Scope, t.Rule.MerchantID, skus, from, until, t.ValidDays)
+		t.Rule.Scope, t.Rule.MerchantID, skus, from, until, t.ValidDays, t.Layer, t.Exclusive)
 	if err != nil {
 		return 0, fmt.Errorf("insert coupon template: %w", err)
 	}
@@ -180,10 +192,10 @@ func (s *Store) GetTemplate(ctx context.Context, id int64) (t Template, found bo
 	)
 	err = s.db.QueryRowContext(ctx, `
 		SELECT template_id, title, kind, currency, threshold, face_value, pay_rate_bps, max_discount, scope, merchant_id,
-		       sku_ids, valid_from, valid_until, valid_days
+		       sku_ids, valid_from, valid_until, valid_days, layer, exclusive
 		  FROM coupon_template WHERE template_id = ?`, id,
 	).Scan(&t.ID, &t.Title, &t.Rule.Kind, &t.Rule.Currency, &t.Rule.Threshold, &t.Rule.FaceValue, &t.Rule.PayRateBps,
-		&t.Rule.MaxDiscount, &t.Rule.Scope, &t.Rule.MerchantID, &skus, &from, &until, &t.ValidDays)
+		&t.Rule.MaxDiscount, &t.Rule.Scope, &t.Rule.MerchantID, &skus, &from, &until, &t.ValidDays, &t.Layer, &t.Exclusive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Template{}, false, nil
 	}
@@ -318,6 +330,73 @@ func (s *Store) ListUserCoupons(ctx context.Context, userID int64, status Coupon
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list coupons of user %d: %w", userID, err)
+	}
+	return out, nil
+}
+
+// ListUsableCoupons 列出一个用户在 now 能用的券（AVAILABLE，在有效期里），按到期时间从近到远，最多 limit 张。
+// 给试算用：券多的时候先看快到期的。
+//
+// 走 (user_id, user_coupon_id) 的索引读出这个用户的全部券再过滤、排序：用过的券多的用户会多读一些行。
+// 要不要加 (user_id, status, valid_until) 的索引放到分片那一项一起定（设计文档 8b（一）第 6 节）。
+func (s *Store) ListUsableCoupons(ctx context.Context, userID int64, now time.Time, limit int) ([]UserCoupon, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userCouponColumns+`
+		  FROM user_coupon
+		 WHERE user_id = ? AND status = ? AND valid_from <= ? AND valid_until > ?
+		 ORDER BY valid_until, user_coupon_id LIMIT ?`, userID, CouponAvailable, now, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list usable coupons of user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	var out []UserCoupon
+	for rows.Next() {
+		c, err := scanUserCoupon(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan coupon of user %d: %w", userID, err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list usable coupons of user %d: %w", userID, err)
+	}
+	return out, nil
+}
+
+// GetLockItems 读一笔订单锁的券（不加锁），按计算的先后。
+func (s *Store) GetLockItems(ctx context.Context, orderID int64) ([]LockItem, error) {
+	return lockItemsOf(ctx, s.db, orderID)
+}
+
+// rowsQuerier 是 *sql.DB 和 *sql.Tx 都有的多行查询方法。
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func lockItemsOf(ctx context.Context, q rowsQuerier, orderID int64) ([]LockItem, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT user_coupon_id, discount, line_discounts FROM coupon_lock_item WHERE order_id = ? ORDER BY seq`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("select coupon lock items of order %d: %w", orderID, err)
+	}
+	defer rows.Close()
+	var out []LockItem
+	for rows.Next() {
+		var (
+			it    LockItem
+			lines sql.Null[string]
+		)
+		if err := rows.Scan(&it.UserCouponID, &it.Discount, &lines); err != nil {
+			return nil, fmt.Errorf("scan coupon lock item of order %d: %w", orderID, err)
+		}
+		if lines.Valid {
+			if err := json.Unmarshal([]byte(lines.V), &it.Lines); err != nil {
+				return nil, fmt.Errorf("decode line discounts of coupon %d in order %d: %w", it.UserCouponID, orderID, err)
+			}
+		}
+		out = append(out, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select coupon lock items of order %d: %w", orderID, err)
 	}
 	return out, nil
 }
@@ -461,6 +540,27 @@ func (t *Tx) SetLockResult(ctx context.Context, orderID, discount int64, currenc
 	}
 	if !ok {
 		return fmt.Errorf("coupon lock of order %d is not in LOCKED", orderID)
+	}
+	return nil
+}
+
+// LockItems 在事务里读一笔订单锁的券，按计算的先后。调用方已经持有这笔订单的锁定记录的排他锁，
+// 明细只在那把锁下面写，所以这里不用再加锁。
+func (t *Tx) LockItems(ctx context.Context, orderID int64) ([]LockItem, error) {
+	return lockItemsOf(ctx, t.tx, orderID)
+}
+
+// InsertLockItem 记下一笔订单锁的一张券。seq 是计算的先后，从 0 起。
+func (t *Tx) InsertLockItem(ctx context.Context, orderID int64, seq int, it LockItem) error {
+	b, err := json.Marshal(it.Lines)
+	if err != nil {
+		return fmt.Errorf("encode line discounts: %w", err)
+	}
+	_, err = t.tx.ExecContext(ctx, `
+		INSERT INTO coupon_lock_item (order_id, user_coupon_id, seq, discount, line_discounts) VALUES (?, ?, ?, ?, ?)`,
+		orderID, it.UserCouponID, seq, it.Discount, string(b))
+	if err != nil {
+		return fmt.Errorf("insert coupon lock item %d of order %d: %w", it.UserCouponID, orderID, err)
 	}
 	return nil
 }

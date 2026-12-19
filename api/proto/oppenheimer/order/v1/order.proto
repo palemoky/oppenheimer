@@ -93,7 +93,7 @@ message Order {
   google.protobuf.Timestamp expire_time = 7;
   // 仅已支付的订单有值。
   google.protobuf.Timestamp pay_time = 8;
-  // 用的券。没有用券的订单是 0；用了两张时是 coupons 里的第一张。
+  // 用的券。没有用券的订单是 0；用了两张时是券号小的那一张，完整的在 coupons 里。
   int64 user_coupon_id = 9;
   // 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
   oppenheimer.common.v1.Money discount = 10;

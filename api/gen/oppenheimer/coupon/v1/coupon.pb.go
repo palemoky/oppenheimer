@@ -985,7 +985,7 @@ func (x *LockedCoupon) GetDiscount() int64 {
 
 type LockResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 第一张券（按计算的先后）。只锁一张时就是它。
+	// 锁的券里券号小的那一张。只锁一张时就是它。
 	UserCouponId int64 `protobuf:"varint,1,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 总优惠，大于 0，严格小于各行金额之和。
 	Discount *v1.Money `protobuf:"bytes,2,opt,name=discount,proto3" json:"discount,omitempty"`

@@ -78,6 +78,8 @@ type OrderRow struct {
 	UpdatedAt      time.Time
 	UserCouponID   int64
 	DiscountAmount int64
+	// Coupons 是 coupons 列的原文（MySQL 读出来的 JSON 是规范化过的，热库和冷库读到的文本相同）。
+	Coupons sql.Null[string]
 }
 
 // ItemRow 是 order_items 表的一行，全部 6 列。
@@ -117,7 +119,8 @@ func (d Digest) String() string { return hex.EncodeToString(d[:]) }
 //
 // v2（阶段 8）：订单行多了 user_coupon_id、discount_amount，明细多了 discount_amount。摘要不落盘，
 // 只在一次归档里拿热库和冷库读出来的内容各算一遍来比，所以换版本不需要迁移任何东西。
-const digestDomain = "oppenheimer/order-bundle/v2"
+// v3（8b）：订单行多了 coupons。
+const digestDomain = "oppenheimer/order-bundle/v3"
 
 // Digest 返回 b 的摘要，覆盖三张表的全部列（冷库的 archived_at 不是订单的内容，不算）。
 //
@@ -156,6 +159,10 @@ func (b *Bundle) Digest() Digest {
 	e.time(o.UpdatedAt)
 	e.int(o.UserCouponID)
 	e.int(o.DiscountAmount)
+	e.present(o.Coupons.Valid)
+	if o.Coupons.Valid {
+		e.str(o.Coupons.V)
+	}
 
 	items := slices.SortedFunc(slices.Values(b.Items), func(x, y ItemRow) int { return cmp.Compare(x.SKUID, y.SKUID) })
 	e.int(int64(len(items)))
@@ -229,7 +236,7 @@ var (
 	bundleOrderCols = []string{
 		"order_id", "user_id", "merchant_id", "version", "status", "total_amount", "currency", "idempotency_key",
 		"request_hash", "payment_id", "fail_reason", "expire_at", "paid_at", "created_at", "updated_at",
-		"user_coupon_id", "discount_amount",
+		"user_coupon_id", "discount_amount", "coupons",
 	}
 	bundleItemCols    = []string{"order_id", "sku_id", "quantity", "unit_price", "created_at", "discount_amount"}
 	bundlePaymentCols = []string{"payment_id", "order_id", "succeeded", "amount", "disposition", "created_at"}
@@ -239,7 +246,7 @@ func orderArgs(o *OrderRow) []any {
 	return []any{
 		o.OrderID, o.UserID, o.MerchantID, o.Version, int32(o.Status), o.TotalAmount, o.Currency, o.IdempotencyKey,
 		o.RequestHash, o.PaymentID, o.FailReason, o.ExpireAt, o.PaidAt, o.CreatedAt, o.UpdatedAt,
-		o.UserCouponID, o.DiscountAmount,
+		o.UserCouponID, o.DiscountAmount, o.Coupons,
 	}
 }
 
@@ -384,7 +391,7 @@ func readBundles(ctx context.Context, q queryer, tb tables, ids []int64, lock bo
 		)
 		err := rows.Scan(&o.OrderID, &o.UserID, &o.MerchantID, &o.Version, &status, &o.TotalAmount, &o.Currency,
 			&o.IdempotencyKey, &o.RequestHash, &o.PaymentID, &o.FailReason, &o.ExpireAt, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt,
-			&o.UserCouponID, &o.DiscountAmount)
+			&o.UserCouponID, &o.DiscountAmount, &o.Coupons)
 		o.Status = orderv1.OrderStatus(status)
 		return b, err
 	})

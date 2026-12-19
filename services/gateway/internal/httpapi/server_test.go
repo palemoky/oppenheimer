@@ -88,7 +88,12 @@ func (f *fakePayment) GetPayment(_ context.Context, in *paymentv1.GetPaymentRequ
 
 type fakeInventory struct {
 	inventoryv1.InventoryServiceClient
-	getStock func(ctx context.Context, in *inventoryv1.GetStockRequest) (*inventoryv1.GetStockResponse, error)
+	getStock  func(ctx context.Context, in *inventoryv1.GetStockRequest) (*inventoryv1.GetStockResponse, error)
+	getPrices func(ctx context.Context, in *inventoryv1.GetPricesRequest) (*inventoryv1.GetPricesResponse, error)
+}
+
+func (f *fakeInventory) GetPrices(ctx context.Context, in *inventoryv1.GetPricesRequest, _ ...grpc.CallOption) (*inventoryv1.GetPricesResponse, error) {
+	return f.getPrices(ctx, in)
 }
 
 func (f *fakeInventory) GetStock(ctx context.Context, in *inventoryv1.GetStockRequest, _ ...grpc.CallOption) (*inventoryv1.GetStockResponse, error) {

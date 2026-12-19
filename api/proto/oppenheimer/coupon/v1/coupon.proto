@@ -220,7 +220,7 @@ message LockedCoupon {
 }
 
 message LockResponse {
-  // 第一张券（按计算的先后）。只锁一张时就是它。
+  // 锁的券里券号小的那一张。只锁一张时就是它。
   int64 user_coupon_id = 1;
   // 总优惠，大于 0，严格小于各行金额之和。
   oppenheimer.common.v1.Money discount = 2;

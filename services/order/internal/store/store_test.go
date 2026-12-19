@@ -330,16 +330,66 @@ func TestEveryOrderUpdateBumpsVersion(t *testing.T) {
 			t.Fatalf("after MarkReserved: total=%d discount=%d coupon=%d items=%+v", got.TotalAmount, got.DiscountAmount, got.UserCouponID, got.Items)
 		}
 		if err := f.store.InTx(t.Context(), o.OrderID, func(tx *store.Tx) error {
-			id, err := tx.UserCouponID(t.Context(), o.OrderID)
-			if err != nil || id != 7001 {
-				return fmt.Errorf("Tx.UserCouponID = %d, %w; want 7001", id, err)
+			ids, err := tx.CouponIDs(t.Context(), o.OrderID)
+			if err != nil || !slices.Equal(ids, []int64{7001}) {
+				return fmt.Errorf("Tx.CouponIDs = %v, %w; want [7001]", ids, err)
 			}
 			locked, err := tx.LockOrder(t.Context(), o.OrderID)
 			if err != nil || locked.UserCouponID != 7001 || locked.DiscountAmount != 100 {
 				return fmt.Errorf("LockOrder coupon=%d discount=%d err=%w", locked.UserCouponID, locked.DiscountAmount, err)
 			}
-			if _, err := tx.UserCouponID(t.Context(), o.OrderID+64); !errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf("Tx.UserCouponID of a missing order: %w, want ErrNotFound", err)
+			if _, err := tx.CouponIDs(t.Context(), o.OrderID+64); !errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("Tx.CouponIDs of a missing order: %w, want ErrNotFound", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// 两张券：落库时只有券号，MarkReserved 之后是计算的先后和各自的优惠；事务里读到的券号从小到大。
+	// 上面那个用例不写 coupons 列（旧版本写的行就是那样），读出来是 user_coupon_id 那一张、优惠是合计。
+	t.Run("two coupons round trip", func(t *testing.T) {
+		o := f.newOrder(t, 1, "two coupons")
+		o.UserCouponID = 7001
+		o.Coupons = []store.OrderCoupon{{ID: 7001}, {ID: 7002}}
+		o.Items = []store.Item{{SKUID: 1, Quantity: 2}}
+		if err := f.store.InsertOrder(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil || got.UserCouponID != 7001 || !slices.Equal(got.Coupons, o.Coupons) {
+			t.Fatalf("after insert coupon=%d coupons=%+v err=%v", got.UserCouponID, got.Coupons, err)
+		}
+		locked := []store.OrderCoupon{{ID: 7002, Discount: 30}, {ID: 7001, Discount: 70}}
+		priced := []store.Item{{SKUID: 1, Quantity: 2, UnitPrice: 100, Discount: 100}}
+		if ok, err := f.store.MarkReserved(t.Context(), o.OrderID,
+			store.Reserved{MerchantID: 7, Total: 100, Discount: 100, Currency: "CNY", Coupons: locked, Items: priced}, now); err != nil || !ok {
+			t.Fatalf("MarkReserved = %v, %v", ok, err)
+		}
+		got, err = f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil || got.DiscountAmount != 100 || !slices.Equal(got.Coupons, locked) {
+			t.Fatalf("after MarkReserved discount=%d coupons=%+v err=%v", got.DiscountAmount, got.Coupons, err)
+		}
+		if err := f.store.InTx(t.Context(), o.OrderID, func(tx *store.Tx) error {
+			ids, err := tx.CouponIDs(t.Context(), o.OrderID)
+			if err != nil || !slices.Equal(ids, []int64{7001, 7002}) {
+				return fmt.Errorf("Tx.CouponIDs = %v, %w; want [7001 7002]", ids, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("order without a coupon has no coupons", func(t *testing.T) {
+		o := pending(t, "no coupons")
+		got, err := f.store.GetOrder(t.Context(), o.OrderID)
+		if err != nil || len(got.Coupons) != 0 {
+			t.Fatalf("coupons=%+v err=%v; want none", got.Coupons, err)
+		}
+		if err := f.store.InTx(t.Context(), o.OrderID, func(tx *store.Tx) error {
+			ids, err := tx.CouponIDs(t.Context(), o.OrderID)
+			if err != nil || len(ids) != 0 {
+				return fmt.Errorf("Tx.CouponIDs = %v, %w; want none", ids, err)
 			}
 			return nil
 		}); err != nil {

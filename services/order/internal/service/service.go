@@ -593,25 +593,29 @@ func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int
 	// 带券的订单接着锁券。排在预占后面：券服务要按各行的金额算优惠，而价格是预占给的。
 	// 券不能用和被库存拒绝走同一条路：置为 FAILED 并写 failed 事件，库存服务据此释放刚才的预占，
 	// 券服务据此释放（这一次没锁上的话，留下标记挡住之后的 Lock）。
-	var discount int64
-	if o.UserCouponID != 0 {
-		var reason string
-		discount, priced, reason, err = s.lockCoupon(ctx, o, merchantID, currency, total, priced)
+	var (
+		discount int64
+		coupons  []store.OrderCoupon
+	)
+	if len(o.Coupons) > 0 {
+		locked, reason, err := s.lockCoupon(ctx, o, merchantID, currency, total, priced)
 		if err != nil {
 			return nil, err
 		}
 		if reason != "" {
-			s.logger.InfoContext(ctx, "order failed, its coupon cannot be used",
-				"order_id", o.OrderID, "user_coupon_id", o.UserCouponID, "reason", reason)
+			// 有一张不能用，整笔订单失败：不去掉它继续下单（用户看到的应付是按这几张券算的）。
+			s.logger.InfoContext(ctx, "order failed, its coupons cannot be used",
+				"order_id", o.OrderID, "user_coupon_id", o.UserCouponID, "coupons", len(o.Coupons), "reason", reason)
 			return s.failAdvance(ctx, o, reason)
 		}
+		discount, priced, coupons = locked.Discount, locked.Items, locked.Coupons
 	}
 	// 应付 = 商品金额 - 优惠。lockCoupon 核对过优惠大于 0、严格小于商品金额，所以应付大于 0。
 	payable := total - discount
 	now := s.now()
 	s.pin(ctx, o.OrderID)
 	ok, err := s.store.MarkReserved(ctx, o.OrderID, store.Reserved{
-		MerchantID: merchantID, Total: payable, Discount: discount, Currency: currency, Items: priced,
+		MerchantID: merchantID, Total: payable, Discount: discount, Currency: currency, Coupons: coupons, Items: priced,
 	}, now)
 	if err != nil {
 		return nil, fmt.Errorf("mark order %d reserved: %w", o.OrderID, err)
@@ -623,6 +627,9 @@ func (s *Service) advance(ctx context.Context, o *store.Order, storeMerchant int
 		o.MerchantID = merchantID
 		o.TotalAmount = payable
 		o.DiscountAmount = discount
+		if len(coupons) > 0 {
+			o.Coupons = coupons
+		}
 		o.Currency = currency
 		o.Items = priced
 		o.UpdatedAt = now
@@ -765,6 +772,11 @@ func toProto(o *store.Order) *orderv1.Order {
 	}
 	if discounted {
 		p.Discount = &commonv1.Money{Amount: o.DiscountAmount, Currency: o.Currency}
+		for _, c := range o.Coupons {
+			p.Coupons = append(p.Coupons, &orderv1.OrderCoupon{
+				UserCouponId: c.ID, Discount: &commonv1.Money{Amount: c.Discount, Currency: o.Currency},
+			})
+		}
 	}
 	if !o.PaidAt.IsZero() {
 		p.PayTime = timestamppb.New(o.PaidAt)
@@ -1396,11 +1408,11 @@ func (s *Service) transition(ctx context.Context, ev *eventv1.OrderEvent,
 		if err != nil || !ok {
 			return err
 		}
-		couponID, err := tx.UserCouponID(ctx, ev.GetOrderId())
+		couponIDs, err := tx.CouponIDs(ctx, ev.GetOrderId())
 		if err != nil {
-			return fmt.Errorf("read coupon of order %d for its event: %w", ev.GetOrderId(), err)
+			return fmt.Errorf("read coupons of order %d for its event: %w", ev.GetOrderId(), err)
 		}
-		ev.UserCouponId = couponID
+		setEventCoupons(ev, couponIDs)
 		if err := s.addEvents(ctx, tx, ev); err != nil {
 			return err
 		}

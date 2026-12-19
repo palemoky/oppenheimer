@@ -51,7 +51,7 @@ func (h *held) all() []*testOrder {
 // clear 清空券库，建一个模板和一个批次（总量 1000，每人 3 张）。fixture 的 reset 不认识券库。
 func (c *couponFix) clear() {
 	c.f.t.Helper()
-	for _, tb := range []string{"coupon_flow", "coupon_lock", "user_coupon", "user_batch_claim", "coupon_batch", "coupon_template"} {
+	for _, tb := range []string{"coupon_flow", "coupon_lock_item", "coupon_lock", "user_coupon", "user_batch_claim", "coupon_batch", "coupon_template"} {
 		c.f.exec(c.db, "DELETE FROM "+tb)
 	}
 	c.f.exec(c.db, "INSERT INTO coupon_template (template_id, title, kind, face_value, scope, valid_days) VALUES (1, 't', 3, 100, 1, 30)")
@@ -96,6 +96,36 @@ func (c *couponFix) hold(o *testOrder, discount int64) int64 {
 	c.addLock(o.id, o.user, id, lock, discount)
 	c.f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = ? WHERE user_coupon_id = ?", uc, o.id, id)
 	return id
+}
+
+// hold2 让订单 o 占着两张新领的券（设计文档 8b（一））：订单行的 coupons 列按计算的先后记着两张（券号大的那张在前），
+// user_coupon_id 是券号小的那张，优惠是合计；券服务里一条锁定记录、两条明细，两张券都记着这笔订单。
+// 返回两张券的券号，从小到大。
+func (c *couponFix) hold2(o *testOrder, d1, d2 int64) (lo, hi int64) {
+	c.f.t.Helper()
+	lo, hi = c.claim(o.user), c.claim(o.user)
+	c.setOrder(o, "user_coupon_id = ?, discount_amount = ?, coupons = ?", lo, d1+d2,
+		fmt.Sprintf(`[{"id":%d,"discount":%d},{"id":%d,"discount":%d}]`, hi, d2, lo, d1))
+	lock, uc := lockLocked, ucLocked
+	if o.paid() {
+		lock, uc = lockRedeemed, ucRedeemed
+	}
+	c.addLock(o.id, o.user, lo, lock, d1+d2)
+	c.f.exec(c.db, "INSERT INTO coupon_lock_item (order_id, user_coupon_id, seq, discount, line_discounts) VALUES (?, ?, 0, ?, '[]'), (?, ?, 1, ?, '[]')",
+		o.id, hi, d2, o.id, lo, d1)
+	c.f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = ? WHERE user_coupon_id IN (?, ?)", uc, o.id, lo, hi)
+	return lo, hi
+}
+
+// seed2 在 seed 之外再让两笔订单各占两张券：热库里一笔待支付的、冷库里一笔已支付的。
+func (c *couponFix) seed2() (pending, cold *testOrder) {
+	c.f.t.Helper()
+	c.seed()
+	pending = c.f.pick(5, where("dense", false, statusPending))
+	cold = c.f.pick(5, where("sparse", true, statusPaid))
+	c.hold2(pending, 30, 70)
+	c.hold2(cold, 20, 45)
+	return pending, cold
 }
 
 func (c *couponFix) addLock(orderID, user, couponID int64, status int, discount int64) {
@@ -253,6 +283,40 @@ func TestCoupon(t *testing.T) {
 			other := c.claim(o.user)
 			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ?", ucAvailable, o.id)
 			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = ? WHERE user_coupon_id = ?", ucRedeemed, o.id, other)
+			return one(ComparisonCouponHeld, orderKey(o), Mismatch)
+		}},
+		// 以下是一笔订单用两张券的（设计文档 8b（一）第 8 节）。seed 造的那些是没有明细的旧数据，两种并存。
+		{name: "orders holding two coupons agree with their locks", do: func(*fixture) map[string]want {
+			c.seed2()
+			return nil
+		}},
+		// 总优惠一样，两张券各自减的不一样：订单上记的和券服务算的不是同一个结果。
+		{name: "two coupons, per-coupon discounts differ", do: func(*fixture) map[string]want {
+			o, _ := c.seed2()
+			f.exec(c.db, "UPDATE coupon_lock_item SET discount = discount + 1 WHERE order_id = ? AND seq = 0", o.id)
+			f.exec(c.db, "UPDATE coupon_lock_item SET discount = discount - 1 WHERE order_id = ? AND seq = 1", o.id)
+			return one(PairCoupon, orderKey(o), Mismatch)
+		}},
+		{name: "archived order records another second coupon", do: func(*fixture) map[string]want {
+			_, o := c.seed2()
+			c.setOrder(o, "coupons = JSON_SET(coupons, '$[0].id', 4242)")
+			return one(PairCoupon, orderKey(o), Mismatch)
+		}},
+		// 订单用了两张，券服务只锁了一张：订单对券、券服务自己的两张表都对不上。
+		{name: "two coupons, one was never locked", do: func(*fixture) map[string]want {
+			o, _ := c.seed2()
+			f.exec(c.db, "DELETE FROM coupon_lock_item WHERE order_id = ? AND seq = 0", o.id)
+			return map[string]want{PairCoupon: {orderKey(o): Mismatch}, ComparisonCouponHeld: {orderKey(o): Mismatch}}
+		}},
+		// 核销到一半（正常不会发生，核销在一个事务里）：一张核销了，一张还锁着。
+		{name: "two coupons, one redeemed and one still locked", do: func(*fixture) map[string]want {
+			_, o := c.seed2()
+			f.exec(c.db, "UPDATE user_coupon SET status = ? WHERE order_id = ? ORDER BY user_coupon_id LIMIT 1", ucLocked, o.id)
+			return one(ComparisonCouponHeld, orderKey(o), Mismatch)
+		}},
+		{name: "two coupons, one went back to available", do: func(*fixture) map[string]want {
+			o, _ := c.seed2()
+			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ? ORDER BY user_coupon_id DESC LIMIT 1", ucAvailable, o.id)
 			return one(ComparisonCouponHeld, orderKey(o), Mismatch)
 		}},
 		// 不在这一对里的：没有用券的订单；带着券号但已经结束的订单（券不可用而失败的、取消后券已退回的），

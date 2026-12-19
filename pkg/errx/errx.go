@@ -89,11 +89,13 @@ const (
 	ReasonCouponBatchNotOpen      = "COUPON_BATCH_NOT_OPEN"
 	ReasonCouponSoldOut           = "COUPON_SOLD_OUT"
 	ReasonCouponClaimLimitReached = "COUPON_CLAIM_LIMIT_REACHED"
-	// 用券：这四个也是订单因为券不能用而失败时的 fail_reason。
+	// 用券：这五个也是订单因为券不能用而失败时的 fail_reason。
 	ReasonCouponNotFound      = "COUPON_NOT_FOUND"
 	ReasonCouponAlreadyUsed   = "COUPON_ALREADY_USED"
 	ReasonCouponExpired       = "COUPON_EXPIRED"
 	ReasonCouponNotApplicable = "COUPON_NOT_APPLICABLE"
+	// 两张券各自可能都能用，但不能同用：在同一层，或者其中一张只能单独用（ADR-0067）。
+	ReasonCouponNotStackable = "COUPON_NOT_STACKABLE"
 	// 一笔订单对券的锁定记录。
 	ReasonCouponLockReleased = "COUPON_LOCK_RELEASED"
 	ReasonCouponLockMismatch = "COUPON_LOCK_MISMATCH"

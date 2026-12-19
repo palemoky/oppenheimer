@@ -178,17 +178,17 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 		badRequest(c, msg)
 		return
 	}
-	var userCouponID int64
-	switch len(couponIDs) {
-	case 0:
-	case 1:
-		// 一张券不管写在哪个字段里，带给 order 的都是 8a 的那个字段：新旧版本的 order 都认得。
+	// 一张券不管写在哪个字段里，带给 order 的都是 8a 的那个字段：新旧版本的 order 都认得。
+	// 两张券用 user_coupon_ids（设计文档 8b（一）第 7 节）。还没升级的 order 不认识这个字段，会悄悄忽略、
+	// 按不用券成交，所以部署的次序是 coupon、order、最后 gateway：gateway 放两张券进来时 order 已经全部是新的。
+	var (
+		userCouponID  int64
+		userCouponIDs []int64
+	)
+	if len(couponIDs) == 1 {
 		userCouponID = couponIDs[0]
-	default:
-		// 两张券要等 order 接上多券的 Lock（设计文档 8b（一）第 7 节）。现在的 order 不认识 user_coupon_ids，
-		// 带下去会被悄悄忽略，订单按不用券成交；宁可在这里明说还不能用。order 接入时这一支改成原样带下去。
-		writeDegraded(c, errx.ReasonFeatureDisabled, "using two coupons on one order is not available yet; order with one coupon")
-		return
+	} else {
+		userCouponIDs = couponIDs
 	}
 
 	resp, err := s.deps.Order.SubmitOrder(c.Request.Context(), &orderv1.SubmitOrderRequest{
@@ -197,6 +197,7 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 		Items:          items,
 		Delivery:       delivery,
 		UserCouponId:   userCouponID,
+		UserCouponIds:  userCouponIDs,
 	})
 	if err != nil {
 		s.writeGRPCError(c, err)

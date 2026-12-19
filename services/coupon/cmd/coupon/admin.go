@@ -98,6 +98,8 @@ func parseTemplate(args []string) (store.Template, error) {
 		from      = fs.String("valid-from", "", "start of the validity period, RFC 3339 (with -valid-until)")
 		until     = fs.String("valid-until", "", "end of the validity period (exclusive), RFC 3339")
 		days      = fs.Int("valid-days", 0, "valid for this many days after claiming (instead of -valid-from/-valid-until)")
+		layer     = fs.String("layer", "", "shop or platform: an order uses at most one coupon per layer, shop first (default: shop for -scope merchant, else platform)")
+		exclusive = fs.Bool("exclusive", false, "the coupon cannot be combined with any other coupon")
 	)
 	if err := fs.Parse(args); err != nil {
 		return store.Template{}, err
@@ -145,6 +147,22 @@ func parseTemplate(args []string) (store.Template, error) {
 	}
 	if err := t.Rule.Validate(); err != nil {
 		return store.Template{}, fmt.Errorf("invalid rule: %w", err)
+	}
+	// 层和适用范围是两回事（一张限 SKU 的券可以是店铺出的也可以是平台出的），所以可以显式给；
+	// 不给时按最常见的情形：限一个商家的是店铺券，其余是平台券。
+	t.Exclusive = *exclusive
+	switch *layer {
+	case "shop":
+		t.Layer = rule.LayerShop
+	case "platform":
+		t.Layer = rule.LayerPlatform
+	case "":
+		t.Layer = rule.LayerPlatform
+		if t.Rule.Scope == rule.ScopeMerchant {
+			t.Layer = rule.LayerShop
+		}
+	default:
+		return store.Template{}, fmt.Errorf("-layer must be shop or platform, got %q", *layer)
 	}
 
 	switch {

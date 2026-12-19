@@ -112,6 +112,41 @@ func (s *Store) GetStock(ctx context.Context, skuID int64) (stock Stock, found b
 	return stock, true, nil
 }
 
+// SKUPrice 是一个 SKU 的单价和它所属的商家。
+type SKUPrice struct {
+	SKUID      int64
+	MerchantID int64
+	UnitPrice  Price
+}
+
+// GetPrices 读一组 SKU 的单价和商家，以 sku_id 为键。不存在的 SKU 不在结果里。skuIDs 不能为空。
+func (s *Store) GetPrices(ctx context.Context, skuIDs []int64) (map[int64]SKUPrice, error) {
+	args := make([]any, len(skuIDs))
+	for i, id := range skuIDs {
+		args[i] = id
+	}
+	// 拼进去的只有占位符，个数由调用方限制。
+	query := `SELECT sku_id, merchant_id, unit_price, currency FROM sku_stock WHERE sku_id IN (?` + //nolint:gosec // 只拼接占位符
+		strings.Repeat(",?", len(skuIDs)-1) + `)`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select prices of %d skus: %w", len(skuIDs), err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]SKUPrice, len(skuIDs))
+	for rows.Next() {
+		var p SKUPrice
+		if err := rows.Scan(&p.SKUID, &p.MerchantID, &p.UnitPrice.Amount, &p.UnitPrice.Currency); err != nil {
+			return nil, fmt.Errorf("scan sku price: %w", err)
+		}
+		out[p.SKUID] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read sku prices: %w", err)
+	}
+	return out, nil
+}
+
 // Tx 是事务内的操作集合。
 type Tx struct {
 	tx *sql.Tx

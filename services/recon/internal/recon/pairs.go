@@ -96,6 +96,8 @@ var orderTables = []tableSpec{
 			bytesCol("currency"), bytesCol("idempotency_key"), bytesCol("request_hash"), nullInt("payment_id"),
 			{Name: "fail_reason", Expr: "fail_reason", Kind: merkle.Bytes, Nullable: true},
 			intCol("user_coupon_id"), intCol("discount_amount"),
+			// JSON 列：两侧是同一份数据的原样拷贝，MySQL 读出来的文本是规范化过的，按文本比。
+			{Name: "coupons", Expr: "CAST(coupons AS CHAR)", Kind: merkle.Bytes, Nullable: true},
 		},
 	},
 	{
@@ -362,8 +364,8 @@ func (b *builder) dispatch() (Pair, error) {
 	return Pair{Name: PairDispatch, Comparisons: []Comparison{{Name: PairDispatch, Left: left, Right: &right}}}, nil
 }
 
-// coupon：占着券的订单和券服务里没有释放的锁定记录一一对应，用户、券号、优惠金额、币种、“占着还是已核销”相同
-// （设计文档 8a 第 7 节的前两对）。
+// coupon：占着券的订单和券服务里没有释放的锁定记录一一对应，用户、用的每一张券和它各自减的金额、总优惠、币种、
+// “占着还是已核销”相同（设计文档 8a 第 7 节的前两对，8b（一）第 8 节）。
 //
 // 订单和券在两个库里，靠 order.events 传递，没有事务保证。写法和 stock 一样，两侧都把“已释放”投影成
 // “没有这一行”：订单侧只取带券的 PENDING_PAYMENT 和 PAID，券侧只取 LOCKED 和 REDEEMED。所以设计里的两对
@@ -373,13 +375,20 @@ func (b *builder) dispatch() (Pair, error) {
 //   - 只在右：券被一笔订单占着，而那笔订单不存在、没有成，或者已经取消、关单、失败了。这是“订单取消了券没退”。
 //   - 两边不同，state 一边是 2 一边是 1：订单付了款而券还没核销（或者反过来）。
 //
+// 一笔订单可以用两张券，键仍然是订单号（一笔订单一行），券在 coupons 这一列里：“券号:优惠”按券号从小到大连起来。
+// 订单侧从 orders 的 coupons 列（JSON）展开，券侧从 coupon_lock_item 聚合。两侧都有“没有明细”的行：
+// 加这一列之前、以及升级途中旧版本写的，那时一笔订单只有一张券，就用行上的券号和总优惠。
+// 订单侧只有一张券时也用总优惠，不看 JSON 里记的（理由见 order 的 store.orderCoupons）。
+//
 // 核销和释放是异步的：刚付款、刚取消的订单会短暂地对不上，靠复查（-recheck）滤掉。券锁住之后、订单写成
 // 待支付之前的那一小段（订单还是 CREATING）也是，它只发生在水位线之后的订单上。
 //
 // 这一个比对的差异可以修（Repairable）：按订单此刻的状态重放一次核销或释放，见 CouponRepairer。
 //
-// 第二个比对（coupon/held）是券服务自己的不变式：没有释放的锁定记录和 LOCKED、REDEEMED 的用户券一一对应。
-// 这两张表在一个事务里改，正常不会不一致；比它是因为用户看到的是用户券那一行，第一个比对看的是锁定记录。
+// 第二个比对（coupon/held）是券服务自己的不变式：没有释放的锁定记录锁着的券，正是记着这笔订单的 LOCKED、REDEEMED
+// 的用户券，一张不多一张不少，状态一致。这几张表在一个事务里改，正常不会不一致；比它是因为用户看到的是用户券那一行，
+// 第一个比对看的是锁定记录。键也是订单号：右侧把用户券按订单号聚合成一行，同一笔订单的几张券状态不一样
+// （一张核销了一张还锁着）或者不是同一个用户的时 state 是 0，和左侧一定不同。
 // 用户券上没有以订单号开头的索引，所以右侧不是 RangeIndexed：每一层要展开的节点合成一条全表扫描的语句。
 func (b *builder) coupon() (Pair, error) {
 	c := b.topo.Coupon
@@ -389,6 +398,7 @@ func (b *builder) coupon() (Pair, error) {
 	id := []merkle.Column{intCol("order_id")}
 	// 1 占着（未支付），2 已核销。
 	state := func(expr string) merkle.Column { return merkle.Column{Name: "state", Expr: expr} }
+	coupons := func(expr string) merkle.Column { return merkle.Column{Name: "coupons", Expr: expr, Kind: merkle.Bytes} }
 	held := fmt.Sprintf("status IN (%d, %d)", couponLockLocked, couponLockRedeemed)
 
 	where := and("user_coupon_id > 0", fmt.Sprintf("status IN (%d, %d)", orderPendingPayment, orderPaid), notSeeded)
@@ -397,7 +407,10 @@ func (b *builder) coupon() (Pair, error) {
 		Tables: b.hotAndCold(func(slot int) (string, string) { return sharding.Table("orders", slot), where }, "orders_archive", where),
 		Key:    "order_id", ID: id,
 		Cols: []merkle.Column{
-			intCol("user_id"), intCol("user_coupon_id"),
+			intCol("user_id"),
+			coupons(`CASE WHEN coupons IS NULL OR JSON_LENGTH(coupons) = 1 THEN CONCAT(user_coupon_id, ':', discount_amount)
+				ELSE (SELECT GROUP_CONCAT(CONCAT(j.id, ':', j.discount) ORDER BY j.id SEPARATOR ',')
+				        FROM JSON_TABLE(coupons, '$[*]' COLUMNS (id BIGINT PATH '$.id', discount BIGINT PATH '$.discount')) j) END`),
 			{Name: "discount", Expr: "discount_amount"},
 			bytesCol("currency"),
 			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", orderPaid)),
@@ -408,30 +421,44 @@ func (b *builder) coupon() (Pair, error) {
 		Name: "coupon locks not released", Key: "order_id", ID: id,
 		Tables: []Table{withWhere(lockTable, and(held, notSeeded))},
 		Cols: []merkle.Column{
-			intCol("user_id"), intCol("user_coupon_id"), intCol("discount"), bytesCol("currency"),
+			intCol("user_id"),
+			coupons(`COALESCE((SELECT GROUP_CONCAT(CONCAT(i.user_coupon_id, ':', i.discount) ORDER BY i.user_coupon_id SEPARATOR ',')
+				FROM coupon_lock_item i WHERE i.order_id = coupon_lock.order_id), CONCAT(user_coupon_id, ':', discount))`),
+			intCol("discount"), bytesCol("currency"),
 			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
 		},
 	}
 
-	heldCols := func(st string) []merkle.Column {
-		return []merkle.Column{intCol("user_id"), intCol("user_coupon_id"), state(st)}
+	// 用的券号，从小到大用逗号连起来。
+	ids := func(expr string) merkle.Column {
+		return merkle.Column{Name: "coupon_ids", Expr: expr, Kind: merkle.Bytes}
 	}
 	lockSide := Side{
 		Name: "coupon locks not released", Key: "order_id", ID: id,
 		Tables: []Table{withWhere(lockTable, held)},
-		Cols:   heldCols(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
+		Cols: []merkle.Column{
+			intCol("user_id"),
+			ids(`COALESCE((SELECT GROUP_CONCAT(i.user_coupon_id ORDER BY i.user_coupon_id SEPARATOR ',')
+				FROM coupon_lock_item i WHERE i.order_id = coupon_lock.order_id), CONCAT(user_coupon_id))`),
+			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
+		},
 	}
-	coupons := Side{
+	userCoupons := Side{
 		Name: "coupons locked or redeemed", Key: "order_id", ID: id,
 		Tables: []Table{{
-			DB: c, Label: c.Name + ".user_coupon", From: "user_coupon",
-			Where: fmt.Sprintf("status IN (%d, %d)", userCouponLocked, userCouponRedeemed),
+			DB: c, Label: c.Name + ".user_coupon",
+			From: fmt.Sprintf(`(SELECT order_id, MIN(user_id) AS user_id,
+				       GROUP_CONCAT(user_coupon_id ORDER BY user_coupon_id SEPARATOR ',') AS coupon_ids,
+				       CASE WHEN MIN(status) <> MAX(status) OR MIN(user_id) <> MAX(user_id) THEN 0
+				            WHEN MIN(status) = %d THEN 2 ELSE 1 END AS state
+				  FROM user_coupon WHERE status IN (%d, %d) GROUP BY order_id) held_coupons`,
+				userCouponRedeemed, userCouponLocked, userCouponRedeemed),
 		}},
-		Cols: heldCols(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", userCouponRedeemed)),
+		Cols: []merkle.Column{intCol("user_id"), ids("coupon_ids"), state("state")},
 	}
 	return Pair{Name: PairCoupon, Comparisons: []Comparison{
 		{Name: PairCoupon, Left: orders, Right: &locks, Repairable: true},
-		{Name: ComparisonCouponHeld, Left: lockSide, Right: &coupons},
+		{Name: ComparisonCouponHeld, Left: lockSide, Right: &userCoupons},
 	}}, nil
 }
 

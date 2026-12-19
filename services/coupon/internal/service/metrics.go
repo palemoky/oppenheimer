@@ -42,6 +42,7 @@ var rejectReasons = func() map[string]metric.AddOption {
 		errx.ReasonCouponAlreadyUsed,
 		errx.ReasonCouponExpired,
 		errx.ReasonCouponNotApplicable,
+		errx.ReasonCouponNotStackable,
 		errx.ReasonCouponLockReleased,
 		errx.ReasonCouponLockMismatch,
 		"other",

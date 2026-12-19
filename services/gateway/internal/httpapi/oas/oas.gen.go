@@ -514,7 +514,7 @@ type Order struct {
 	// Total 应付金额：商品金额减去 `discount`。
 	Total Money `json:"total"`
 
-	// UserCouponId 这笔订单用的券，没有用券时不出现。用了两张时是其中的第一张，完整的在 `coupons` 里
+	// UserCouponId 这笔订单用的券，没有用券时不出现。用了两张时是券号小的那一张，完整的在 `coupons` 里
 	//
 	// Examples: 9007199254741994
 	UserCouponId *Id `json:"user_coupon_id,omitempty"`

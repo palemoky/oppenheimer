@@ -1273,7 +1273,7 @@ components:
           type: string
           format: date-time
         user_coupon_id:
-          description: 这笔订单用的券，没有用券时不出现。用了两张时是其中的第一张，完整的在 `coupons` 里
+          description: 这笔订单用的券，没有用券时不出现。用了两张时是券号小的那一张，完整的在 `coupons` 里
           $ref: '#/components/schemas/Id'
         discount:
           description: 券减掉的金额（用了两张时是合计）。没有用券、或者订单还在 `creating`（券还没锁定）时不出现

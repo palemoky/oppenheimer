@@ -52,9 +52,9 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	if err := validateDelivery(req.GetDelivery()); err != nil {
 		return nil, admissionFailed(ctx, err)
 	}
-	couponID := req.GetUserCouponId()
-	if couponID < 0 {
-		return nil, admissionFailed(ctx, invalidArgument("user_coupon_id must not be negative"))
+	couponIDs, err := submitCouponIDs(req.GetUserCouponId(), req.GetUserCouponIds())
+	if err != nil {
+		return nil, admissionFailed(ctx, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.submitTimeout)
 	defer cancel()
@@ -69,7 +69,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	}
 	// 带券的订单：用券被关掉、或者券服务的熔断器开着时不受理（coupon.go）。排在 admitLanding 前面：
 	// 它不访问任何依赖，被它拒绝的请求不应该占掉落库健康半开时的那一个探测名额。
-	if err := s.admitCoupon(couponID); err != nil {
+	if err := s.admitCoupon(len(couponIDs) > 0); err != nil {
 		return nil, admissionFailed(ctx, err)
 	}
 	settle, err := s.admitLanding(userID)
@@ -112,7 +112,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 		OrderID:        orderID,
 		UserID:         userID,
 		IdempotencyKey: req.GetIdempotencyKey(),
-		RequestHash:    submitHash(items, delivery, couponID),
+		RequestHash:    submitHash(items, delivery, couponIDs),
 		Items:          gateItems(items),
 		Now:            accepted,
 		IdempotencyTTL: s.idemTTL,
@@ -170,7 +170,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	}
 
 	expire := accepted.Add(s.paymentTimeout)
-	if err := s.publish(ctx, hreq, items, delivery, couponID, expire); err != nil {
+	if err := s.publish(ctx, hreq, items, delivery, couponIDs, expire); err != nil {
 		return s.publishFailed(ctx, orderID, userID, items, accepted, err)
 	}
 	published = true
@@ -331,7 +331,7 @@ func (s *Service) landingQueue(orderID int64) string {
 // publish 在一次 Send 里发出 order.submit 和 order.close.delay。
 // 只有 order.submit 失败才算失败：延迟关单的消息丢了由 sweeper 兜底（ADR-0009）。
 func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items []store.Item, delivery *store.Delivery,
-	couponID int64, expire time.Time,
+	couponIDs []int64, expire time.Time,
 ) error {
 	submitted := &eventv1.OrderSubmitted{
 		OrderId:        req.OrderID,
@@ -341,7 +341,11 @@ func (s *Service) publish(ctx context.Context, req stockgate.HoldRequest, items 
 		AcceptTime:     timestamppb.New(req.Now),
 		ExpireTime:     timestamppb.New(expire),
 		Delivery:       submittedDelivery(delivery),
-		UserCouponId:   couponID,
+		UserCouponIds:  couponIDs,
+	}
+	if len(couponIDs) > 0 {
+		// 券号小的那一张：还没升级的落库实例只认这个字段。两张券的请求要等 order 全部升级之后才放进来（由 gateway 把关）。
+		submitted.UserCouponId = couponIDs[0]
 	}
 	for _, it := range items {
 		submitted.Items = append(submitted.Items, &eventv1.SubmittedItem{SkuId: it.SKUID, Quantity: it.Quantity})
@@ -609,8 +613,10 @@ func orderFromSubmitted(m *eventv1.OrderSubmitted) (*store.Order, error) {
 		return nil, invalid("no items")
 	case m.GetAcceptTime() == nil || m.GetExpireTime() == nil:
 		return nil, invalid("missing accept or expire time")
-	case m.GetUserCouponId() < 0:
-		return nil, invalid("negative user_coupon_id")
+	}
+	coupons, err := submittedCoupons(m.GetUserCouponId(), m.GetUserCouponIds())
+	if err != nil {
+		return nil, invalid("%v", err)
 	}
 	items := make([]store.Item, 0, len(m.GetItems()))
 	for _, it := range m.GetItems() {
@@ -633,6 +639,7 @@ func orderFromSubmitted(m *eventv1.OrderSubmitted) (*store.Order, error) {
 		IdempotencyKey: m.GetIdempotencyKey(),
 		RequestHash:    m.GetRequestHash(),
 		UserCouponID:   m.GetUserCouponId(),
+		Coupons:        coupons,
 		// 创建时间是受理时间，支付截止时间是受理时定下的那个（用户在受理时就已经看到了它）。
 		CreatedAt: m.GetAcceptTime().AsTime().UTC().Truncate(time.Microsecond),
 		ExpireAt:  m.GetExpireTime().AsTime().UTC().Truncate(time.Microsecond),

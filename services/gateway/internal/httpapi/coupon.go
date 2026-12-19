@@ -1,8 +1,11 @@
-// 本文件是优惠券的两个接口：领券、我的券（设计文档 8a）。下单用券在 CreateOrder 里，只是把券号带给 order。
+// 本文件是优惠券的三个接口：领券、我的券（设计文档 8a）、试算（设计文档 8b（一））。
+// 下单用券在 CreateOrder 里，只是把券号带给 order。
 
 package httpapi
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -11,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi/oas"
 )
@@ -86,12 +90,136 @@ func orderCouponIDs(one *oas.ID, many *[]oas.ID) (ids []int64, msg string) {
 	return ids, ""
 }
 
+// maxQuoteItems 是一次试算最多的商品行数，和 inventory.GetPrices 一次最多查的 SKU 数一样。
+const maxQuoteItems = 100
+
 // QuoteCoupons 实现 POST /api/v1/coupons/quote（设计文档 8b（一）第 6 节）。
 //
-// 接口先定下来了（规范先行，ADR-0005），实现还没有做：要先有 inventory.GetPrices 和 coupon.Quote。
-// 在那之前按“功能不可用”作答，和没有配券服务时一样。
+// 两步：向库存服务要这些商品的单价和商家，算出各行的金额；交给券服务试算。这里不算优惠，也不判断券能不能用，
+// 那是券服务的事，而且和下单之后落库时的 Lock 是同一套代码。价格由 gateway 去取而不是让客户端报：
+// 客户端报的价格不可信，试算出来的数会和下单之后的对不上。
+//
+// 只读：不锁券，不占库存，可以随意重试。
 func (s *server) QuoteCoupons(c *gin.Context) {
-	writeDegraded(c, errx.ReasonFeatureDisabled, "this feature is not available yet, retry later")
+	client, ok := s.coupon(c)
+	if !ok {
+		return
+	}
+	var req oas.CouponQuoteRequest
+	if !decodeBody(c, &req, false) {
+		return
+	}
+	if n := len(req.Items); n == 0 || n > maxQuoteItems {
+		badRequest(c, "items must have 1 to "+strconv.Itoa(maxQuoteItems)+" entries")
+		return
+	}
+	skuIDs := make([]int64, 0, len(req.Items))
+	for _, it := range req.Items {
+		if it.SkuId <= 0 || it.Quantity <= 0 {
+			badRequest(c, "each item needs a positive sku_id and quantity")
+			return
+		}
+		if slices.Contains(skuIDs, int64(it.SkuId)) {
+			badRequest(c, "items must not repeat a sku_id")
+			return
+		}
+		skuIDs = append(skuIDs, int64(it.SkuId))
+	}
+	selected, msg := orderCouponIDs(nil, req.UserCouponIds)
+	if msg != "" {
+		badRequest(c, msg)
+		return
+	}
+
+	ctx := c.Request.Context()
+	prices, err := s.deps.Inventory.GetPrices(ctx, &inventoryv1.GetPricesRequest{SkuIds: skuIDs})
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	if len(prices.GetPrices()) != len(skuIDs) {
+		s.writeGRPCError(c, fmt.Errorf("inventory returned %d prices for %d skus", len(prices.GetPrices()), len(skuIDs)))
+		return
+	}
+	first := prices.GetPrices()[0]
+	quote := &couponv1.QuoteRequest{
+		UserId: userID(c), MerchantId: first.GetMerchantId(), Currency: first.GetUnitPrice().GetCurrency(),
+		Lines: make([]*couponv1.LockLine, len(skuIDs)), UserCouponIds: selected,
+	}
+	var goods int64
+	for i, p := range prices.GetPrices() {
+		if p.GetSkuId() != skuIDs[i] {
+			s.writeGRPCError(c, fmt.Errorf("inventory returned the price of sku %d for sku %d", p.GetSkuId(), skuIDs[i]))
+			return
+		}
+		// 一笔订单的商品属于同一个商家、同一个币种；下单时由库存服务检查（MIXED_MERCHANTS），这里先说出来。
+		if p.GetMerchantId() != quote.GetMerchantId() || p.GetUnitPrice().GetCurrency() != quote.GetCurrency() {
+			badRequest(c, "items must belong to one merchant and be priced in one currency")
+			return
+		}
+		price, qty := p.GetUnitPrice().GetAmount(), int64(req.Items[i].Quantity)
+		if price < 0 || (price > 0 && qty > (math.MaxInt64-goods)/price) {
+			badRequest(c, "order amount is out of range")
+			return
+		}
+		quote.Lines[i] = &couponv1.LockLine{SkuId: skuIDs[i], Amount: price * qty}
+		goods += price * qty
+	}
+
+	resp, err := client.Quote(ctx, quote)
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	cur := quote.GetCurrency()
+	out := oas.CouponQuote{
+		GoodsAmount: oas.Money{Amount: goods, Currency: cur},
+		Coupons:     make([]oas.QuotedCoupon, 0, len(resp.GetCoupons())),
+		Best:        toStackQuote(resp.GetBest(), goods, cur),
+		Selected:    toStackQuote(resp.GetSelected(), goods, cur),
+		Stale:       prices.GetStale(),
+		Truncated:   resp.GetTruncated(),
+	}
+	for _, qc := range resp.GetCoupons() {
+		o := oas.QuotedCoupon{Coupon: toUserCoupon(qc.GetCoupon()), Usable: qc.GetUsable()}
+		if qc.GetUsable() {
+			o.Discount = &oas.Money{Amount: qc.GetDiscount(), Currency: cur}
+		} else if r := qc.GetReason(); r != "" {
+			o.Reason = &r
+		}
+		out.Coupons = append(out.Coupons, o)
+	}
+	if qe := resp.GetSelectedError(); qe != nil {
+		out.SelectedError = zeroOf(out.SelectedError)
+		out.SelectedError.Reason = qe.GetReason()
+		if id := qe.GetUserCouponId(); id != 0 {
+			v := oas.ID(id)
+			out.SelectedError.UserCouponId = &v
+		}
+	}
+	writeJSON(c, http.StatusOK, out)
+}
+
+// zeroOf 返回一个新的 T。生成的代码里有没有名字的结构体类型（selected_error），用它建出来而不用照抄一遍字段。
+func zeroOf[T any](*T) *T { return new(T) }
+
+// toStackQuote 把券服务算的一组券变成对外的样子；没有这一组时是 nil。
+func toStackQuote(st *couponv1.QuotedStack, goods int64, currency string) *oas.CouponStackQuote {
+	if st == nil {
+		return nil
+	}
+	discount := st.GetDiscount().GetAmount()
+	out := &oas.CouponStackQuote{
+		Coupons:  make([]oas.CouponDiscount, 0, len(st.GetCoupons())),
+		Discount: oas.Money{Amount: discount, Currency: currency},
+		Payable:  oas.Money{Amount: goods - discount, Currency: currency},
+	}
+	for _, c := range st.GetCoupons() {
+		out.Coupons = append(out.Coupons, oas.CouponDiscount{
+			UserCouponId: oas.ID(c.GetUserCouponId()), Discount: oas.Money{Amount: c.GetDiscount(), Currency: currency},
+		})
+	}
+	return out
 }
 
 // ListCoupons 实现 GET /api/v1/coupons。cursor 对客户端不透明，实际是下一页的 before_user_coupon_id。

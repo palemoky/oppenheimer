@@ -5,12 +5,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
 	"github.com/palemoky/oppenheimer/pkg/breaker"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/errx"
@@ -99,8 +101,8 @@ func isCouponReason(reason string) bool { return strings.HasPrefix(reason, "COUP
 // 不能直接读 State()：熔断器是在有人申请调用时才从打开走到半开的，只读状态的话它永远停在打开。
 // 半开时有一个很小的窗口：受理刚好拿着探测的名额、还没还回去，落库的 Lock 这时来申请会被拒绝，
 // 那笔订单被置为失败。只在半开时出现，后果和熔断器还没恢复一样。
-func (s *Service) admitCoupon(couponID int64) error {
-	if couponID == 0 {
+func (s *Service) admitCoupon(withCoupon bool) error {
+	if !withCoupon {
 		return nil
 	}
 	if s.coupon == nil || s.swCoupon.Off() {
@@ -137,16 +139,24 @@ func (s *Service) admitCoupon(couponID int64) error {
 // 同样的理由，结果未知不报告给落库健康（HandleOrderSubmitted）：那个熔断器打开会拒绝所有下单。
 func (s *Service) lockCoupon(ctx context.Context, o *store.Order, merchantID int64, currency string,
 	goods int64, priced []store.Item,
-) (discount int64, items []store.Item, reason string, err error) {
+) (locked lockedCoupons, reason string, err error) {
 	if s.coupon == nil {
 		// 受理的实例配了券服务、落库的实例没有配（配置不一致，或者滚动更新的中途）。
 		couponLockDone(ctx, couponGivenUp)
-		return 0, nil, errx.ReasonCouponUnavailable, nil
+		return lockedCoupons{}, errx.ReasonCouponUnavailable, nil
 	}
 	req := &couponv1.LockRequest{
-		OrderId: o.OrderID, UserId: o.UserID, UserCouponId: o.UserCouponID,
+		OrderId: o.OrderID, UserId: o.UserID,
 		MerchantId: merchantID, Currency: currency,
 		Lines: make([]*couponv1.LockLine, 0, len(priced)),
+	}
+	// 只有一张券时用 8a 的写法：还没升级的券服务也认得。两张券要券服务先升级（部署的次序：coupon、order、gateway）。
+	if len(o.Coupons) == 1 {
+		req.UserCouponId = o.Coupons[0].ID
+	} else {
+		for _, c := range o.Coupons {
+			req.UserCouponIds = append(req.UserCouponIds, c.ID)
+		}
 	}
 	for _, it := range priced {
 		// priceItems 已经算过同一个乘积并检查过溢出。
@@ -157,66 +167,114 @@ func (s *Service) lockCoupon(ctx context.Context, o *store.Order, merchantID int
 	if berr != nil {
 		// 熔断器没有放行不是这次推进的错误：它的意思是“不等券服务了”，订单按券不可用置为失败（见上面的说明）。
 		couponLockDone(ctx, couponGivenUp)
-		return 0, nil, errx.ReasonCouponUnavailable, nil //nolint:nilerr // 有意的：不放行按“券不可用”作答
+		return lockedCoupons{}, errx.ReasonCouponUnavailable, nil //nolint:nilerr // 有意的：不放行按“券不可用”作答
 	}
 	resp, lerr := s.coupon.Lock(ctx, req)
 	if lerr == nil {
 		done(breaker.Success)
-		items, discount, err = checkLocked(req, resp, goods, priced)
+		locked, err = checkLocked(req, resp, goods, priced)
 		if err != nil {
 			couponLockDone(ctx, couponInvalid)
-			return 0, nil, "", fmt.Errorf("%w: invalid coupon lock response for order %d: %w", ErrUnrecoverable, o.OrderID, err)
+			return lockedCoupons{}, "", fmt.Errorf("%w: invalid coupon lock response for order %d: %w", ErrUnrecoverable, o.OrderID, err)
 		}
 		couponLockDone(ctx, couponLocked)
-		return discount, items, "", nil
+		return locked, "", nil
 	}
 	switch r := errx.Reason(lerr); {
 	case r == errx.ReasonCouponNotFound, r == errx.ReasonCouponAlreadyUsed,
 		r == errx.ReasonCouponExpired, r == errx.ReasonCouponNotApplicable,
+		// 这几张券不能同用（同一层的两张，或者其中有只能单独用的）。
+		r == errx.ReasonCouponNotStackable,
 		// 这笔订单的锁定已经被释放：只有订单走到终态（或对账修复）才会释放，订单不会再往前走了。
 		// 和库存的 RESERVATION_RELEASED 一样处理；订单已经是终态时 failAdvance 什么都不改。
 		r == errx.ReasonCouponLockReleased:
 		done(breaker.Success)
 		couponLockDone(ctx, couponRejected)
-		return 0, nil, r, nil
+		return lockedCoupons{}, r, nil
 	case r == errx.ReasonCouponLockMismatch, errx.Code(lerr) == codes.InvalidArgument:
 		// 每次推进发出的请求都来自同一份落库数据和同一次预占的结果，不可能和上一次不同；
 		// 参数不合法也是重试多少次都一样。不自作主张修复。
 		done(breaker.Success)
 		couponLockDone(ctx, couponInvalid)
-		return 0, nil, "", fmt.Errorf("%w: coupon lock of order %d: %w", ErrUnrecoverable, o.OrderID, lerr)
+		return lockedCoupons{}, "", fmt.Errorf("%w: coupon lock of order %d: %w", ErrUnrecoverable, o.OrderID, lerr)
 	default:
 		// 超时、不可达、被边车摘除、券服务自己的库不可用（COUPON_UNAVAILABLE）：券可能锁上了也可能没有。
 		done(depOutcome(ctx, lerr))
 		couponLockDone(ctx, couponUnknown)
-		return 0, nil, "", fmt.Errorf("order %d: %w: %w", o.OrderID, errCouponUnknown, lerr)
+		return lockedCoupons{}, "", fmt.Errorf("order %d: %w: %w", o.OrderID, errCouponUnknown, lerr)
 	}
 }
 
-// checkLocked 核对券服务的答复，返回带着分摊的各行（顺序同 priced）和总优惠。
+// lockedCoupons 是一次锁券核对过的结果。
+type lockedCoupons struct {
+	// Discount 是总优惠，大于 0、严格小于商品金额。
+	Discount int64
+	// Items 是带着分摊的各行，顺序同传入的 priced。
+	Items []store.Item
+	// Coupons 是每一张券和它减掉的金额，按券服务计算的先后；加起来等于 Discount。
+	Coupons []store.OrderCoupon
+}
+
+// checkLocked 核对券服务的答复。
 //
 // 优惠是券服务算的（规则在它手里，算两遍迟早不一致），order 不重算，只核对答复自洽、和这笔订单对得上：
-// 答的是这张券、这个币种；总优惠大于 0、严格小于商品金额（不产生 0 元订单）；每一行都有分摊、不为负、
-// 不超过这一行的金额；分摊加起来等于总优惠。任何一项不满足都不写进订单：这些数随后就是用户要付的钱。
-func checkLocked(req *couponv1.LockRequest, resp *couponv1.LockResponse, goods int64, priced []store.Item) ([]store.Item, int64, error) {
-	if got := resp.GetUserCouponId(); got != req.GetUserCouponId() {
-		return nil, 0, fmt.Errorf("response is for coupon %d, want %d", got, req.GetUserCouponId())
+// 答的是这笔订单要用的那几张券、这个币种；总优惠大于 0、严格小于商品金额（不产生 0 元订单）；
+// 每一张券减的大于 0，加起来等于总优惠；每一行都有分摊、不为负、不超过这一行的金额；分摊加起来等于总优惠。
+// 任何一项不满足都不写进订单：这些数随后就是用户要付的钱。
+func checkLocked(req *couponv1.LockRequest, resp *couponv1.LockResponse, goods int64, priced []store.Item) (lockedCoupons, error) {
+	want := req.GetUserCouponIds()
+	if len(want) == 0 {
+		want = []int64{req.GetUserCouponId()}
+	}
+	// 请求里的券号是从小到大的（落库时排的），答复的 user_coupon_id 是其中最小的那一张。
+	if got := resp.GetUserCouponId(); got != want[0] {
+		return lockedCoupons{}, fmt.Errorf("response is for coupon %d, want %d", got, want[0])
 	}
 	d := resp.GetDiscount()
 	if d == nil || d.GetCurrency() != req.GetCurrency() {
-		return nil, 0, fmt.Errorf("discount currency %q, order currency %q", d.GetCurrency(), req.GetCurrency())
+		return lockedCoupons{}, fmt.Errorf("discount currency %q, order currency %q", d.GetCurrency(), req.GetCurrency())
 	}
 	discount := d.GetAmount()
 	if discount <= 0 || discount >= goods {
-		return nil, 0, fmt.Errorf("discount %d is not within (0, %d)", discount, goods)
+		return lockedCoupons{}, fmt.Errorf("discount %d is not within (0, %d)", discount, goods)
 	}
+
+	var coupons []store.OrderCoupon
+	if len(resp.GetCoupons()) == 0 && len(want) == 1 {
+		// 还没升级的券服务不答按券的明细。只有一张券，它减的就是总优惠。
+		coupons = []store.OrderCoupon{{ID: want[0], Discount: discount}}
+	} else {
+		if len(resp.GetCoupons()) != len(want) {
+			return lockedCoupons{}, fmt.Errorf("response has %d coupons, want %d", len(resp.GetCoupons()), len(want))
+		}
+		var sum int64
+		for _, c := range resp.GetCoupons() {
+			id, share := c.GetUserCouponId(), c.GetDiscount()
+			if !slices.Contains(want, id) {
+				return lockedCoupons{}, fmt.Errorf("response has coupon %d, which the order does not use", id)
+			}
+			if slices.ContainsFunc(coupons, func(x store.OrderCoupon) bool { return x.ID == id }) {
+				return lockedCoupons{}, fmt.Errorf("response has coupon %d twice", id)
+			}
+			// 每一张不超过总优惠，张数最多两张，sum 不会溢出。
+			if share <= 0 || share > discount {
+				return lockedCoupons{}, fmt.Errorf("discount %d of coupon %d is not within (0, %d]", share, id, discount)
+			}
+			sum += share
+			coupons = append(coupons, store.OrderCoupon{ID: id, Discount: share})
+		}
+		if sum != discount {
+			return lockedCoupons{}, fmt.Errorf("coupon discounts add up to %d, discount is %d", sum, discount)
+		}
+	}
+
 	if len(resp.GetLines()) != len(priced) {
-		return nil, 0, fmt.Errorf("response has %d lines, want %d", len(resp.GetLines()), len(priced))
+		return lockedCoupons{}, fmt.Errorf("response has %d lines, want %d", len(resp.GetLines()), len(priced))
 	}
 	bySKU := make(map[int64]int64, len(priced))
 	for _, l := range resp.GetLines() {
 		if _, dup := bySKU[l.GetSkuId()]; dup {
-			return nil, 0, fmt.Errorf("duplicate line for sku %d", l.GetSkuId())
+			return lockedCoupons{}, fmt.Errorf("duplicate line for sku %d", l.GetSkuId())
 		}
 		bySKU[l.GetSkuId()] = l.GetDiscount()
 	}
@@ -225,20 +283,20 @@ func checkLocked(req *couponv1.LockRequest, resp *couponv1.LockResponse, goods i
 	for i, it := range priced {
 		share, ok := bySKU[it.SKUID]
 		if !ok {
-			return nil, 0, fmt.Errorf("no line for sku %d", it.SKUID)
+			return lockedCoupons{}, fmt.Errorf("no line for sku %d", it.SKUID)
 		}
 		// 每一行不超过自己的金额，各行金额之和是 goods（没有溢出），所以 sum 不会溢出。
 		if amount := it.UnitPrice * int64(it.Quantity); share < 0 || share > amount {
-			return nil, 0, fmt.Errorf("line discount %d of sku %d is not within [0, %d]", share, it.SKUID, amount)
+			return lockedCoupons{}, fmt.Errorf("line discount %d of sku %d is not within [0, %d]", share, it.SKUID, amount)
 		}
 		sum += share
 		out[i] = it
 		out[i].Discount = share
 	}
 	if sum != discount {
-		return nil, 0, fmt.Errorf("line discounts add up to %d, discount is %d", sum, discount)
+		return lockedCoupons{}, fmt.Errorf("line discounts add up to %d, discount is %d", sum, discount)
 	}
-	return out, discount, nil
+	return lockedCoupons{Discount: discount, Items: out, Coupons: coupons}, nil
 }
 
 // couponStatus 是下单用券当前的状态，给 GET /degrade 用。
@@ -253,11 +311,91 @@ func (s *Service) couponStatus() degrade.Status {
 	}
 }
 
-// hashCoupon 把券号算进请求哈希：同一个幂等键换了券是另一个请求。前面的一个字节把它和别的段分开
-// （商品明细 12 字节一组，配送 25 字节，券 9 字节，任意组合的总长度都不相同）；不带券的请求不调用它，哈希和以前一样。
+// maxOrderCoupons 是一笔订单最多用几张券：店铺券、平台券各一张（ADR-0067）。能不能同用由券服务判断，这里只管张数。
+const maxOrderCoupons = 2
+
+// submitCouponIDs 从下单请求的两个字段里取出要用的券，券号从小到大；不用券时为空。
+// 两个字段只能给一个；最多 maxOrderCoupons 张，都是正数，不重复。
+func submitCouponIDs(one int64, many []int64) ([]int64, error) {
+	switch {
+	case one < 0:
+		return nil, invalidArgument("user_coupon_id must not be negative")
+	case one != 0 && len(many) > 0:
+		return nil, invalidArgument("give either user_coupon_id or user_coupon_ids, not both")
+	case one != 0:
+		return []int64{one}, nil
+	case len(many) == 0:
+		return nil, nil
+	case len(many) > maxOrderCoupons:
+		return nil, invalidArgument("at most %d coupons can be used on one order", maxOrderCoupons)
+	}
+	ids := slices.Sorted(slices.Values(many))
+	for i, id := range ids {
+		if id <= 0 {
+			return nil, invalidArgument("user_coupon_ids must be positive")
+		}
+		if i > 0 && ids[i-1] == id {
+			return nil, invalidArgument("coupon %d is given twice", id)
+		}
+	}
+	return ids, nil
+}
+
+// submittedCoupons 检查 order.submit 里的券，变成落库的样子（只有券号，从小到大）。
+//
+// 消息是受理的实例发的：新版本两个字段都填（first 是 ids 里最小的那个），旧版本只填 first。
+// 对不上说明上游有缺陷，不猜它的意思。
+func submittedCoupons(first int64, ids []int64) ([]store.OrderCoupon, error) {
+	if len(ids) == 0 {
+		switch {
+		case first < 0:
+			return nil, errors.New("negative user_coupon_id")
+		case first == 0:
+			return nil, nil
+		}
+		return []store.OrderCoupon{{ID: first}}, nil
+	}
+	if len(ids) > maxOrderCoupons || ids[0] <= 0 || first != ids[0] {
+		return nil, fmt.Errorf("bad coupons: user_coupon_id %d, user_coupon_ids %v", first, ids)
+	}
+	out := make([]store.OrderCoupon, len(ids))
+	for i, id := range ids {
+		if i > 0 && ids[i-1] >= id {
+			return nil, fmt.Errorf("user_coupon_ids %v are not strictly ascending", ids)
+		}
+		out[i] = store.OrderCoupon{ID: id}
+	}
+	return out, nil
+}
+
+// hashCoupon 把一张券的券号算进请求哈希：同一个幂等键换了券是另一个请求。前面的一个字节把它和别的段分开
+// （商品明细 12 字节一组，配送 25 字节，券 9 字节一张、最多两张，任意组合的总长度都不相同：
+// 券和配送这两段的长度除以 12 的余数是 0、9、6、1、10、7 六种）；不带券的请求不调用它，哈希和以前一样。
 func hashCoupon(h interface{ Write([]byte) (int, error) }, couponID int64) {
 	var buf [1 + 8]byte
 	buf[0] = 'C'
 	binary.BigEndian.PutUint64(buf[1:], uint64(couponID)) //nolint:gosec // 已校验为正数
 	_, _ = h.Write(buf[:])
+}
+
+// couponIDsOf 返回订单用的券，券号从小到大。
+func couponIDsOf(o *store.Order) []int64 {
+	if len(o.Coupons) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(o.Coupons))
+	for i, c := range o.Coupons {
+		ids[i] = c.ID
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// setEventCoupons 把订单用的券（券号从小到大）写进订单事件。user_coupon_id 是券号小的那一张：
+// 券服务靠它决定处理不处理这条事件，它不为 0 就按订单号核销或释放这笔订单锁的全部券。
+func setEventCoupons(ev *eventv1.OrderEvent, ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	ev.UserCouponId, ev.UserCouponIds = ids[0], ids
 }

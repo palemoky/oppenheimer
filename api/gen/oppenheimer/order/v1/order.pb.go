@@ -172,7 +172,7 @@ type Order struct {
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 仅已支付的订单有值。
 	PayTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=pay_time,json=payTime,proto3" json:"pay_time,omitempty"`
-	// 用的券。没有用券的订单是 0；用了两张时是 coupons 里的第一张。
+	// 用的券。没有用券的订单是 0；用了两张时是券号小的那一张，完整的在 coupons 里。
 	UserCouponId int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
 	Discount *v1.Money `protobuf:"bytes,10,opt,name=discount,proto3" json:"discount,omitempty"`
