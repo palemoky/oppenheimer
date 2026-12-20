@@ -196,6 +196,34 @@ func TestInTxReportsContextErrorWhenCommitFindsTxDone(t *testing.T) {
 	}
 }
 
+// ctx 在事务中间结束：fn 的下一条语句拿到 sql.ErrTxDone，InTx 返回的错误里同样要认得出 ctx 的错误。
+func TestInTxReportsContextErrorWhenStatementFindsTxDone(t *testing.T) {
+	db := testdb.New(t, migrations, migrationsDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	err := mysqlx.InTx(ctx, db, func(tx *sql.Tx) error {
+		cancel()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := tx.ExecContext(context.WithoutCancel(ctx), "INSERT INTO counter (id, value) VALUES (1, 10) ON DUPLICATE KEY UPDATE value = value")
+			if errors.Is(err, sql.ErrTxDone) {
+				return fmt.Errorf("insert counter: %w", err)
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("transaction still open after cancel: %w", err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("InTx = %v, want an error wrapping context.Canceled and sql.ErrTxDone", err)
+	}
+	if _, ok := counterValue(t, db, 1); ok {
+		t.Error("row exists after the transaction was rolled back")
+	}
+}
+
 func TestInTxRollsBackOnPanic(t *testing.T) {
 	db := testdb.New(t, migrations, migrationsDir)
 

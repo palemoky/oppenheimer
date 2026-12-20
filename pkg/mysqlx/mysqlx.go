@@ -267,6 +267,10 @@ func InTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) (err error
 	}()
 
 	if err = fn(tx); err != nil {
+		// 同一件事早一步：ctx 在事务中间结束，database/sql 回滚之后，fn 的下一条语句拿到的也是 sql.ErrTxDone。
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, sql.ErrTxDone) && !errors.Is(err, cerr) {
+			return fmt.Errorf("%w: %w", cerr, err)
+		}
 		return err
 	}
 	if err = tx.Commit(); err != nil {
