@@ -13,31 +13,33 @@
 
 | | |
 |---|---|
-| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）做完，12-20 部署到了集群并验证过**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-followups`（2026-12-20 从 `main` 开的，PR #37）；PR #36 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
+| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）做完，12-20 部署到了集群并验证过；第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）本机写完、没有提交、没有部署**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 分支 | `phase-8b-refund`（2026-12-20 从 `main` 开的，没有推送）；PR #37 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（退款分摊、过期处理、分片、压测）。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（过期处理、分片、压测）；退款的提交和部署。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-20 约 00:10 UTC。**PR #36 合并了（12-20，`main` 在 `f5ae974`），之后从 `main` 开了 `phase-8b-followups`（PR #37）。**8b 第一项（叠加与最优券）做完了：12-19 23:56 到 12-20 00:02 UTC 部署到了集群并从入口验证过。**
+**写于 2026-12-20 约 02:15 UTC。**主人 12-20 确认了退款设计的八件事（都按建议），**8b 第二项（退款分摊）的代码在本机写完了，全部在 `phase-8b-refund` 的工作区里，没有提交、没有推送，集群没有动。**
 
-- **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第一项最后一个子项下面）：镜像 `b08e397-p4`，按 coupon、inventory、order、gateway 一次滚动一个。`coupon_db` 的迁移 `00002`、两个订单库和冷库的 `coupons` 列在主从上都在。滚动期间探针没有失败，告警只有 Watchdog。
-- **冒烟**：试算推荐“店铺券加平台券”、两张券下单（优惠 3000、应付 9900）、支付后两张都核销；同层两张被拒绝；取消后两张退回；只带一张券照常。新的 recon 镜像一次性跑订单对券，差异 0。
-- **没有验证的**：新旧版本并存时的带券订单；带券下单和试算的吞吐。recon 订单对券的耗时量到了：订单那一侧一遍 20 秒（“等主人定的”第 3 条）。
-- **合并之后做的**（00:20 UTC）：`recon-daily` 带上了订单对券，两个对账 CronJob 的镜像换成 `b08e397-p4`；手工跑了一遍全量，4 分 55 秒，差异 0（[计划文件](plan/phase-8-coupon.md)“把券纳入对账”那一项）。
-- **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- **做了什么**（[设计 8b（二）](design/8b-coupon-refund.md)，[ADR-0068](adr/0068-refund-as-entity-cumulative-proration.md)）：`pkg/prorate`（累计应退减已退）；order 受理退款（`RequestRefund`、`ListRefunds`，每个 slot 两张表）并消费 `refund_completed`；payment 消费 `refund_requested`（带上限的条件更新）；coupon 消费 `refunded`（记每张券退回的补贴，整单退完时退券）；gateway 两个接口；recon 新的一对 `refund`、`coupon` 对认 `RETURNED`；`scripts/expand.sh` 的表清单。
+- **验证**：`make lint` 0 问题；各模块 `make test` 通过；`make e2e` 通过（含两个退款用例）；`make test-faults` 通过（`readmark` 的 `TestStampConcurrent` 偶发失败一次，没有改过那个包，重跑 10 次都过）。**order 的 `internal/service` 包本机要 820 秒，要带 `GOFLAGS='-timeout=40m'` 才跑得完**（见“阻塞项”第一条）。
+- **和设计初稿不一样的三处和初稿漏掉的两处**在设计第 12 节，计划变更记了（归档不带退款表、条件更新不要求 `notified`、0 分的退款不走条件更新；`coupon/held` 两侧都要改、`refunded` 先于 `paid` 到时先补核销）。对账没有做的几条在设计第 8 节。
+- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里有 217 个更早的测试留下的 `test_*` 库（没有连接，没有删）。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **券服务不在时领券答 503 `UNAVAILABLE`，要不要改成带原因码的**：主人 12-20 说按建议改，动手时读了代码，**没有改，建议不改，等主人确认**。gateway 对所有下游都是这样（`writeGRPCError`：下游不可达一律 `UNAVAILABLE`，OpenAPI 里也是这么写的；带原因码的降级错误是下游自己活着、它的依赖坏了时由下游给的）。只给 coupon 改，反而和查库存、查订单不一致。带券下单答 `COUPON_UNAVAILABLE` 是因为 order 活着、它的依赖 coupon 坏了，两种情况本来就不一样。
-2. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
-3. PR #37（`phase-8b-followups`：`recon-daily` 带券、进度文件）开着，没有说要合并。
+1. **退款的代码要不要提交、推送、开 PR**（工作区里 56 个文件，主人没有说要提交）。
+2. **退款要不要部署到集群**：三个库的迁移（`coupon_db` 的 `00003`、`payment_db` 的 `00004`、两个订单库的 `00008`）加四个服务和 recon 的新镜像，次序初步是 coupon、payment、order、gateway（消费新事件的先上），之后 `recon-daily` 的 `-pairs` 加 `refund`。动之前要在计划里登记具体做法再问。
+3. 本机 `mysql` 里 217 个旧的 `test_*` 库要不要清（`make down-volumes && make up` 会连别的数据一起清）。
+4. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-20：退款设计第 10 节的八件事都按建议（ADR-0068）。
+- 12-20：券服务不在时领券答 503 `UNAVAILABLE` 不改（gateway 对所有下游一致）；合并 PR #37；8b 接下来做退款分摊，先写设计。
 - 12-20：熔断器打开时那条消息多等一次退避（分区停 3.6 秒）不改；没配 `COUPON_ADDR` 时带券的订单保持受理时拒绝；`recon-daily` 带上券（做了）；领券的 Redis 预筛留到 8b 压测之后。
 - 12-20：8b 第一项按 coupon、inventory、order、gateway 的次序部署到集群。
 - 12-19：PR #36 等 8b 第一项全部做完再合并。
@@ -57,10 +59,10 @@
 
 ## 下一步
 
-1. 先问主人：“等主人定的”第 1 条，PR #37 合不合。然后是 8b 其余各项（第 4 条），动工前从 `main` 开新分支，先问做哪一项。12-20 21:30 UTC 的 `recon-daily` 是带券之后第一次定时跑，看一眼成没成功。
+1. 问主人“等主人定的”第 1、2 条。12-20 21:30 UTC 的 `recon-daily` 是带券之后第一次定时跑，看一眼成没成功。
 2. 提交前跑 `make lint test` 和 `make test-faults`；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
-4. 8b 其余各项动工前各自细化；退款分摊要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
+4. 8b 其余各项（过期处理、分片、压测）动工前各自细化。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
 5. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
 6. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
 
@@ -88,7 +90,7 @@
 
 ## 阻塞项与待确认
 
-- **order 的 `internal/service` 测试包本机带 `-race` 要跑 9 分多钟，贴着 `go test` 默认的 10 分钟上限**（2026-12-19：一次 600 秒超时，单独重跑 550 秒通过；CI 上整个 order 的 job 不到 6 分钟）。没有查出原因。看到的一个情况：本机 Kafka 里积了 549 个 topic、`mysql` 里 172 个库（测试留下的），可能拖慢建 topic 和建库，**没有证实**。先试 `make down-volumes && make up` 之后再量一次；还慢就按用例看耗时。
+- **order 的 `internal/service` 测试包本机带 `-race` 超过 `go test` 默认的 10 分钟上限**（2026-12-20 量的：`main` 上 704 秒，加了退款之后 820 秒；CI 上 12-20 整个 order 的 job 是 4 分 16 秒，是加退款之前的）。本机 `make test` 到 order 会超时，要带 `GOFLAGS='-timeout=40m'`。超时的那次不会清理测试库，会再留下几十个 `test_*` 库。没有查出本机为什么比 CI 慢这么多；`mysql` 里积着的旧测试库和 Kafka 里的旧 topic 可能有关，**没有证实**。先试 `make down-volumes && make up` 之后再量一次；还慢就按用例看耗时。退款的迁移让每个测试库从 256 张表变成 384 张，CI 上这个 job 会不会明显变慢要推上去才知道。
 
 - **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。
 

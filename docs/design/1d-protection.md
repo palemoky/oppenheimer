@@ -573,9 +573,9 @@ inventory 的测试由 Opus 子 Agent 修正和铺开（只许改测试文件）
 | 接口 | 默认 | 理由 |
 |---|---|---|
 | 下单 `createOrder` | 5 / 10 | 人不会每秒下 5 单；桶 10 容得下连点和重试 |
-| 支付 `payOrder`、取消 `cancelOrder` | 5 / 10 | 同上 |
+| 支付 `payOrder`、取消 `cancelOrder`、退款 `requestRefund` | 5 / 10 | 同上 |
 | 查订单 `getOrder` | 20 / 40 | 轮询。客户端每 100 毫秒查一次是 10 次/秒，留一倍 |
-| 查支付 `getPayment` | 20 / 40 | 同上 |
+| 查支付 `getPayment`、查退款 `listRefunds` | 20 / 40 | 同上 |
 | 订单列表 `listOrders`、商家列表 `listMerchantOrders` | 10 / 20 | 翻页 |
 | 查库存 `getStock` | 50 / 100 | 商品页的展示读，有缓存 |
 | 附近的门店 `listNearbyStores`（10b） | 10 / 20 | 首页和拖动地图时查，和翻页差不多的频率 |
