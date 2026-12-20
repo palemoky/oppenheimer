@@ -238,6 +238,28 @@
       - 没有验证的：一条真的提醒从 `outbox` 发到 `coupon.events`（要等 12-21 10:24 UTC 之后那一轮）；`skipped` 的轮；两条新告警真的响；滚动途中新旧版本并存时的领券（那 20 秒里没有领券的请求）。
       - 留在库里的：模板 5、7 和批次 5、7；88000003 多两张券（一张 `EXPIRED`，一张可用、12-22 10:23 UTC 到期）。
 - [ ] 用户券表的分片方案
+  - 设计初稿 2026-12-20 写了（[设计 8b（四）](../design/8b-coupon-sharding.md)），主人 12-20 确认第 10 节的七件事都按建议，取舍在 [ADR-0070](../adr/0070-coupon-sharding-batch-quota-per-slot.md)。
+  - 代码 2026-12-20 在 `phase-8b-sharding` 上写完、测试通过，没有提交。实现时和初稿不一样的七处在设计文档第 11 节。
+  - [x] `pkg/`：`sharding.CouponLayout`；`shard_meta` 的核对提到 `pkg/sharding/shardmeta`，order 的 `store.EnsureShardMeta` 改成转调它（2026-12-20）
+  - [x] 迁移：全局库 `00005`（`allocated`、`coupon_batch_slot`）、`00006`（`allocated` 的 CHECK，单独一个版本：加 CHECK 做不到 `INSTANT`）；分片库的模板迁移 `migrations_shard/00001_init.sql`（2026-12-20）
+  - [x] `store` 按 slot 路由（`InSlotTx`，`Tx` 绑定 slot）；领券的配额（`IncSlotClaimed`、`GrantQuota`、`RaiseQuota`、`service.refill`）；过期、提醒逐库取锁、逐 slot 扫；每个分片库一个 outbox 中继（`coupon-0`、`coupon-1`）；每个库一个熔断器；`MYSQL_SHARD_DSNS`、`COUPON_GRANT_MAX`（2026-12-20）
+    - 第一次跑并发测试时出了两个问题，领券因此改成快慢两条路（见设计文档第 11 节第 1 条）：同一个用户并发首次领券**死锁**（事务因为没有配额回滚，撤掉了 `INSERT ... ON DUPLICATE KEY` 插入的计数行，等着的几个事务同时拿到间隙锁再各自插入）；一份配额只有一张时要到配额的请求回头发现已经被别人领走。现在不知道有没有配额的请求先按（批次, slot）排队，一次一个去“要配额、做事务”，最多 5 次，之后答 503（`COUPON_UNAVAILABLE`），客户端带同一个幂等键重试。
+    - `Lock` 多一条校验：订单号和用户不在一个 slot 的请求答 `INVALID_ARGUMENT`。
+    - **没解决的一处**：过期任务的互斥锁现在每个分片库一把，只有一个库的锁被卡住的连接占着时，每一轮仍然记 `ok`、延迟只取做了的那个库，`CouponExpireFailing` 和 `CouponExpireStalled` 都不响，那个库的券一直不落库（读的时候仍然按时间算成过期，不会被用掉）。要补就是加一个按库的计数（`db` 标签只有 0 和 1）和一条“某个库 N 分钟没有任何副本做过”的告警。写在 runbook `coupon-expire.md` 的“常见的原因和各自的处理”里，等主人定要不要补。
+    - 新指标 `coupon.quota.grants`（全局那一行被改的次数）。
+  - [x] `coupon migrate-shards [-truncate]`（`cmd/coupon/migrate.go`，2026-12-20）：分片库各一个事务里插入并读回来比摘要，提交后写全局的配额账，最后一条 `RENAME TABLE`。
+  - [x] 现有的测试改成新的 `store.New(global, shards)`、订单号带用户基因；新测试（`internal/service/shard_test.go`、`cmd/coupon/migrate_test.go`，2026-12-20）
+    - 测试的环境是全局库加两个分片库，另有一个只放 `UNION ALL` 视图的库给断言读；`batchClaimed` 每次都核对四条关系，所以原有的领券测试也都在核对。
+    - 新的：400 个用户抢 100 张（`GRANT_MAX` 取 1 和 500，正好 100 张、`allocated` 等于总量）；要配额的两步之间崩溃后同一个 slot 上再领时补上；`RaiseQuota` 重复、乱序；两个 `Service` 实例抢同一个 slot；行落在按用户算出的 slot；`Tx` 拒绝别的 slot 的用户、券号、订单号。
+    - 搬迁：每张表的行原样到了该在的 slot（含 JSON 列和带 0 字节的二进制列）、配额账和张数一致、旧表改了名、再跑一次什么都不做；目标不空时拒绝、`-truncate` 后重跑；旧 outbox 有没发的消息时拒绝；旧的 `claimed` 和张数对不上时照搬并报出来。
+    - 本机 `make e2e` 通过（真的服务连三个库走领券、下单、退款、过期）。
+  - [x] recon 的券的几对；脚本、集群的 values、runbook（2026-12-20，recon 是 Opus 子 Agent 做的，主会话读过 diff；values 只改了文件，**没有下发**）
+    - recon：`COUPON_DSN` 仍是全局库，新增 `COUPON_SHARD_DSNS`；`coupon`、`coupon/held`、`refund/coupon` 三个比对的券那一侧读各 slot 的表（锁定记录用 `LEFT JOIN LATERAL` 连本 slot 的明细）；计数核对重写成设计第 6 节的几条（全局 `allocated` 对 slot 配额之和、分片配额对全局配额、`claimed` 对张数、每人已领数、指向不存在的批次、总张数不超过总量）。“分片落后于全局”先读分片后读全局，隔 2 秒重读还落后才报。连上分片库后用 `shardmeta.Check`（只读）核对身份，DSN 顺序配反直接报错。
+    - recon 里没有做的：计数的差异都只报告、不修；“分片落后”的手工补法写在 `runbook/recon.md`。每人限领是在核对开始时读进来的，之后才建的批次这一轮不核对限领。
+    - 脚本：`make up-core` 建 `coupon_db_0`、`coupon_db_1`；`run-local.sh`、`e2e.sh`、`recon.sh` 传分片库的 DSN；e2e 调 coupon 子命令时带 `MYSQL_SHARD_DSNS`。
+    - 集群：`deploy/cluster/services/coupon.yaml`（及 e2e、loadtest-empty 两份）加 `MYSQL_SHARD_DSNS`；`mysql-main.yaml` 的库清单加两个库（建库、授权、备份都读这份清单）；`recon-daily` 加 `COUPON_SHARD_DSNS`；`e2e-lib.sh` 的库清单。
+    - 验证：全仓库 `make lint`、`make test`（分两段，见 PROGRESS）、本机 `make e2e`；用 e2e 留下的数据跑 recon 的 `coupon`、`refund` 两对和计数核对，差异 0。
+  - [ ] 部署到集群（停写一两分钟，**登记后先问主人**）
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
 - [ ] 视压测结果做领券第二版（以 Redis 为准、异步落库），和第一版以及库存闸门的做法比
 
