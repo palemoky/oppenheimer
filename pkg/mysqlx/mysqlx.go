@@ -270,6 +270,13 @@ func InTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) (err error
 		return err
 	}
 	if err = tx.Commit(); err != nil {
+		// ctx 在最后一条语句和提交之间到期（或被取消）时，database/sql 已经自己把事务回滚了，Commit 报的是
+		// sql.ErrTxDone，里面没有 ctx 的错误。原样返回的话调用方认不出这是超时：Guard.Do 不计入熔断器，
+		// 服务把它答成 INTERNAL，调用方的边车连续数到 5 次就把这个服务摘掉。把 ctx 的错误包进去。
+		// 这种情形下事务确定没有提交（ErrTxDone 说明提交的语句没有发出去），和“提交的应答丢了”不是一回事。
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, sql.ErrTxDone) {
+			return fmt.Errorf("mysqlx: commit: %w: %w", cerr, err)
+		}
 		return fmt.Errorf("mysqlx: commit: %w", err)
 	}
 	committed = true
