@@ -58,7 +58,7 @@ func tables(t *testing.T, db *sql.DB) []string {
 	return names
 }
 
-// 按生产布局（sharding.OrderLayout）迁移各个库，每个库只有自己的 4 组表加 outbox 和 shard_meta。
+// 按生产布局（sharding.OrderLayout）迁移各个库，每个库只有自己的几组表加 outbox 和 shard_meta。
 func TestMigrationsCreateOnlyOwnSlots(t *testing.T) {
 	t.Parallel()
 	r, err := sharding.New(sharding.OrderLayout(2))
@@ -69,7 +69,7 @@ func TestMigrationsCreateOnlyOwnSlots(t *testing.T) {
 		conn := testdb.NewTemplate(t, Migrations, MigrationsDir, MigrationData{Slots: r.SlotsOf(db)})
 		want := []string{"outbox", "shard_meta"}
 		for _, s := range r.SlotsOf(db) {
-			for _, base := range []string{"orders", "order_items", "payment_results", "order_delivery"} {
+			for _, base := range []string{"orders", "order_items", "payment_results", "order_delivery", "refunds", "refund_items"} {
 				want = append(want, sharding.Table(base, s))
 			}
 		}
@@ -123,8 +123,9 @@ func TestMigrationResumesAfterPartialRun(t *testing.T) {
 	if err := mysqlx.MigrateTemplate(t.Context(), db, Migrations, MigrationsDir, data); err != nil {
 		t.Fatalf("migrate after partial run: %v", err)
 	}
-	// 00001 的表全部补齐，另加 00003 的 shard_meta 和 00005 每个 slot 一张的 order_delivery。
-	if got, want := len(tables(t, db)), len(creates)+1+len(data.Slots); got != want {
+	// 00001 的表全部补齐，另加 00003 的 shard_meta、00005 每个 slot 一张的 order_delivery、
+	// 00008 每个 slot 两张的 refunds 和 refund_items。
+	if got, want := len(tables(t, db)), len(creates)+1+3*len(data.Slots); got != want {
 		t.Errorf("tables after resume = %d, want %d", got, want)
 	}
 }

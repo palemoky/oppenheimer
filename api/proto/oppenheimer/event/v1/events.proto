@@ -36,6 +36,8 @@ message OrderEvent {
     OrderClosed closed = 12;
     OrderFailed failed = 13;
     PaymentResultHandled payment_result_handled = 14;
+    RefundRequested refund_requested = 15;
+    OrderRefunded refunded = 16;
   }
 }
 
@@ -86,6 +88,36 @@ message PaymentResultHandled {
   string reason = 3;
 }
 
+// RefundRequested：订单服务受理了一笔退款（设计文档 8b（二）第 5 节）。支付服务据此退钱，
+// 用 PaymentEvent.refund_completed 答复。按 refund_id 幂等。
+message RefundRequested {
+  int64 refund_id = 1;
+  // 付清这笔订单的支付单。
+  int64 payment_id = 2;
+  // 要退的钱。可以是 0。
+  oppenheimer.common.v1.Money amount = 3;
+}
+
+// OrderRefunded：一笔退款的钱已经退了。券服务据此记下每张券退回的补贴，整笔订单退完时把券退回
+// （设计文档 8b（二）第 6 节）。库存不看它：退款不回库存。按 refund_id 幂等。
+message OrderRefunded {
+  int64 refund_id = 1;
+  repeated RefundedLine lines = 2;
+  // 这笔订单的每一行都已经退完（算上这一次）。
+  bool order_fully_refunded = 3;
+}
+
+// RefundedLine 是这一次退款涉及的一行。
+message RefundedLine {
+  int64 sku_id = 1;
+  // 这一次退的件数。
+  int32 quantity = 2;
+  // 这一行在订单里的件数。
+  int32 line_quantity = 3;
+  // 这一行已经退成功的累计件数，算上这一次。分摊按它算，不按 quantity 算（ADR-0068）。
+  int32 refunded_quantity = 4;
+}
+
 // PaymentEvent 是 topic payment.events 的消息，由支付服务通过 outbox 发布。
 message PaymentEvent {
   int64 payment_id = 1;
@@ -95,6 +127,7 @@ message PaymentEvent {
 
   oneof body {
     PaymentCompleted completed = 10;
+    RefundCompleted refund_completed = 11;
   }
 }
 
@@ -103,6 +136,16 @@ message PaymentEvent {
 message PaymentCompleted {
   bool succeeded = 1;
   oppenheimer.common.v1.Money amount = 2;
+}
+
+// RefundCompleted：一笔退款有了结果。订单服务据此把退款单置为成功或失败。
+// 信封上的 payment_id 是被退款的支付单。
+message RefundCompleted {
+  int64 refund_id = 1;
+  bool succeeded = 2;
+  oppenheimer.common.v1.Money amount = 3;
+  // 失败的原因码：PAYMENT_NOT_REFUNDABLE（支付单不是“成功且订单已接受”）、REFUND_EXCEEDS_PAYMENT（加上这一笔会超过收的钱）。
+  string reason = 4;
 }
 
 // OrderSubmitted 是 topic order.submit 的消息：一笔已被库存闸门放行、等待落库的下单请求。

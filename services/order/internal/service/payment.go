@@ -57,6 +57,9 @@ var paymentTxRetry = retry.Policy{
 // 订单被置为 PAID 时同一事务里还写 paid 事件。业务上的异常（金额不符、订单不存在）
 // 给出明确的处置而不是返回错误，否则消费者会因为业务原因卡住整个分区。
 func (s *Service) HandlePaymentEvent(ctx context.Context, ev *eventv1.PaymentEvent) error {
+	if ev.GetRefundCompleted() != nil {
+		return s.handleRefundCompleted(ctx, ev)
+	}
 	completed := ev.GetCompleted()
 	if completed == nil {
 		// 不认识或不关心的事件直接跳过，新增事件类型不会卡住旧的消费者。

@@ -1,4 +1,5 @@
-// Package consumer 消费 order.events，处理订单服务对支付结果的答复（payment_result_handled）。
+// Package consumer 消费 order.events，处理订单服务对支付结果的答复（payment_result_handled）
+// 和它对已支付订单的退款请求（refund_requested，见 refund.go）。
 //
 // 投递是至少一次，而且不保证严格有序（outbox 重发可能让旧消息排到新消息后面）。
 // 所以这里不依赖“消息到达的先后”，每一步都是带前置状态的条件更新：
@@ -39,14 +40,21 @@ type Handler struct {
 	store  *store.Store
 	logger *slog.Logger
 	now    func() time.Time
+	// 退款的答复写进 outbox 时用（refund.go）。
+	topicPrefix string
+	kicker      Kicker
 }
 
 // New 返回 Handler。now 为 nil 时用 time.Now。
-func New(st *store.Store, logger *slog.Logger, now func() time.Time) *Handler {
+func New(st *store.Store, logger *slog.Logger, now func() time.Time, opts ...Option) *Handler {
 	if now == nil {
 		now = time.Now
 	}
-	return &Handler{store: st, logger: logger, now: now}
+	h := &Handler{store: st, logger: logger, now: now}
+	for _, o := range opts {
+		o(h)
+	}
+	return h
 }
 
 // Kafka 把 HandleOrderEvent 适配成 kafkax.Handler：反序列化、加超时。
@@ -68,11 +76,14 @@ func (h *Handler) Kafka(timeout time.Duration) kafkax.Handler {
 	}
 }
 
-// HandleOrderEvent 处理一条 OrderEvent。只关心 payment_result_handled，其他事件直接跳过。
+// HandleOrderEvent 处理一条 OrderEvent。只关心 payment_result_handled 和 refund_requested（refund.go），其他事件直接跳过。
 //
 // 返回 kafkax.Permanent 包装的错误表示重试也不会成功（消息不合法、支付单不存在），应进死信；
 // 返回普通错误表示暂时失败，消费者会原地重试。
 func (h *Handler) HandleOrderEvent(ctx context.Context, ev *eventv1.OrderEvent) error {
+	if ev.GetRefundRequested() != nil {
+		return h.refundRequested(ctx, ev)
+	}
 	reply := ev.GetPaymentResultHandled()
 	if reply == nil {
 		return nil

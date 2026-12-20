@@ -24,6 +24,10 @@ var (
 		"核销的券的张数（LOCKED 转为 REDEEMED；幂等重放不计）")
 	couponsReleased = otelx.Counter(meter, "coupon.released",
 		"释放的券的张数（LOCKED 转回 AVAILABLE；幂等重放和空回滚不计）")
+	couponsReturned = otelx.Counter(meter, "coupon.returned",
+		"整单退款后退回给用户的券的张数（REDEEMED 转回 AVAILABLE；过期没退的和幂等重放不计）")
+	refundsRecorded = otelx.Counter(meter, "coupon.refunds",
+		"记下补贴退回的退款笔数（幂等重放不计）")
 	discountLocked = otelx.Counter(meter, "coupon.discount.locked",
 		"新锁定的券减掉的金额之和，单位是最小货币单位（分）")
 )

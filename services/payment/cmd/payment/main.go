@@ -308,7 +308,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		// 支付单不存在、订单号对不上、不认识的答复）由 handler 标成 Permanent，仍然直接进死信。
 		// 代价：一条 handler 没识别出来的坏消息会一直挡住它的分区，要靠消费积压的告警发现（阶段 3）。
 		MaxAttempts: math.MaxInt,
-	}, consumer.New(st, logger, now).Kafka(consumer.DefaultTimeout))
+	}, consumer.New(st, logger, now, consumer.WithOutbox(cfg.kafkaPrefix, relay)).Kafka(consumer.DefaultTimeout))
 	if err != nil {
 		return fmt.Errorf("create order events consumer: %w", err)
 	}

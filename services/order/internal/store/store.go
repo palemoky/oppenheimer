@@ -142,6 +142,8 @@ const (
 // tables 是一个 slot 上的物理表名，全部由 sharding.Table 生成。
 type tables struct {
 	orders, items, payments, delivery string
+	// 退款单和它的明细（refund.go）。
+	refunds, refundItems string
 }
 
 // New 返回使用 dbs 的 Store，dbs[i] 是第 i 个库。库的个数必须等于 router.DBs()。
@@ -164,6 +166,9 @@ func New(dbs []*sql.DB, router *sharding.Router, opts ...Option) (*Store, error)
 			items:    sharding.Table("order_items", slot),
 			payments: sharding.Table("payment_results", slot),
 			delivery: sharding.Table("order_delivery", slot),
+
+			refunds:     sharding.Table("refunds", slot),
+			refundItems: sharding.Table("refund_items", slot),
 		}
 	}
 	st := &Store{dbs: dbs, router: router, tables: ts}
@@ -555,6 +560,14 @@ func (t *Tx) LockOrder(ctx context.Context, orderID int64) (*Order, error) {
 	}
 	return scanOrder(t.tx.QueryRowContext(ctx,
 		"SELECT "+orderColumns+" FROM "+t.tables.orders+" WHERE order_id = ? FOR UPDATE", orderID))
+}
+
+// Items 在事务里读订单的明细，按 SKU 排序。明细在订单进入待支付之后不再改；调用方通常已经锁住订单行。
+func (t *Tx) Items(ctx context.Context, orderID int64) ([]Item, error) {
+	if err := t.own(orderID); err != nil {
+		return nil, err
+	}
+	return listItems(ctx, t.tx, t.tables, orderID)
 }
 
 // CouponIDs 在事务里读订单用的券，券号从小到大；没有用券时为空。订单不存在时返回 ErrNotFound。

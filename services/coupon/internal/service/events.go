@@ -18,7 +18,7 @@ import (
 const DefaultEventTimeout = 10 * time.Second
 
 // HandleOrderEvent 处理一条 order.events 的事件，是券服务对订单终态的响应：
-// paid 核销，cancelled、closed、failed 释放。
+// paid 核销，cancelled、closed、failed 释放；refunded 记下券的补贴退回，整单退完时退券。
 //
 // 只处理带 user_coupon_id 的事件；没有用券的订单直接跳过，不查库。
 //
@@ -37,8 +37,15 @@ func (s *Service) HandleOrderEvent(ctx context.Context, ev *eventv1.OrderEvent) 
 		op, fn = "redeem", s.redeem
 	case *eventv1.OrderEvent_Cancelled, *eventv1.OrderEvent_Closed, *eventv1.OrderEvent_Failed:
 		op, fn = "release", s.release
+	case *eventv1.OrderEvent_Refunded:
+		// 退款有自己的处理（refund.go）：它不是订单状态的转换，按 refund_id 幂等。没有用券的订单同样跳过。
+		if ev.GetUserCouponId() <= 0 {
+			return nil
+		}
+		otelx.SetOrder(ctx, ev.GetOrderId(), ev.GetUserId())
+		return s.handleRefunded(ctx, ev)
 	default:
-		// payment_result_handled 和以后新增的事件与券无关，直接确认跳过。
+		// payment_result_handled、refund_requested 和以后新增的事件与券无关，直接确认跳过。
 		return nil
 	}
 	if ev.GetUserCouponId() == 0 {

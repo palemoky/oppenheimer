@@ -259,6 +259,107 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/v1/orders/{order_id}/refunds:
+    post:
+      operationId: requestRefund
+      tags: [orders]
+      summary: 申请退款
+      description: |
+        对已支付的订单申请退款：按行、按件数退，不审核。整单退款就是把每一行剩下的件数都退掉。
+        支付后 7 天以内可以申请。一笔订单可以分几次退，每次是一张退款单。
+
+        退款是异步的：受理后返回 202 和状态为 `processing` 的退款单，每一行退多少钱这时已经算定；
+        钱随后退回，客户端轮询 `GET /api/v1/orders/{order_id}/refunds` 直到状态离开 `processing`。
+        **订单的状态不变**，仍然是 `paid`；退了多少只在退款单上。
+
+        退多少钱：一行付的钱是商品金额减去这一行分摊到的优惠（`OrderItem.discount`）。按件数分摊：
+        这一行付的钱乘以累计退的件数、除以这一行的件数，向下取整，再减去这一行已经退的。
+        零头归最后一件（3 件共付 100 分，依次退 33、33、34），这一行退完时一分不差。
+        所以某一次退的金额可以是 0。
+
+        用了券的订单：退款不重算券，剩下的商品不再满足门槛也不追回优惠。每一行都退完时，
+        这笔订单用的、还没有过期的券退回（变回 `available`）；部分退款不退券。
+
+        退款不回库存，也不影响配送：带配送的订单退款后骑手可能仍然在送。
+
+        幂等：同一用户用相同的 `Idempotency-Key` 重复提交，只产生一张退款单，重复请求返回同一张（当前状态）。
+        正在处理的退款单里的件数算作占用，不能重复申请。
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '202':
+          description: 退款已受理（或幂等重放返回已有的退款单）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            订单不在已支付状态（`ORDER_NOT_REFUNDABLE`）、超过退款时限（`REFUND_WINDOW_CLOSED`）、
+            某一行要退的件数超过还能退的（`REFUND_QUANTITY_EXCEEDED`），
+            或幂等键已被内容不同的请求使用（`IDEMPOTENCY_KEY_REUSED`）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+    get:
+      operationId: listRefunds
+      tags: [orders]
+      summary: 查询订单的退款单
+      description: 这笔订单的全部退款单，从新到旧。没有退过款时 `refunds` 是空数组。
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: 退款单列表
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/v1/orders/{order_id}/pay:
     post:
       operationId: payOrder
@@ -1385,6 +1486,89 @@ components:
           description: 这一行分摊到的优惠，没有用券时不出现。各行加起来等于订单的 `discount`。
           $ref: '#/components/schemas/Money'
 
+    RefundRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          description: 要退的行。同一个 `sku_id` 不能出现两次。
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RefundRequestItem'
+
+    RefundRequestItem:
+      type: object
+      required: [sku_id, quantity]
+      properties:
+        sku_id:
+          $ref: '#/components/schemas/Id'
+        quantity:
+          description: 要退的件数。
+          type: integer
+          format: int32
+          minimum: 1
+
+    RefundStatus:
+      description: |
+        退款单状态。`processing` 已受理、钱还没有退；`succeeded` 钱已经退了；
+        `failed` 退款被拒绝，件数放回（正常情况下不会出现）。
+      type: string
+      enum: [unspecified, processing, succeeded, failed]
+
+    Refund:
+      type: object
+      required: [refund_id, order_id, user_id, status, amount, items, create_time]
+      properties:
+        refund_id:
+          $ref: '#/components/schemas/Id'
+        order_id:
+          $ref: '#/components/schemas/Id'
+        user_id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/RefundStatus'
+        amount:
+          description: 退给用户的钱，各行之和。
+          $ref: '#/components/schemas/Money'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RefundItem'
+        fail_reason:
+          description: 失败的原因码，只有 `failed` 的退款单有。
+          type: string
+        create_time:
+          type: string
+          format: date-time
+        complete_time:
+          description: 出结果的时间，`processing` 时不出现。
+          type: string
+          format: date-time
+
+    RefundItem:
+      type: object
+      required: [sku_id, quantity, amount]
+      properties:
+        sku_id:
+          $ref: '#/components/schemas/Id'
+        quantity:
+          description: 这一张退款单在这一行上退的件数。
+          type: integer
+          format: int32
+        amount:
+          description: 这一行退给用户的钱，可以是 0。
+          $ref: '#/components/schemas/Money'
+
+    RefundList:
+      type: object
+      required: [refunds]
+      properties:
+        refunds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Refund'
+
     UserCouponStatus:
       description: |
         券的状态。`available` 可用；`locked` 被一笔待支付的订单占着；`redeemed` 已核销；`expired` 已过期。
@@ -1611,6 +1795,9 @@ components:
         notified:
           description: 支付结果是否已经通知到订单服务
           type: boolean
+        refunded_amount:
+          description: 已经退给用户的钱（成功的退款之和），没有退过款时不出现。支付单的状态不因此改变。
+          $ref: '#/components/schemas/Money'
 
     Stock:
       description: 三个数量之和在下单、支付、取消的过程中保持不变。

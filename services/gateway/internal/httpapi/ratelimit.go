@@ -72,6 +72,8 @@ var operations = [...]operation{
 	{http.MethodPost, "/api/v1/orders/:order_id/cancel", "cancelOrder", callerUser},
 	{http.MethodPost, "/api/v1/orders/:order_id/pay", "payOrder", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/payment", "getPayment", callerUser},
+	{http.MethodPost, "/api/v1/orders/:order_id/refunds", "requestRefund", callerUser},
+	{http.MethodGet, "/api/v1/orders/:order_id/refunds", "listRefunds", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/delivery", "getDelivery", callerUser},
 	{http.MethodPost, "/api/v1/coupon-batches/:batch_id/claim", "claimCoupon", callerUser},
 	{http.MethodGet, "/api/v1/coupons", "listCoupons", callerUser},
@@ -125,9 +127,12 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"createOrder": {Rate: 5, Burst: 10},
 	"payOrder":    {Rate: 5, Burst: 10},
 	"cancelOrder": {Rate: 5, Burst: 10},
+	// 退款和支付、取消一样是写操作，人手点的；查退款单和查支付单一样是轮询结果用的。
+	"requestRefund": {Rate: 5, Burst: 10},
 	// 轮询：客户端每 100 毫秒查一次是 10 次/秒，留一倍。
-	"getOrder":   {Rate: 20, Burst: 40},
-	"getPayment": {Rate: 20, Burst: 40},
+	"getOrder":    {Rate: 20, Burst: 40},
+	"getPayment":  {Rate: 20, Burst: 40},
+	"listRefunds": {Rate: 20, Burst: 40},
 	// 翻页。
 	"listOrders":         {Rate: 10, Burst: 20},
 	"listMerchantOrders": {Rate: 10, Burst: 20},

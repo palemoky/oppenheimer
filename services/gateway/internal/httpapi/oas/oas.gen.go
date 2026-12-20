@@ -171,6 +171,30 @@ func (e PaymentStatus) Valid() bool {
 	}
 }
 
+// Defines values for RefundStatus.
+const (
+	RefundStatusFailed      RefundStatus = "failed"
+	RefundStatusProcessing  RefundStatus = "processing"
+	RefundStatusSucceeded   RefundStatus = "succeeded"
+	RefundStatusUnspecified RefundStatus = "unspecified"
+)
+
+// Valid indicates whether the value is a known member of the RefundStatus enum.
+func (e RefundStatus) Valid() bool {
+	switch e {
+	case RefundStatusFailed:
+		return true
+	case RefundStatusProcessing:
+		return true
+	case RefundStatusSucceeded:
+		return true
+	case RefundStatusUnspecified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SimulatedOutcome.
 const (
 	SimulatedOutcomeFailure SimulatedOutcome = "failure"
@@ -625,6 +649,9 @@ type Payment struct {
 	// Examples: 9007199254741994
 	PaymentId Id `json:"payment_id"`
 
+	// RefundedAmount 已经退给用户的钱（成功的退款之和），没有退过款时不出现。支付单的状态不因此改变。
+	RefundedAmount *Money `json:"refunded_amount,omitempty"`
+
 	// Status 支付单状态。`refunded` 表示支付成功后因订单已关闭或金额不符而退款。
 	Status PaymentStatus `json:"status"`
 
@@ -661,6 +688,89 @@ type QuotedCoupon struct {
 	// Usable 单独用能不能用
 	Usable bool `json:"usable"`
 }
+
+// Refund defines model for Refund.
+type Refund struct {
+	// Amount 退给用户的钱，各行之和。
+	Amount Money `json:"amount"`
+
+	// CompleteTime 出结果的时间，`processing` 时不出现。
+	CompleteTime *time.Time `json:"complete_time,omitempty"`
+	CreateTime   time.Time  `json:"create_time"`
+
+	// FailReason 失败的原因码，只有 `failed` 的退款单有。
+	FailReason *string      `json:"fail_reason,omitempty"`
+	Items      []RefundItem `json:"items"`
+
+	// OrderId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	OrderId Id `json:"order_id"`
+
+	// RefundId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	RefundId Id `json:"refund_id"`
+
+	// Status 退款单状态。`processing` 已受理、钱还没有退；`succeeded` 钱已经退了；
+	// `failed` 退款被拒绝，件数放回（正常情况下不会出现）。
+	Status RefundStatus `json:"status"`
+
+	// UserId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	UserId Id `json:"user_id"`
+}
+
+// RefundItem defines model for RefundItem.
+type RefundItem struct {
+	// Amount 这一行退给用户的钱，可以是 0。
+	Amount Money `json:"amount"`
+
+	// Quantity 这一张退款单在这一行上退的件数。
+	Quantity int32 `json:"quantity"`
+
+	// SkuId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	SkuId Id `json:"sku_id"`
+}
+
+// RefundList defines model for RefundList.
+type RefundList struct {
+	Refunds []Refund `json:"refunds"`
+}
+
+// RefundRequest defines model for RefundRequest.
+type RefundRequest struct {
+	// Items 要退的行。同一个 `sku_id` 不能出现两次。
+	Items []RefundRequestItem `json:"items"`
+}
+
+// RefundRequestItem defines model for RefundRequestItem.
+type RefundRequestItem struct {
+	// Quantity 要退的件数。
+	Quantity int32 `json:"quantity"`
+
+	// SkuId 64 位 ID 的十进制字符串。
+	// 为兼容旧客户端，服务端在请求体里也接受 JSON 整数，但客户端应当始终发送字符串。
+	//
+	//
+	// Examples: 9007199254741994
+	SkuId Id `json:"sku_id"`
+}
+
+// RefundStatus 退款单状态。`processing` 已受理、钱还没有退；`succeeded` 钱已经退了；
+// `failed` 退款被拒绝，件数放回（正常情况下不会出现）。
+type RefundStatus string
 
 // RiderDispatch 派给骑手的一单（骑手看的），带门店和收货地址的位置。派单号就是订单号。
 type RiderDispatch struct {
@@ -926,6 +1036,12 @@ type CreateOrderParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// RequestRefundParams defines parameters for RequestRefund.
+type RequestRefundParams struct {
+	// IdempotencyKey 幂等键，由客户端生成，1 到 64 个字符。
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // ListNearbyStoresParams defines parameters for ListNearbyStores.
 type ListNearbyStoresParams struct {
 	// Lat 纬度，WGS84 的度，[-90, 90]。
@@ -958,6 +1074,9 @@ type CreateOrderJSONRequestBody = CreateOrderRequest
 
 // PayOrderJSONRequestBody defines body for PayOrder for application/json ContentType.
 type PayOrderJSONRequestBody = PayOrderRequest
+
+// RequestRefundJSONRequestBody defines body for RequestRefund for application/json ContentType.
+type RequestRefundJSONRequestBody = RefundRequest
 
 // AcceptDispatchJSONRequestBody defines body for AcceptDispatch for application/json ContentType.
 type AcceptDispatchJSONRequestBody = DispatchAttempt
@@ -1003,6 +1122,12 @@ type ServerInterface interface {
 	// GetPayment 查询订单的支付单
 	// (GET /api/v1/orders/{order_id}/payment)
 	GetPayment(c *gin.Context, orderId OrderId)
+	// ListRefunds 查询订单的退款单
+	// (GET /api/v1/orders/{order_id}/refunds)
+	ListRefunds(c *gin.Context, orderId OrderId)
+	// RequestRefund 申请退款
+	// (POST /api/v1/orders/{order_id}/refunds)
+	RequestRefund(c *gin.Context, orderId OrderId, params RequestRefundParams)
 	// GetRiderDispatch 查询骑手手里的那一单
 	// (GET /api/v1/rider/dispatch)
 	GetRiderDispatch(c *gin.Context)
@@ -1412,6 +1537,83 @@ func (siw *ServerInterfaceWrapper) GetPayment(c *gin.Context) {
 	siw.Handler.GetPayment(c, orderId)
 }
 
+// ListRefunds operation middleware
+func (siw *ServerInterfaceWrapper) ListRefunds(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListRefunds(c, orderId)
+}
+
+// RequestRefund operation middleware
+func (siw *ServerInterfaceWrapper) RequestRefund(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RequestRefundParams
+
+	headers := c.Request.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for Idempotency-Key, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter Idempotency-Key: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		siw.ErrorHandler(c, fmt.Errorf("Header parameter Idempotency-Key is required, but not found"), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RequestRefund(c, orderId, params)
+}
+
 // GetRiderDispatch operation middleware
 func (siw *ServerInterfaceWrapper) GetRiderDispatch(c *gin.Context) {
 
@@ -1677,6 +1879,8 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/orders", wrapper.CreateOrder)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id", wrapper.GetOrder)
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/cancel", wrapper.CancelOrder)
+	router.GET(options.BaseURL+"/api/v1/orders/:order_id/refunds", wrapper.ListRefunds)
+	router.POST(options.BaseURL+"/api/v1/orders/:order_id/refunds", wrapper.RequestRefund)
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/pay", wrapper.PayOrder)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/payment", wrapper.GetPayment)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)

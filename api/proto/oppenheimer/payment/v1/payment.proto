@@ -52,6 +52,9 @@ message Payment {
   google.protobuf.Timestamp create_time = 6;
   // 订单服务是否已确认收到支付结果。
   bool notified = 7;
+  // 已经退给用户的钱（成功的退款之和，设计文档 8b（二）第 5 节）。没有退过款时为空。
+  // 退过款的支付单状态仍然是 SUCCEEDED；REFUNDED 只表示订单没有接受这笔支付。
+  oppenheimer.common.v1.Money refunded_amount = 8;
 }
 
 message CreatePaymentRequest {

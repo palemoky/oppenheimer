@@ -23,6 +23,8 @@ const (
 	OrderService_GetOrder_FullMethodName       = "/oppenheimer.order.v1.OrderService/GetOrder"
 	OrderService_ListUserOrders_FullMethodName = "/oppenheimer.order.v1.OrderService/ListUserOrders"
 	OrderService_CancelOrder_FullMethodName    = "/oppenheimer.order.v1.OrderService/CancelOrder"
+	OrderService_RequestRefund_FullMethodName  = "/oppenheimer.order.v1.OrderService/RequestRefund"
+	OrderService_ListRefunds_FullMethodName    = "/oppenheimer.order.v1.OrderService/ListRefunds"
 )
 
 // OrderServiceClient is the client API for OrderService service.
@@ -76,6 +78,30 @@ type OrderServiceClient interface {
 	//   NOT_FOUND            reason=ORDER_NOT_FOUND
 	//   FAILED_PRECONDITION  reason=ORDER_NOT_CANCELLABLE 订单不在待支付状态
 	CancelOrder(ctx context.Context, in *CancelOrderRequest, opts ...grpc.CallOption) (*CancelOrderResponse, error)
+	// RequestRefund 对已支付的订单申请退款：按行、按件数退，不审核（设计文档 8b（二），ADR-0068）。
+	// 整单退款就是把每一行剩下的件数都退掉。
+	//
+	// 受理成功只表示退款单已经记下（PROCESSING），每一行退多少钱这时已经算定；钱由支付服务异步退，
+	// 调用方用 ListRefunds 轮询，直到状态离开 PROCESSING。订单的状态不变，仍然是 PAID。
+	//
+	// 退的金额按件数分摊：一行付的钱（商品金额减这一行分摊到的优惠）乘以累计退的件数、除以这一行的件数，
+	// 向下取整，减去这一行已经退的；零头归最后一件。退款不重算券。
+	//
+	// 以 (user_id, idempotency_key) 幂等：重复请求返回第一次受理的退款单（当前状态）。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT           参数不合法，或者有订单里没有的 SKU
+	//   NOT_FOUND            reason=ORDER_NOT_FOUND            订单不存在或不属于该用户
+	//   FAILED_PRECONDITION  reason=ORDER_NOT_REFUNDABLE       订单不在已支付状态
+	//   FAILED_PRECONDITION  reason=REFUND_WINDOW_CLOSED       超过退款时限（支付后 7 天）
+	//   FAILED_PRECONDITION  reason=REFUND_QUANTITY_EXCEEDED   某一行要退的件数超过还能退的（已经退的和正在退的都算占用）
+	//   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED     同一幂等键对应的请求内容不同
+	RequestRefund(ctx context.Context, in *RequestRefundRequest, opts ...grpc.CallOption) (*RequestRefundResponse, error)
+	// ListRefunds 列出一笔订单的全部退款单，从新到旧。没有退款时返回空列表。
+	//
+	// 错误：
+	//   NOT_FOUND  reason=ORDER_NOT_FOUND  订单不存在或不属于该用户
+	ListRefunds(ctx context.Context, in *ListRefundsRequest, opts ...grpc.CallOption) (*ListRefundsResponse, error)
 }
 
 type orderServiceClient struct {
@@ -120,6 +146,26 @@ func (c *orderServiceClient) CancelOrder(ctx context.Context, in *CancelOrderReq
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CancelOrderResponse)
 	err := c.cc.Invoke(ctx, OrderService_CancelOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *orderServiceClient) RequestRefund(ctx context.Context, in *RequestRefundRequest, opts ...grpc.CallOption) (*RequestRefundResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RequestRefundResponse)
+	err := c.cc.Invoke(ctx, OrderService_RequestRefund_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *orderServiceClient) ListRefunds(ctx context.Context, in *ListRefundsRequest, opts ...grpc.CallOption) (*ListRefundsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRefundsResponse)
+	err := c.cc.Invoke(ctx, OrderService_ListRefunds_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +223,30 @@ type OrderServiceServer interface {
 	//   NOT_FOUND            reason=ORDER_NOT_FOUND
 	//   FAILED_PRECONDITION  reason=ORDER_NOT_CANCELLABLE 订单不在待支付状态
 	CancelOrder(context.Context, *CancelOrderRequest) (*CancelOrderResponse, error)
+	// RequestRefund 对已支付的订单申请退款：按行、按件数退，不审核（设计文档 8b（二），ADR-0068）。
+	// 整单退款就是把每一行剩下的件数都退掉。
+	//
+	// 受理成功只表示退款单已经记下（PROCESSING），每一行退多少钱这时已经算定；钱由支付服务异步退，
+	// 调用方用 ListRefunds 轮询，直到状态离开 PROCESSING。订单的状态不变，仍然是 PAID。
+	//
+	// 退的金额按件数分摊：一行付的钱（商品金额减这一行分摊到的优惠）乘以累计退的件数、除以这一行的件数，
+	// 向下取整，减去这一行已经退的；零头归最后一件。退款不重算券。
+	//
+	// 以 (user_id, idempotency_key) 幂等：重复请求返回第一次受理的退款单（当前状态）。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT           参数不合法，或者有订单里没有的 SKU
+	//   NOT_FOUND            reason=ORDER_NOT_FOUND            订单不存在或不属于该用户
+	//   FAILED_PRECONDITION  reason=ORDER_NOT_REFUNDABLE       订单不在已支付状态
+	//   FAILED_PRECONDITION  reason=REFUND_WINDOW_CLOSED       超过退款时限（支付后 7 天）
+	//   FAILED_PRECONDITION  reason=REFUND_QUANTITY_EXCEEDED   某一行要退的件数超过还能退的（已经退的和正在退的都算占用）
+	//   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED     同一幂等键对应的请求内容不同
+	RequestRefund(context.Context, *RequestRefundRequest) (*RequestRefundResponse, error)
+	// ListRefunds 列出一笔订单的全部退款单，从新到旧。没有退款时返回空列表。
+	//
+	// 错误：
+	//   NOT_FOUND  reason=ORDER_NOT_FOUND  订单不存在或不属于该用户
+	ListRefunds(context.Context, *ListRefundsRequest) (*ListRefundsResponse, error)
 	mustEmbedUnimplementedOrderServiceServer()
 }
 
@@ -198,6 +268,12 @@ func (UnimplementedOrderServiceServer) ListUserOrders(context.Context, *ListUser
 }
 func (UnimplementedOrderServiceServer) CancelOrder(context.Context, *CancelOrderRequest) (*CancelOrderResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelOrder not implemented")
+}
+func (UnimplementedOrderServiceServer) RequestRefund(context.Context, *RequestRefundRequest) (*RequestRefundResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RequestRefund not implemented")
+}
+func (UnimplementedOrderServiceServer) ListRefunds(context.Context, *ListRefundsRequest) (*ListRefundsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRefunds not implemented")
 }
 func (UnimplementedOrderServiceServer) mustEmbedUnimplementedOrderServiceServer() {}
 func (UnimplementedOrderServiceServer) testEmbeddedByValue()                      {}
@@ -292,6 +368,42 @@ func _OrderService_CancelOrder_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _OrderService_RequestRefund_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RequestRefundRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OrderServiceServer).RequestRefund(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: OrderService_RequestRefund_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).RequestRefund(ctx, req.(*RequestRefundRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _OrderService_ListRefunds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRefundsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OrderServiceServer).ListRefunds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: OrderService_ListRefunds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).ListRefunds(ctx, req.(*ListRefundsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // OrderService_ServiceDesc is the grpc.ServiceDesc for OrderService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -314,6 +426,14 @@ var OrderService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelOrder",
 			Handler:    _OrderService_CancelOrder_Handler,
+		},
+		{
+			MethodName: "RequestRefund",
+			Handler:    _OrderService_RequestRefund_Handler,
+		},
+		{
+			MethodName: "ListRefunds",
+			Handler:    _OrderService_ListRefunds_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
