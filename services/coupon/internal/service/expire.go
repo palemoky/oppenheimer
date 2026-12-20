@@ -68,6 +68,10 @@ type ExpireResult struct {
 // 加锁的次序和 Lock 一样（券号从小到大），过期任务和下单不会死锁；重新核对保证一张券只过期一次、只有一条流水，
 // 即使互斥锁丢了、两个实例同时在跑。
 func (s *Service) ExpireRound(ctx context.Context, cfg SweepConfig) (ExpireResult, error) {
+	// 每个库的序列从第一轮起就在（加 0）：告警看的是“这个库的次数不涨”，一次都没做成的库也要有这条序列。
+	for db := range s.store.DBs() {
+		expireDBRuns.Add(ctx, 0, dbOpts[db])
+	}
 	res, err := s.expireRound(ctx, cfg.withDefaults())
 	switch {
 	case err != nil:
@@ -130,6 +134,7 @@ func (s *Service) expireDB(ctx context.Context, cfg SweepConfig, db int, now tim
 			return true, listed, fmt.Errorf("slot %d: %w", slot, err)
 		}
 	}
+	expireDBRuns.Add(ctx, 1, dbOpts[db])
 	return true, listed, nil
 }
 

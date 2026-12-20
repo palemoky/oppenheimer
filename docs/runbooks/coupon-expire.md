@@ -15,6 +15,7 @@ coupon 有两个后台任务，只把库里的状态落实：
 
 - **`CouponExpireStalled`**：`coupon_expire_lag`（每一轮开始时，最早该过期而没过期的券已经超期多少秒；没有时是 0）取各实例的最大值，超过 900 秒持续 10 分钟。没轮到的实例记 0，所以必须取 max，不能看平均或单个实例。
 - **`CouponExpireFailing`**：10 分钟里 `coupon_expire_rounds_total{result="ok"}` 没有增长（各实例合起来看），持续 10 分钟。出错、每个实例每一轮都是 `skipped`、开关被关掉（一轮都不记）都会让它响。
+- **`CouponExpireShardIdle`**（带标签 `db`，分片库的序号）：10 分钟里 `coupon_expire_db_runs_total{db="N"}` 没有增长（各实例合起来看），而同时 `coupon_expire_rounds_total{result="ok"}` 在涨，持续 10 分钟。意思是“过期任务整体在跑，但这一个分片库没有任何实例做完过一遍”，多半是这个库的互斥锁被卡住的连接占着。整体都不行时它不响，那是 `CouponExpireFailing`。到期提醒和过期任务共用每个库的这把锁，所以它响的时候这个库的提醒也停着。
 
 ## 影响
 
@@ -35,7 +36,7 @@ coupon 有两个后台任务，只把库里的状态落实：
 ## 常见的原因和各自的处理
 
 - **库不可用或慢。** `result="error"` 增长，日志里是连接或超时错误。处理：见 [mysql-down.md](mysql-down.md)、[mysql-connections.md](mysql-connections.md)、[mysql-locks.md](mysql-locks.md)；库恢复后下一轮自己追上，不需要人工补。
-- **互斥锁被一个卡住的连接占着。** `GET_LOCK` 是连接级的：持锁的连接没断但进程已经不在做事（实例挂了而连接没被库回收、连接池里一个卡住的连接）时，别的实例每一轮都拿不到锁，全部记 `skipped`，没有 `ok` 也没有 `error`；没轮到的实例 lag 记 0，所以 `CouponExpireStalled` 不响，响的是 `CouponExpireFailing`。只有一个分片库的锁被占着时，另一个库照常做，每一轮仍然是 `ok`，两个告警都不响，那个库的券只是不落库（读的时候仍然按时间算成过期，见上）。查谁占着：对每个分片库执行 `SELECT IS_USED_LOCK('coupon-expirer:<库名>')`，返回持有者的连接号，再 `SHOW PROCESSLIST` 找到它。处理：重启持有它的 coupon Pod，或在库里 `KILL <连接号>`（对库的操作先向主人确认）。
+- **互斥锁被一个卡住的连接占着。** `GET_LOCK` 是连接级的：持锁的连接没断但进程已经不在做事（实例挂了而连接没被库回收、连接池里一个卡住的连接）时，别的实例每一轮都拿不到锁，全部记 `skipped`，没有 `ok` 也没有 `error`；没轮到的实例 lag 记 0，所以 `CouponExpireStalled` 不响，响的是 `CouponExpireFailing`。只有一个分片库的锁被占着时，另一个库照常做，每一轮仍然是 `ok`，前两个告警都不响，响的是 `CouponExpireShardIdle`（`db` 标签是哪个库）；那个库的券不落库（读的时候仍然按时间算成过期，见上），那个库的到期提醒也不发。查谁占着：对每个分片库执行 `SELECT IS_USED_LOCK('coupon-expirer:<库名>')`，返回持有者的连接号，再 `SHOW PROCESSLIST` 找到它。处理：重启持有它的 coupon Pod，或在库里 `KILL <连接号>`（对库的操作先向主人确认）。
 - **同一时刻到期的券很多，在分批消化。** 每一轮有处理量上限，日志里 `more=true`；lag 先升后降，看 lag 是不是在降、`coupon_expired_total` 是不是在涨。在降就不用管，告警会在追上后自己恢复。一直不降说明处理速度低于到期速度，要看批量和间隔（`EXPIRE_INTERVAL`）。
 - **开关被关掉。** 见上面第 4 步；是实验留下的就改回 `auto`：`scripts/cluster/degrade.sh coupon coupon_expire auto`。
 - **coupon 整个不在。** 同时会有 `ServiceMetricsMissing`，先按 [service-metrics-missing.md](service-metrics-missing.md) 处理。注意：实例死了之后它的 `coupon_expire_lag` 序列消失，`CouponExpireStalled` 会恢复，哪怕任务其实没人在做；这种情况靠 `ServiceMetricsMissing` 和 Pod 状态发现。
@@ -47,6 +48,7 @@ coupon 有两个后台任务，只把库里的状态落实：
 ## 怎么确认恢复了
 
 - `max(coupon_expire_lag)` 回到 0 附近，`coupon_expire_rounds_total{result="ok"}` 在涨（单副本）或每一轮有一个实例是 `ok`（两个副本）。
+- `CouponExpireShardIdle`：`sum by (db) (increase(coupon_expire_db_runs_total[10m]))` 每个库都大于 0。
 - 手工跑 `coupon expire` 返回 `{"expired":0}`。
 - 告警在条件消失后自己恢复。
 
@@ -55,6 +57,7 @@ coupon 有两个后台任务，只把库里的状态落实：
 都没有验证过：
 
 - `CouponExpireFailing`：把开关关掉，`scripts/cluster/degrade.sh coupon coupon_expire off`，约 20 分钟后响（10 分钟的窗口里没有一轮成功，再加 10 分钟的 `for`）；改回 `auto` 后下一轮成功就恢复。或者从库里占住互斥锁：在 `mysql-main` 上开一个会话执行 `SELECT GET_LOCK('coupon-expirer:coupon_db_0', 0), GET_LOCK('coupon-expirer:coupon_db_1', 0)` 并保持连接（两个分片库的锁都要占，只占一个不够），各实例每一轮都是 `skipped`。
+- `CouponExpireShardIdle`：只占一个库的锁，例如 `SELECT GET_LOCK('coupon-expirer:coupon_db_1', 0)` 并保持连接，约 20 分钟后响（`db="1"`）；断开连接后下一轮恢复。
 - `CouponExpireStalled`：需要有券超期 15 分钟以上而任务在跑却追不上，正常的数据量下造不出来；可以先关掉开关、等一批券到期超过 15 分钟，再打开开关并把每轮的量压得很小（现在没有这个配置项）。更简单的是只验证规则本身（`make rules-test` 的 c1、c2）。
 
 故障注入动手前要先登记到阶段计划（[phase-8-coupon.md](../plan/phase-8-coupon.md)）。

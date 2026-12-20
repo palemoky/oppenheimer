@@ -245,7 +245,7 @@
   - [x] `store` 按 slot 路由（`InSlotTx`，`Tx` 绑定 slot）；领券的配额（`IncSlotClaimed`、`GrantQuota`、`RaiseQuota`、`service.refill`）；过期、提醒逐库取锁、逐 slot 扫；每个分片库一个 outbox 中继（`coupon-0`、`coupon-1`）；每个库一个熔断器；`MYSQL_SHARD_DSNS`、`COUPON_GRANT_MAX`（2026-12-20）
     - 第一次跑并发测试时出了两个问题，领券因此改成快慢两条路（见设计文档第 11 节第 1 条）：同一个用户并发首次领券**死锁**（事务因为没有配额回滚，撤掉了 `INSERT ... ON DUPLICATE KEY` 插入的计数行，等着的几个事务同时拿到间隙锁再各自插入）；一份配额只有一张时要到配额的请求回头发现已经被别人领走。现在不知道有没有配额的请求先按（批次, slot）排队，一次一个去“要配额、做事务”，最多 5 次，之后答 503（`COUPON_UNAVAILABLE`），客户端带同一个幂等键重试。
     - `Lock` 多一条校验：订单号和用户不在一个 slot 的请求答 `INVALID_ARGUMENT`。
-    - **没解决的一处**：过期任务的互斥锁现在每个分片库一把，只有一个库的锁被卡住的连接占着时，每一轮仍然记 `ok`、延迟只取做了的那个库，`CouponExpireFailing` 和 `CouponExpireStalled` 都不响，那个库的券一直不落库（读的时候仍然按时间算成过期，不会被用掉）。要补就是加一个按库的计数（`db` 标签只有 0 和 1）和一条“某个库 N 分钟没有任何副本做过”的告警。写在 runbook `coupon-expire.md` 的“常见的原因和各自的处理”里，等主人定要不要补。
+    - 过期任务的互斥锁现在每个分片库一把（到期提醒共用）。只有一个库的锁被卡住的连接占着时，每一轮仍然记 `ok`、延迟只取做了的那个库，`CouponExpireFailing` 和 `CouponExpireStalled` 都不响。**补上了**（2026-12-20，主人同意）：指标 `coupon.expire.db.runs`（标签 `db`，每轮先加 0 让序列一直在）、告警 `CouponExpireShardIdle`（某个库 10 分钟没有做完过一遍，而整体有 `ok`；整体不行时不重复响）、规则测试 c8 到 c10、runbook。
     - 新指标 `coupon.quota.grants`（全局那一行被改的次数）。
   - [x] `coupon migrate-shards [-truncate]`（`cmd/coupon/migrate.go`，2026-12-20）：分片库各一个事务里插入并读回来比摘要，提交后写全局的配额账，最后一条 `RENAME TABLE`。
   - [x] 现有的测试改成新的 `store.New(global, shards)`、订单号带用户基因；新测试（`internal/service/shard_test.go`、`cmd/coupon/migrate_test.go`，2026-12-20）
