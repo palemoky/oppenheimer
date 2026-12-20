@@ -2,14 +2,18 @@
 # 从 MacBook 发起，在发压机（Mac mini）上原生运行一个 k6 压测场景，打集群的入口。
 #
 #   scripts/cluster/k6.sh <场景名> [k6 的额外参数]
-#   场景名：order | flash | mixed | ratelimit（对应 test/k6/<场景名>.js）
+#   场景名：order | flash | mixed | ratelimit | rider | nearby（对应 test/k6/<场景名>.js）
 #
 # 例：
 #   SKUS=3001 RATE=30 DURATION=20s scripts/cluster/k6.sh order
 #   make k6 SCENARIO=mixed RATE=30 DURATION=20s SKUS=3001
+#   RIDERS=50000 ORDER_RATE=0 DURATION=5m scripts/cluster/k6.sh rider    （数据文件见下）
+#   RATE=500 DURATION=2m scripts/cluster/k6.sh nearby
 #
 # 流程：
-#   1. rsync 把 test/k6/ 同步到发压机的 ~/oppenheimer-k6/scripts/（--delete）
+#   1. rsync 把 test/k6/ 同步到发压机的 ~/oppenheimer-k6/scripts/（--delete）；
+#      rider 和 nearby 场景另把数据文件（location-seed -k6-out 的输出）同步到 ~/oppenheimer-k6/data/（不带 --delete），
+#      并给 k6 导出 DATA_FILE 为发压机上的路径
 #   2. ssh 上去跑 k6：调高 ulimit -n，用 caffeinate 防止发压机睡眠（它空闲 1 分钟就睡，没有 sudo 改不了）
 #   3. k6 的指标实时 remote write 到集群的 Prometheus（经入口的 /api/v1/write，不限 Host），
 #      每条序列带标签 testid=<RUN_ID>；趋势类指标按 K6_PROM_TREND_STATS 输出成独立的序列
@@ -27,6 +31,8 @@
 #   透传给 k6 的那些和 k6-local.sh 一致（见 test/k6/README.md）；BASE_URL 默认 http://$LB_GATEWAY_IP，
 #   HOST_HEADER 默认 api.oppenheimer.test。
 #   LOAD_SSH           发压机的 ssh 别名，默认 mini
+#   DATA_FILE          rider、nearby 场景的数据文件，操作端本机的路径，默认 tmp/k6data/rider.json；
+#                      不存在时报错退出。路径和 sha256 记在 conditions.txt
 #   K6_PROM            设成 off 不写 Prometheus
 #   K6_PROM_TREND_STATS  趋势类指标输出哪些统计，默认 p(50),p(95),p(99),max
 #
@@ -47,22 +53,39 @@ REMOTE_BASE='oppenheimer-k6' # 相对发压机的 $HOME
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit) ;;
+  order | flash | mixed | ratelimit | rider | nearby) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby）" >&2
     exit 2
     ;;
 esac
 
 # 传给脚本的环境变量（没设的不传，用脚本里的默认值）。和 k6-local.sh 保持一致。
 VARS="BASE_URL HOST_HEADER RUN_ID USER_BASE USER_COUNT SKUS MERCHANTS RATE DURATION STAGES MAX_VUS PRE_VUS
-POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE"
+POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE
+RIDERS REPORT_INTERVAL_S ACCEPT_RATIO REJECT_RATIO DELIVER_S ORDER_RATE TRACK_RATIO TRACK_TIMEOUT_S TRACK_INTERVAL_MS SKU_MERCHANTS ORDER_START_S DRAIN_S
+DELIVERABLE_RATIO JITTER_M RADIUS_MIX NEARBY_LIMIT"
+
+# rider、nearby 场景要读数据文件（location-seed -k6-out 的输出）。DATA_FILE 是本机路径，不在 VARS 里，下面单独处理。
+DATA_LOCAL=""
+DATA_NAME=""
+DATA_SHA=""
+case "$SCENARIO" in
+  rider | nearby)
+    DATA_LOCAL="${DATA_FILE:-$ROOT/tmp/k6data/rider.json}"
+    if [ ! -f "$DATA_LOCAL" ]; then
+      echo "找不到数据文件 $DATA_LOCAL：先用 location-seed -k6-out 生成，或用 DATA_FILE 指定（见 test/k6/README.md 的 rider 场景）" >&2
+      exit 2
+    fi
+    DATA_NAME="$(basename "$DATA_LOCAL")"
+    ;;
+esac
 
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%S)-$SCENARIO}"
 export RUN_ID
@@ -92,6 +115,17 @@ for t in jq rsync ssh; do
     exit 1
   fi
 done
+if [ -n "$DATA_LOCAL" ]; then
+  # macOS 自带 shasum；有 sha256sum 的系统也行
+  if command -v shasum >/dev/null 2>&1; then
+    DATA_SHA="$(shasum -a 256 "$DATA_LOCAL" | awk '{print $1}')"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    DATA_SHA="$(sha256sum "$DATA_LOCAL" | awk '{print $1}')"
+  else
+    echo "需要 shasum 或 sha256sum" >&2
+    exit 1
+  fi
+fi
 
 BASE_URL_V="${BASE_URL:-http://$LB_GATEWAY_IP}"
 HOST_HEADER_V="${HOST_HEADER:-api.oppenheimer.test}"
@@ -142,8 +176,12 @@ fi
 mkdir -p "$OUT"
 
 # ---- 同步脚本 ----
-ssh "${SSH_OPTS[@]}" "$LOAD_SSH" "mkdir -p \"\$HOME/$REMOTE_BASE/scripts\" \"\$HOME/$REMOTE_BASE/runs\""
+ssh "${SSH_OPTS[@]}" "$LOAD_SSH" "mkdir -p \"\$HOME/$REMOTE_BASE/scripts\" \"\$HOME/$REMOTE_BASE/runs\" \"\$HOME/$REMOTE_BASE/data\""
 rsync -a --delete -e "ssh ${SSH_OPTS[*]}" "$ROOT/test/k6/" "$LOAD_SSH:$REMOTE_BASE/scripts/"
+# 数据文件放在 scripts/ 之外（上面的 --delete 会清掉 scripts/ 里多出来的文件）
+if [ -n "$DATA_LOCAL" ]; then
+  rsync -a -e "ssh ${SSH_OPTS[*]}" "$DATA_LOCAL" "$LOAD_SSH:$REMOTE_BASE/data/$DATA_NAME"
+fi
 
 # ---- 组装发压机上运行的脚本 ----
 # 环境变量用 %q 转义后写进脚本里，不依赖 ssh 的环境变量转发。
@@ -154,6 +192,12 @@ for v in $VARS; do
 export $v=$(printf '%q' "${!v}")"
   fi
 done
+
+# 数据文件在发压机上的路径：$HOME 要在发压机上展开，所以不用 %q 整体转义，只转义文件名。
+if [ -n "$DATA_LOCAL" ]; then
+  ENVLINES="$ENVLINES
+export DATA_FILE=\"\$HOME/$REMOTE_BASE/data/\"$(printf '%q' "$DATA_NAME")"
+fi
 
 PROM_LINES=""
 PROM_ARGS=""
@@ -257,6 +301,10 @@ END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "interrupted: $INTERRUPTED"
   echo "env (未列出的变量用 test/k6/lib/config.js 里的默认值):"
   echo "  BASE_URL=$BASE_URL_V"
+  if [ -n "$DATA_LOCAL" ]; then
+    echo "  DATA_FILE=$DATA_LOCAL (发压机上 ~/$REMOTE_BASE/data/$DATA_NAME)"
+    echo "  DATA_FILE_SHA256=$DATA_SHA"
+  fi
   for v in $VARS; do
     if [ "$v" != BASE_URL ] && [ -n "${!v:-}" ]; then
       echo "  $v=${!v}"

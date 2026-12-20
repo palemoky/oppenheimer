@@ -49,10 +49,11 @@ function noteReason(res, op, group) {
   m.reasonCnt.add(1, tags);
 }
 
-// opts: {body, discard, key, group}
+// opts: {body, discard, key, group, extraTags}
 function call(op, method, path, user, opts = {}) {
   const tags = { name: op };
   if (opts.group) tags.load_group = opts.group;
+  if (opts.extraTags) Object.assign(tags, opts.extraTags);
   const params = {
     headers: headers(user, opts.key ? { 'Idempotency-Key': opts.key, 'Content-Type': 'application/json' } : null),
     tags,
@@ -163,6 +164,25 @@ export function rejectDispatch(rd, orderId, attempt) {
 
 export function completeDispatch(rd, orderId) {
   return call('completeDispatch', 'POST', `/api/v1/rider/dispatches/${orderId}/complete`, 0, { rider: rd, discard: true });
+}
+
+// ---- 门店的读接口（X-User-Id；位置服务，不需要骑手身份） ----
+
+// 附近的门店。tags 是额外的请求标签（nearby.js 用 radius 标半径档，取值是有限的枚举）。
+// 返回 {res, count}：count 是返回的门店数，响应不可用时为 -1。
+export function listNearbyStores(user, lat, lng, radiusM, limit, tags) {
+  const path = `/api/v1/stores/nearby?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}&radius_m=${radiusM}&limit=${limit}`;
+  const res = call('listNearbyStores', 'GET', path, user, { extraTags: tags });
+  const r = parse(res);
+  return { res, count: r && Array.isArray(r.stores) ? r.stores.length : -1 };
+}
+
+// 收货地址在不在门店的配送范围里。返回 {res, deliverable}，响应不可用时 deliverable 为 null。
+export function checkDelivery(user, storeId, lat, lng) {
+  const path = `/api/v1/stores/${storeId}/deliverable?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}`;
+  const res = call('checkDelivery', 'GET', path, user, {});
+  const r = parse(res);
+  return { res, deliverable: r && typeof r.deliverable === 'boolean' ? r.deliverable : null };
 }
 
 // ---- 组合动作 ----

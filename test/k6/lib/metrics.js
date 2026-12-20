@@ -33,6 +33,11 @@ export const trackFailed = new Counter('lt_track_failed'); // 跟踪到派单失
 export const trackTimeout = new Counter('lt_track_timeout'); // 跟踪到时限仍没有人接
 export const payToAcceptMs = new Trend('lt_pay_to_accept_ms', true); // 付款被受理到轮询看到 accepted，精度受 TRACK_INTERVAL_MS 限制
 
+// 附近门店场景（nearby.js）。
+export const nearbyEmpty = new Rate('lt_nearby_empty'); // 200 里返回门店数为 0 的比例（只算 nearby 请求）
+export const nearbyCount = new Trend('lt_nearby_count'); // 200 里返回的门店数
+export const deliverableYes = new Rate('lt_deliverable_yes'); // 200 里 deliverable=true 的比例
+
 // 原因码的有限集合。不在集合里的一律记成 OTHER，避免标签基数失控。
 export const REASONS = [
   'RATE_LIMITED',
@@ -90,6 +95,8 @@ export const OPS = [
   'acceptDispatch',
   'rejectDispatch',
   'completeDispatch',
+  'listNearbyStores',
+  'checkDelivery',
 ];
 
 function opKeys() {
