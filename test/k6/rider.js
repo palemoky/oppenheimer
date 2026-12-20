@@ -1,6 +1,6 @@
 // 场景“模拟骑手”：一次运行里两个场景同时跑。
 //   riders：RIDERS 名骑手各自每 REPORT_INTERVAL_S 秒上报一次位置；应答说有单就取单，按比例接、拒、不理，接单超过 DELIVER_S 秒送达。
-//   orders：每秒 ORDER_RATE 个带配送的订单：下单 -> 轮询到落库 -> 支付；抽样一部分继续轮询配送进展到有人接单，记付款到接单的耗时。
+//   orders（ORDER_RATE=0 时没有这个场景，只跑骑手）：每秒 ORDER_RATE 个带配送的订单：下单 -> 轮询到落库 -> 支付；抽样一部分继续轮询配送进展到有人接单，记付款到接单的耗时。
 //
 // 开环：骑手场景的到达率是 RIDERS 个迭代 / REPORT_INTERVAL_S 秒，第 i 次迭代轮转取第 i % RIDERS 名骑手。
 // 骑手的状态一律以服务端的答复为准，k6 的虚拟用户之间不共享内存状态（也不能共享）。
@@ -42,41 +42,54 @@ function parseDurationS(s) {
   return total;
 }
 
+const withOrders = rc.orderRate > 0;
+if (rc.orderRate < 0) throw new Error('ORDER_RATE 不能小于 0');
 const perSec = rc.riders / rc.reportIntervalS;
-const orderStartS = Number(__ENV.ORDER_START_S || rc.reportIntervalS); // 订单晚一个上报周期开始，等骑手先上线
+const orderStartS = withOrders ? Number(__ENV.ORDER_START_S || rc.reportIntervalS) : 0; // 订单晚一个上报周期开始，等骑手先上线
 // 订单停了之后骑手再多跑一会儿，让最后的订单被接、被送：默认 送达等待 + 3 个上报周期 + 15 秒（一轮接单超时）
-const drainS = Number(__ENV.DRAIN_S || Math.ceil(rc.deliverS + 3 * rc.reportIntervalS + 15));
+// 没有订单时不需要等：骑手只跑 DURATION。
+const drainS = withOrders ? Number(__ENV.DRAIN_S || Math.ceil(rc.deliverS + 3 * rc.reportIntervalS + 15)) : 0;
 const durS = parseDurationS(cfg.duration);
 
+const scenarios = {
+  riders: {
+    executor: 'constant-arrival-rate',
+    exec: 'riderTick',
+    rate: rc.riders,
+    timeUnit: `${rc.reportIntervalS}s`,
+    duration: `${Math.ceil(durS + orderStartS + drainS)}s`,
+    preAllocatedVUs: rc.maxVUs || Math.ceil(perSec / 4) + 20,
+    maxVUs: rc.maxVUs || Math.ceil(perSec * 2) + 50,
+  },
+};
+// constant-arrival-rate 的 rate 必须大于 0，ORDER_RATE=0 时不建订单场景。
+if (withOrders) {
+  scenarios.orders = {
+    executor: 'constant-arrival-rate',
+    exec: 'orderTick',
+    rate: rc.orderRate,
+    timeUnit: '1s',
+    startTime: `${orderStartS}s`,
+    duration: cfg.duration,
+    preAllocatedVUs: rc.maxVUs || Math.ceil(rc.orderRate * 4) + 20,
+    maxVUs: rc.maxVUs || Math.ceil(rc.orderRate * (2 + rc.trackRatio * rc.trackTimeoutS)) + 50,
+  };
+}
+
+// 只属于订单的阈值（占位）：没有订单场景就没有样本，不加。
+const thresholds = {
+  'lt_rider_report_accepted': ['rate>=0'],
+  'http_req_duration{name:reportRiderLocation}': ['p(99)<2000'],
+  'http_req_duration{name:getRiderDispatch}': ['p(99)>=0'],
+};
+if (withOrders) {
+  thresholds.lt_pay_to_accept_ms = ['p(99)>=0'];
+  thresholds['http_req_duration{name:createOrder}'] = ['p(99)>=0'];
+}
+
 export const options = m.baseOptions(
-  {
-    riders: {
-      executor: 'constant-arrival-rate',
-      exec: 'riderTick',
-      rate: rc.riders,
-      timeUnit: `${rc.reportIntervalS}s`,
-      duration: `${Math.ceil(durS + orderStartS + drainS)}s`,
-      preAllocatedVUs: rc.maxVUs || Math.ceil(perSec / 4) + 20,
-      maxVUs: rc.maxVUs || Math.ceil(perSec * 2) + 50,
-    },
-    orders: {
-      executor: 'constant-arrival-rate',
-      exec: 'orderTick',
-      rate: rc.orderRate,
-      timeUnit: '1s',
-      startTime: `${orderStartS}s`,
-      duration: cfg.duration,
-      preAllocatedVUs: rc.maxVUs || Math.ceil(rc.orderRate * 4) + 20,
-      maxVUs: rc.maxVUs || Math.ceil(rc.orderRate * (2 + rc.trackRatio * rc.trackTimeoutS)) + 50,
-    },
-  },
-  {
-    'lt_rider_report_accepted': ['rate>=0'],
-    'lt_pay_to_accept_ms': ['p(99)>=0'],
-    'http_req_duration{name:reportRiderLocation}': ['p(99)<2000'],
-    'http_req_duration{name:getRiderDispatch}': ['p(99)>=0'],
-    'http_req_duration{name:createOrder}': ['p(99)>=0'],
-  },
+  scenarios,
+  thresholds,
   // 不沿用下单场景的 p99<200ms：这里的下单带配送，且小规模试跑不该因为一个延迟阈值失败。5xx、超时才算失败。
   { http_req_failed: ['rate<0.01'] },
 );
@@ -211,7 +224,7 @@ export function handleSummary(data) {
     lines(data) {
       const L = [];
       const secs = data.state && data.state.testRunDurationMs ? data.state.testRunDurationMs / 1000 : 0;
-      L.push(`== k6 场景 rider  时长 ${secs.toFixed(1)}s  骑手 ${rc.riders}（每 ${rc.reportIntervalS}s 一次，目标 ${perSec.toFixed(1)}/s）订单 ${rc.orderRate}/s ==`);
+      L.push(`== k6 场景 rider  时长 ${secs.toFixed(1)}s  骑手 ${rc.riders}（每 ${rc.reportIntervalS}s 一次，目标 ${perSec.toFixed(1)}/s）${withOrders ? `订单 ${rc.orderRate}/s` : '无订单(ORDER_RATE=0)'} ==`);
       const dropped = m.cnt(data, 'dropped_iterations');
       L.push(`迭代数 ${m.cnt(data, 'iterations')}，dropped_iterations=${dropped}${dropped > 0 ? '  [!] 实际速率低于目标，结果不可当作目标速率下的结果' : ''}`);
       const vu = m.vals(data, 'vus_max');
@@ -229,15 +242,17 @@ export function handleSummary(data) {
           `不理(看到的次数) ${m.cnt(data, 'lt_dispatch_ignored')}  送达 ${m.cnt(data, 'lt_dispatch_completes')}  ` +
           `DISPATCH_NOT_OFFERED(接晚了，正常) ${m.cnt(data, 'lt_dispatch_not_offered')}`,
       );
-      L.push(
-        `订单: 下单请求 ${m.cnt(data, 'lt_create')}  受理 ${m.cnt(data, 'lt_accepted')}  落库成功 ${m.cnt(data, 'lt_landed')}  落库失败 ${m.cnt(data, 'lt_order_failed')}  ` +
-          `付款受理(带配送) ${m.cnt(data, 'lt_delivery_orders')}  轮询超时 ${m.cnt(data, 'lt_poll_timeout')}`,
-      );
-      L.push(`下单耗时 createOrder: ${m.trendLine(data, 'http_req_duration{name:createOrder}')}`);
-      L.push(
-        `抽样跟踪: 有人接单 ${m.cnt(data, 'lt_track_accepted')}  派单失败 ${m.cnt(data, 'lt_track_failed')}  到时限仍没人接 ${m.cnt(data, 'lt_track_timeout')}`,
-      );
-      L.push(`付款到接单 lt_pay_to_accept_ms: ${m.trendLine(data, 'lt_pay_to_accept_ms')}`);
+      if (withOrders) {
+        L.push(
+          `订单: 下单请求 ${m.cnt(data, 'lt_create')}  受理 ${m.cnt(data, 'lt_accepted')}  落库成功 ${m.cnt(data, 'lt_landed')}  落库失败 ${m.cnt(data, 'lt_order_failed')}  ` +
+            `付款受理(带配送) ${m.cnt(data, 'lt_delivery_orders')}  轮询超时 ${m.cnt(data, 'lt_poll_timeout')}`,
+        );
+        L.push(`下单耗时 createOrder: ${m.trendLine(data, 'http_req_duration{name:createOrder}')}`);
+        L.push(
+          `抽样跟踪: 有人接单 ${m.cnt(data, 'lt_track_accepted')}  派单失败 ${m.cnt(data, 'lt_track_failed')}  到时限仍没人接 ${m.cnt(data, 'lt_track_timeout')}`,
+        );
+        L.push(`付款到接单 lt_pay_to_accept_ms: ${m.trendLine(data, 'lt_pay_to_accept_ms')}`);
+      }
       const ops = [];
       for (const o of m.OPS) {
         const c = m.cnt(data, `http_reqs{name:${o}}`);

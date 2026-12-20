@@ -89,6 +89,32 @@ export const rider = {
     }),
   ),
 };
+// 附近门店场景（nearby.js）的配置。
+export const nearby = {
+  dataFile: rider.dataFile,
+  deliverableRatio: num('DELIVERABLE_RATIO', 0.2),
+  jitterM: num('JITTER_M', 300),
+  limit: num('NEARBY_LIMIT', 20),
+  // "500:0.6,3000:0.3,10000:0.1" -> [{radius:500, weight:0.6}, ...]
+  radiusMix: str('RADIUS_MIX', '500:0.6,3000:0.3,10000:0.1')
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '')
+    .map((x) => {
+      const [r, w] = x.split(':');
+      const radius = Number(r);
+      const weight = Number(w);
+      if (!(radius > 0 && radius <= 10000) || !(weight > 0)) {
+        throw new Error(`RADIUS_MIX 格式错误: ${x}（应为 半径米:权重，半径在 (0, 10000]，权重大于 0）`);
+      }
+      return { radius, weight };
+    }),
+};
+if (nearby.radiusMix.length === 0) throw new Error('RADIUS_MIX 不能为空');
+if (nearby.deliverableRatio < 0 || nearby.deliverableRatio > 1) throw new Error('DELIVERABLE_RATIO 必须在 [0, 1]');
+if (!Number.isInteger(nearby.limit) || nearby.limit < 1 || nearby.limit > 100) throw new Error('NEARBY_LIMIT 必须是 1 到 100 的整数');
+if (nearby.jitterM < 0) throw new Error('JITTER_M 不能小于 0');
+
 if (rider.riders < 1) throw new Error('RIDERS 至少是 1');
 if (rider.reportIntervalS <= 0) throw new Error('REPORT_INTERVAL_S 必须大于 0');
 if (rider.acceptRatio + rider.rejectRatio > 1) throw new Error('ACCEPT_RATIO + REJECT_RATIO 不能超过 1');

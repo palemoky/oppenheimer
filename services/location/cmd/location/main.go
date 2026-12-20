@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,21 @@ const redisSetupTimeout = 10 * time.Second
 // kafkaStartTimeout 是启动时连接 Kafka、确认 topic 的时限。broker 不可达时尽快失败退出，由编排系统重启。
 const kafkaStartTimeout = 30 * time.Second
 
+// defaultOrderEventsConcurrency 是 ORDER_EVENTS_CONCURRENCY 的默认值：订单事件（order.events）的消费者在一个分区内
+// 同时处理的消息数。
+//
+// 为什么不是 1：处理一条 paid 事件至少提交两次事务（建派单、派给骑手），集群上一次提交在别的服务也在写的时候要
+// 80 到 120 毫秒（三套 MySQL 的提交排在两块共用的盘的 fsync 后面）。分区内串行、4 个分区时每秒只建得出十三四条派单，
+// 每秒 40 单时积压一直涨（docs/plan/phase-10-lbs.md 的压测第 3 轮）。并行之后多个事务一起提交，能合进同一次组提交。
+//
+// 为什么可以并行：消息的 key 是订单号，同一笔订单的事件仍然串行；建派单按订单号幂等；找骑手本来就和别的分区、
+// 另一个副本、后台的匹配任务、骑手的接单拒单并发，占用由数据库在事务里裁决（设计文档 10b 的 5.4），
+// 分区内并行没有带来新的竞争，只是冲突（dispatch.offer.conflicts）可能变多。
+//
+// 上限怎么算：最坏情况一个副本拿到全部 4 个分区，在途 4 x 4 = 16 个事务，连接池默认 50（pkg/mysqlx），
+// 剩下的留给骑手的接单、拒单、送达和后台任务。改大之前先算这个数。
+const defaultOrderEventsConcurrency = 4
+
 type config struct {
 	httpAddr string
 	grpcAddr string
@@ -53,6 +69,8 @@ type config struct {
 	// 派单（设计文档 10b 第 5 节）消费 order.events、经 outbox 发 dispatch.events。
 	kafkaBrokers []string
 	kafkaPrefix  string
+	// orderEventsConcurrency 是订单事件的消费者每个分区的并发度，见 defaultOrderEventsConcurrency。
+	orderEventsConcurrency int
 
 	// zoneRefreshInterval 是配送范围增量刷新的间隔，见 zone.DefaultRefreshInterval。
 	zoneRefreshInterval time.Duration
@@ -73,7 +91,15 @@ func loadConfig() (config, error) {
 			func(r rune) bool { return r == ',' || r == ' ' }),
 		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
 
-		zoneRefreshInterval: zone.DefaultRefreshInterval,
+		zoneRefreshInterval:    zone.DefaultRefreshInterval,
+		orderEventsConcurrency: defaultOrderEventsConcurrency,
+	}
+	if v := os.Getenv("ORDER_EVENTS_CONCURRENCY"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return config{}, fmt.Errorf("ORDER_EVENTS_CONCURRENCY: must be an integer of at least 1, got %q", v)
+		}
+		cfg.orderEventsConcurrency = n
 	}
 	if v := os.Getenv("ZONE_REFRESH_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -227,6 +253,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		// （解不开、没有订单号、门店不存在）。位置索引不可用不是错误：派单照样建好，留在 PENDING。
 		MaxAttempts: math.MaxInt,
 		RetryMax:    5 * time.Second,
+		// 分区内按订单号并行，见 defaultOrderEventsConcurrency。
+		Concurrency: cfg.orderEventsConcurrency,
 	}, engine.OrderEventHandler(dispatch.DefaultEventTimeout))
 	if err != nil {
 		return fmt.Errorf("create order events consumer: %w", err)

@@ -1,6 +1,6 @@
 # k6 压测脚本
 
-对网关的对外接口做压测（订单的 8 个接口，加上骑手和配送的接口，见“rider 场景”）。k6 固定 v2.4.0，本机用 Docker 镜像 `grafana/k6:2.4.0` 跑，不需要装 k6。
+对网关的对外接口做压测（订单的 8 个接口，加上骑手和配送的接口，见“rider 场景”；位置的两个读接口见“nearby 场景”）。k6 固定 v2.4.0，本机用 Docker 镜像 `grafana/k6:2.4.0` 跑，不需要装 k6。
 
 ## 运行
 
@@ -149,14 +149,25 @@ RIDERS=2000 ORDER_RATE=5 DURATION=2m scripts/k6-local.sh rider
 | `REPORT_INTERVAL_S` | 5 | 每名骑手上报的间隔（秒） |
 | `ACCEPT_RATIO` / `REJECT_RATIO` | 0.85 / 0.1 | 看到 `offered` 的单：接的比例、拒的比例，其余不理（等超时改派） |
 | `DELIVER_S` | 20 | 接单多久之后送达（按 `update_time` 算，实际在这之后的下一次上报才送） |
-| `ORDER_RATE` | 5 | 每秒下几单带配送的订单（开环） |
+| `ORDER_RATE` | 5 | 每秒下几单带配送的订单（开环）。0 表示不建订单场景，只跑骑手（见下） |
 | `TRACK_RATIO` | 0.2 | 付款后继续轮询配送进展的订单比例 |
 | `TRACK_TIMEOUT_S` / `TRACK_INTERVAL_MS` | 60 / 500 | 跟踪的时限（从付款算）和轮询间隔 |
 | `SKU_MERCHANTS` | `1001:1,1002:1` | 见上 |
-| `DATA_FILE` | `tmp/k6data/rider.json` | 数据文件（宿主机路径） |
+| `DATA_FILE` | `tmp/k6data/rider.json` | 数据文件（操作端本机的路径；`k6-local.sh` 挂进容器，`scripts/cluster/k6.sh` 同步到发压机） |
 | `ORDER_START_S` | `REPORT_INTERVAL_S` | 订单场景晚多久开始，让骑手先上线 |
 | `DRAIN_S` | `DELIVER_S + 3 x REPORT_INTERVAL_S + 15` | 订单停了之后骑手再多跑多久，让最后的订单被接、被送 |
 | `DURATION`、`MAX_VUS`、`BASE_URL`、`RUN_ID`、`USER_BASE`、`USER_COUNT` | 同上 | 订单场景的持续时间；`MAX_VUS` 同时用于两个场景（默认按速率估算）；用户号范围同上 |
+
+`ORDER_RATE=0`：只跑骑手场景，不建订单场景（`constant-arrival-rate` 的速率必须大于 0，所以脚本整个不建它）。这时 `ORDER_START_S`、`DRAIN_S` 不起作用，骑手只跑 `DURATION`；订单专属的阈值和汇总里订单、跟踪那几行也不出现。用来单独压骑手上报和取单（骑手没有单可取，`has_dispatch` 基本是假）。已用 `k6 inspect` 看过 `ORDER_RATE=0` 时选项合法，没有真正跑过。
+
+在集群上跑（发压机原生跑 k6，指标 remote write 到集群的 Prometheus，见上面“在集群上跑”）：
+
+```sh
+RIDERS=50000 ORDER_RATE=0 DURATION=5m scripts/cluster/k6.sh rider
+SKU_MERCHANTS=3001:3 SKUS=3001 RIDERS=2000 ORDER_RATE=5 DURATION=2m scripts/cluster/k6.sh rider
+```
+
+数据文件在操作端本机生成（上面第 1 步，集群上用 `-merchants 3` 并对着集群的库灌），默认读 `tmp/k6data/rider.json`，`DATA_FILE=...` 可改；文件不存在时脚本报错退出。脚本把它单独 rsync 到发压机的 `~/oppenheimer-k6/data/`（不放进 `scripts/`，因为同步脚本目录用了 `--delete`），再给 k6 导出 `DATA_FILE` 为发压机上的绝对路径；`conditions.txt` 里记本机的路径和文件的 sha256，用来核对两轮用的是不是同一份数据。gateway 要信任发压机的地址（`TRUSTED_PROXIES`），否则会被限流，见第 3 节。这一段没有在集群上实际跑过（只做了 `bash -n`、`shellcheck` 和拼出的 `DATA_FILE` 导出行的转义检查）。
 
 ### 5. 结果怎么读
 
@@ -173,3 +184,43 @@ RIDERS=2000 ORDER_RATE=5 DURATION=2m scripts/k6-local.sh rider
 ### 6. 5 万名骑手满载
 
 数据：`location-seed` 默认规模（5 万名骑手、10 万家门店）加 `-merchants 3 -k6-out ... -k6-stores 5000`。参数：`RIDERS=50000 REPORT_INTERVAL_S=5`（上报 1 万次/秒，加取单），`ORDER_RATE` 按要测的订单量定（骑手 5 万、每单占用一名骑手约 25 秒，订单 500/秒时约有 1.25 万名骑手在送，空闲的骑手要够多），`SKU_MERCHANTS=3001:3`，`TRACK_RATIO` 酌情调低（跟踪的订单一直占着虚拟用户到接单为止）。1 万次/秒的上报要用发压机原生跑 k6（集群上的 `scripts/cluster/k6.sh`），本机容器和同机的服务互相抢 CPU，量出的延迟不可信。
+
+## nearby 场景：附近的门店（读压测）
+
+位置服务的两个读接口，按比例混合：`GET /api/v1/stores/nearby`（默认 80%）和 `GET /api/v1/stores/{store_id}/deliverable`（默认 20%）。用来量空间查询在不同半径、不同门店密度下的延迟，以及配送范围（多边形）判断的延迟。不创建订单，不需要 SKU、库存。
+
+查询点：从数据文件的 `stores` 里随机取一家门店，坐标在它周围 `JITTER_M` 米（圆盘内均匀）内抖动，所以商圈（门店密）和郊区（门店稀）的访问量按门店数量自然分布，不是均匀撒点。`deliverable` 查的就是取到的那家门店，点是抖动后的坐标；抖动出了配送范围时 `deliverable=false`，是正常结果，不算失败。`nearby` 的半径按 `RADIUS_MIX` 取，`limit` 用 `NEARBY_LIMIT`（默认 20，也是接口的默认值）。
+
+### 运行
+
+数据文件和 rider 场景是同一份（`location-seed -k6-out`，见 rider 场景第 1 步；只用 `stores`，不要求 SKU 对应的商家，也不用骑手）。门店要灌得和要压的规模一致：门店太少时 `nearby` 大多返回很少的门店，量不出空间索引的代价。
+
+```sh
+# 本机
+RATE=200 DURATION=1m scripts/k6-local.sh nearby
+# 集群（发压机）
+RATE=2000 DURATION=3m scripts/cluster/k6.sh nearby
+# 阶梯
+STAGES=500:2m,1000:2m,2000:2m scripts/cluster/k6.sh nearby
+```
+
+gateway 限流和 rider 场景一样（每个请求带按用户号算出的 `X-Forwarded-For`，gateway 要信任压测机，见 rider 场景第 3 节），否则大量 429。
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `RATE` / `DURATION` / `STAGES` | 20 / 30s / 空 | 开环的到达速率（每秒迭代数，每个迭代一个请求）、时长、阶梯（同上，给了 `STAGES` 就用 `ramping-arrival-rate`） |
+| `DELIVERABLE_RATIO` | 0.2 | `deliverable` 请求的比例，其余是 `nearby` |
+| `JITTER_M` | 300 | 查询点离取到的门店最远多少米 |
+| `RADIUS_MIX` | `500:0.6,3000:0.3,10000:0.1` | `nearby` 的半径（米，(0, 10000]）和权重，权重不必加起来是 1。半径档是指标的标签，只写几档 |
+| `NEARBY_LIMIT` | 20 | `nearby` 的 `limit`（1 到 100） |
+| `DATA_FILE` | `tmp/k6data/rider.json` | 数据文件，同 rider 场景 |
+| `USER_BASE`、`USER_COUNT`、`MAX_VUS`、`PRE_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT` | 同上 | 请求带的 `X-User-Id` 从用户号范围里均匀取 |
+
+### 结果怎么读
+
+- 请求的 `name` 标签是 operationId：`listNearbyStores`、`checkDelivery`。`nearby` 请求另带标签 `radius`（取值是 `RADIUS_MIX` 的几档，如 `500m`），汇总按档分别给出耗时分位数。门店号、用户号、坐标不进标签。
+- 汇总里：两个接口各自的耗时（avg、med、p90、p95、p99、max）、`nearby` 按半径的耗时、`nearby` 返回门店数为 0 的比例（`lt_nearby_empty`；大半径的耗时通常更长，但返回条数被 `limit` 截住，所以大半径看的是“找”的代价，不是“传”的代价）、`deliverable=true` 的比例（只反映抖动距离和配送范围，不是对错指标）。
+- 返回门店数为 0 的比例高，说明数据文件的门店太稀、或者抖动点落到了城市外，耗时偏乐观，不能代表有门店时的查询。
+- 失败 = 5xx、超时、连接错误和意外的 4xx（包括 `deliverable` 对没有配送范围的门店的 404）；429 不算失败，单独在原因码里数，末行是 429 占全部请求的比例。阈值只有 `http_req_failed` 比例 < 1%，延迟没有阈值，自己看数。
+- `dropped_iterations` 不为 0 说明虚拟用户不够，结果不能当作目标速率下的结果，调大 `MAX_VUS`。
+- 没有验证过的地方：脚本只用 `k6 inspect` 检查过能被解析、选项合法（含 `STAGES`），没有对着真实的 gateway 跑过，所以汇总输出的格式、`lt_nearby_*` 指标在 summary.json 里的样子、集群上 remote write 的序列名还没看过。

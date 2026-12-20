@@ -1,0 +1,14 @@
+# 阶段 10 压测（骑手上报、附近的门店、派单）时 gateway 的覆盖：LOADTEST_RIDER=1 部署时叠在 ../gateway.yaml 之上
+# （scripts/cluster/services.sh）。恢复：不带 LOADTEST_RIDER=1 再部署一次。
+#
+# 和 ../loadtest/gateway.yaml（LOADTEST=1）不是一回事：那一层把按地址的限流整个关掉；这一层让它照常工作，
+# 只是让 gateway 认压测脚本给每个骑手、每个用户写的假地址（test/k6/README.md 的 rider 一节）。
+config:
+  # 多信发压机一个地址（Mac mini 的有线口，docs/infra/hardware.md）。gateway 从 X-Forwarded-For 最右边往左找
+  # 第一个不受信任的地址当客户端（internal/httpapi/clientaddr.go）：入口 Envoy 把发压机的真实地址追加在最右边，
+  # 只信 Pod 网段时所有请求都算成发压机一个地址；多信它之后，往左一个就是脚本写的假地址。
+  # 代价：这段时间从发压机来的请求可以随便换地址，按地址的限流对它形同虚设。只在压测时叠这一层。
+  TRUSTED_PROXIES: 10.42.0.0/16,192.168.50.19
+route:
+  # 压测要经入口调骑手的路由。这段时间它们对局域网是开着的（骑手身份是直接信任的请求头，设计文档 10b 第 3 节）。
+  blockedPrefixes: []

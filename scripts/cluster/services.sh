@@ -40,6 +40,8 @@
 #                  探针要求它们的限购是 0（loadtest.sh skus 建出来的就是 0）。
 #   PROBE_IMAGE_TAG probe 用的 chaos 镜像的 tag，默认按当前工作区算（images.sh tag，和 make deploy 一样）。仓库里没有就用 images.sh 构建并推送。
 #                  探针和六个服务不必是同一个 tag：它只走对外的 HTTP 接口。
+#   LOADTEST_RIDER deploy 时设为 1，再叠 deploy/cluster/services/loadtest-rider/<服务>.yaml（阶段 10 的压测：gateway 多信发压机的地址、
+#                  入口放开骑手的路由；只有 gateway 有这一层）。压完不带它再部署一次。
 #   LOADTEST_EMPTY deploy 时设为 1，再叠 deploy/cluster/services/loadtest-empty/（空表对照：DSN 指到 e2e_* 空库，Kafka、Redis 带前缀）。
 #                  不要手工设：库要先建好，由 scripts/cluster/loadtest.sh empty-up、empty-down 成对地做。
 # 服务之间走 Istio 的边车（设计文档 2d）：deploy、e2e-up 要求 istiod 已经装好（make mesh-up），在部署任何 release
@@ -190,6 +192,10 @@ helm_args() { # 服务 tag
   # LOADTEST=1：长期运行的那一套叠压测用的一层（scripts/cluster/loadtest.sh 的 pin、preflight 配合使用）。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST:-0}" == 1 && -f "$VALUES/loadtest/$s.yaml" ]]; then
     HELM_ARGS+=(-f "$VALUES/loadtest/$s.yaml")
+  fi
+  # LOADTEST_RIDER=1：阶段 10 的压测那一层（gateway 多信发压机的地址、入口放开骑手的路由）。可以和 LOADTEST=1 一起设，后叠的覆盖先叠的。
+  if [[ $E2E_MODE -eq 0 && "${LOADTEST_RIDER:-0}" == 1 && -f "$VALUES/loadtest-rider/$s.yaml" ]]; then
+    HELM_ARGS+=(-f "$VALUES/loadtest-rider/$s.yaml")
   fi
   # LOADTEST_EMPTY=1：空表对照，长期运行的那一套指到 e2e_* 空库（只由 scripts/cluster/loadtest.sh empty-up 设）。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST_EMPTY:-0}" == 1 ]]; then

@@ -29,7 +29,7 @@ import (
 )
 
 func TestLoadConfig(t *testing.T) {
-	for _, k := range []string{"HTTP_ADDR", "GRPC_ADDR", "MYSQL_DSN", "GEO_REDIS_ADDR", "ZONE_REFRESH_INTERVAL", "DRAIN_DELAY", "KAFKA_BROKERS", "KAFKA_PREFIX"} {
+	for _, k := range []string{"HTTP_ADDR", "GRPC_ADDR", "MYSQL_DSN", "GEO_REDIS_ADDR", "ZONE_REFRESH_INTERVAL", "DRAIN_DELAY", "KAFKA_BROKERS", "KAFKA_PREFIX", "ORDER_EVENTS_CONCURRENCY"} {
 		t.Setenv(k, "")
 	}
 	cfg, err := loadConfig()
@@ -37,7 +37,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.httpAddr != ":8087" || cfg.grpcAddr != ":9087" || cfg.geoRedisAddr != "127.0.0.1:6381" || cfg.zoneRefreshInterval != 5*time.Second ||
-		len(cfg.kafkaBrokers) != 1 || cfg.kafkaBrokers[0] != "127.0.0.1:9092" {
+		len(cfg.kafkaBrokers) != 1 || cfg.kafkaBrokers[0] != "127.0.0.1:9092" || cfg.orderEventsConcurrency != defaultOrderEventsConcurrency {
 		t.Errorf("defaults: %+v", cfg)
 	}
 	t.Setenv("ZONE_REFRESH_INTERVAL", "250ms")
@@ -48,6 +48,17 @@ func TestLoadConfig(t *testing.T) {
 		t.Setenv("ZONE_REFRESH_INTERVAL", bad)
 		if _, err := loadConfig(); err == nil {
 			t.Errorf("ZONE_REFRESH_INTERVAL=%q accepted", bad)
+		}
+	}
+	t.Setenv("ZONE_REFRESH_INTERVAL", "")
+	t.Setenv("ORDER_EVENTS_CONCURRENCY", "1")
+	if cfg, err := loadConfig(); err != nil || cfg.orderEventsConcurrency != 1 {
+		t.Errorf("ORDER_EVENTS_CONCURRENCY=1: %+v, %v", cfg, err)
+	}
+	for _, bad := range []string{"0", "-2", "many"} {
+		t.Setenv("ORDER_EVENTS_CONCURRENCY", bad)
+		if _, err := loadConfig(); err == nil {
+			t.Errorf("ORDER_EVENTS_CONCURRENCY=%q accepted", bad)
 		}
 	}
 }
