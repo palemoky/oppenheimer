@@ -14,31 +14,31 @@
 | | |
 |---|---|
 | 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）做完，12-20 部署到了集群并验证过**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-coupon`（2026-12-19 从 `main` 开的，PR #36）；PR #35 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
+| 分支 | `phase-8b-followups`（2026-12-20 从 `main` 开的，PR #37）；PR #36 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（退款分摊、过期处理、分片、压测）。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-20 约 00:10 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项（叠加与最优券）做完了：代码在 PR #36 里（最新一次代码推送 `b08e397` 的 CI 39 项全过），12-19 23:56 到 12-20 00:02 UTC 部署到了集群并从入口验证过。**
+**写于 2026-12-20 约 00:10 UTC。**PR #36 合并了（12-20，`main` 在 `f5ae974`），之后从 `main` 开了 `phase-8b-followups`（PR #37）。**8b 第一项（叠加与最优券）做完了：12-19 23:56 到 12-20 00:02 UTC 部署到了集群并从入口验证过。**
 
 - **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第一项最后一个子项下面）：镜像 `b08e397-p4`，按 coupon、inventory、order、gateway 一次滚动一个。`coupon_db` 的迁移 `00002`、两个订单库和冷库的 `coupons` 列在主从上都在。滚动期间探针没有失败，告警只有 Watchdog。
 - **冒烟**：试算推荐“店铺券加平台券”、两张券下单（优惠 3000、应付 9900）、支付后两张都核销；同层两张被拒绝；取消后两张退回；只带一张券照常。新的 recon 镜像一次性跑订单对券，差异 0。
 - **没有验证的**：新旧版本并存时的带券订单；带券下单和试算的吞吐。recon 订单对券的耗时量到了：订单那一侧一遍 20 秒（“等主人定的”第 3 条）。
+- **合并之后做的**（00:20 UTC）：`recon-daily` 带上了订单对券，两个对账 CronJob 的镜像换成 `b08e397-p4`；手工跑了一遍全量，4 分 55 秒，差异 0（[计划文件](plan/phase-8-coupon.md)“把券纳入对账”那一项）。
 - **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. 熔断器验证时看到的两件小事要不要改：打开熔断器的那条消息还要等完自己的退避（分区停 3.6 秒而不是 1.8 秒）；券服务不在时领券答的是 503 `UNAVAILABLE`，不是带原因码的降级错误。都不急。
-2. **没配 `COUPON_ADDR` 时带券的订单**：现在是受理时拒绝，503 `FEATURE_DISABLED`。集群上配了，这条路径只在回退时走到。
-3. `recon-daily` 要不要带上券这一对：订单那一侧按“带券”过滤，没有索引，每张订单表是一次全表扫描。12-20 在集群上手工跑了一次：约 2650 万行，这一侧一遍 20 秒，读的是主库。建议带上（每天一次，20 秒）；要改 `cronjob.yaml` 加 `COUPON_DSN` 和这一对，再 `make recon-cron`。
-4. 领券的 Redis 预筛：建议留到 8b 压测之后（计划文件“领券第一版”那一项）。
-5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+1. **券服务不在时领券答 503 `UNAVAILABLE`，要不要改成带原因码的**：主人 12-20 说按建议改，动手时读了代码，**没有改，建议不改，等主人确认**。gateway 对所有下游都是这样（`writeGRPCError`：下游不可达一律 `UNAVAILABLE`，OpenAPI 里也是这么写的；带原因码的降级错误是下游自己活着、它的依赖坏了时由下游给的）。只给 coupon 改，反而和查库存、查订单不一致。带券下单答 `COUPON_UNAVAILABLE` 是因为 order 活着、它的依赖 coupon 坏了，两种情况本来就不一样。
+2. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+3. PR #37（`phase-8b-followups`：`recon-daily` 带券、进度文件）开着，没有说要合并。
 
 主人已经定了的：
 
+- 12-20：熔断器打开时那条消息多等一次退避（分区停 3.6 秒）不改；没配 `COUPON_ADDR` 时带券的订单保持受理时拒绝；`recon-daily` 带上券（做了）；领券的 Redis 预筛留到 8b 压测之后。
 - 12-20：8b 第一项按 coupon、inventory、order、gateway 的次序部署到集群。
 - 12-19：PR #36 等 8b 第一项全部做完再合并。
 - 12-19：8b 第一项的设计第 10 节八件事都按建议（ADR-0067）；没配下游的开关不报成“被人关掉”（改 gateway，不改告警）。
@@ -57,9 +57,9 @@
 
 ## 下一步
 
-1. **合并 PR #36**（主人说 8b 第一项做完再合；合之前这次的文档提交要先推送、CI 要过）。然后是 8b 其余各项，见第 4 条。
+1. 先问主人：“等主人定的”第 1 条，PR #37 合不合。然后是 8b 其余各项（第 4 条），动工前从 `main` 开新分支，先问做哪一项。12-20 21:30 UTC 的 `recon-daily` 是带券之后第一次定时跑，看一眼成没成功。
 2. 提交前跑 `make lint test` 和 `make test-faults`；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
-3. 8a 收尾的小项（都不急）：`recon-daily` 带上券（“等主人定的”第 4 条）；`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
+3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 4. 8b 其余各项动工前各自细化；退款分摊要另写设计。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
 5. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作；MCP server 的版本号。
 6. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
@@ -70,7 +70,7 @@
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog（12-20 00:02 UTC）。告警规则和看板 12-19 14:18 UTC 下发过，带 coupon。
-- **镜像**：coupon、inventory、order、gateway `b08e397-p4`（12-19 23:56 到 23:58 UTC 部署；退回用 gateway `ba71933-p4`、order 和 coupon `ee89a38-p4`、inventory `289bbed-p4`，次序 gateway、order、inventory、coupon），payment、orderindex `289bbed-p4`（都带 V6）；仓库里有 recon 的 `b08e397-p4`，三个 recon 的 Deployment 和两个 CronJob 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **镜像**：coupon、inventory、order、gateway `b08e397-p4`（12-19 23:56 到 23:58 UTC 部署；退回用 gateway `ba71933-p4`、order 和 coupon `ee89a38-p4`、inventory `289bbed-p4`，次序 gateway、order、inventory、coupon），payment、orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `b08e397-p4`（12-20 00:19 UTC，`recon-daily` 多一对 `coupon`），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
