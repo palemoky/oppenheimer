@@ -8,7 +8,7 @@
 #                 2026-11-22 量过，1473.7 万单四对 1 分 55 秒（设计文档 3c 第 8 节），所以每天全量是便宜的；
 #                 耗时随总量线性增长，告警里要盯它的耗时，接近时限时再换成按场景的对账（阶段计划的 3e）。
 # 两者共用的设置（理由写在这里一遍，下面各自只写不同的）：
-#   -pairs payment,stock,replica,index   订单对支付单、对库存预占、对从库、对商家索引。不含 archive：
+#   -pairs payment,stock,replica,index   订单对支付单、对库存预占、对从库、对商家索引（recon-daily 另加 coupon，见下）。不含 archive：
 #                                        它要显式给一份存下来的树（-snapshot-out、-against），不是定时对账的形态。
 #   不写 -settle（用 recon 自己的默认 30 分钟）：系统在运行，只比 30 分钟之前创建的订单（支付时限 15 分钟的两倍），
 #                                        在途的订单不算差异。loadtest.sh recon 的 -settle 0 是压完静止之后才用的，这里不能抄。
@@ -18,6 +18,10 @@
 #   ARCHIVE_DSN                          只有 recon-daily 设。每小时那次的窗口只有 2 小时，里面的订单不会被归档
 #                                        （归档只动旧的终态订单），不用读冷库；全量的要读，否则已归档订单的支付单、
 #                                        预占、索引在订单一侧找不到对应的行，全部报成差异。
+#   coupon、COUPON_DSN                   只有 recon-daily 带：订单对券、券的锁定记录对用户券、批次和每人的已领数。订单那一侧按“带券”过滤，
+#                                        没有索引，是每张订单表一次全表扫描：2026-12-20 量过，约 2650 万行一遍 20 秒，读的是主库。
+#                                        每天一次可以接受，每小时一次不划算，所以 recon-hourly 不带。带券的订单归档之后在冷库里，
+#                                        这一对也读 ARCHIVE_DSN。
 #   不加 -repair                         对账只报告。索引的自动修复会把差异盖住，Job 就不会失败，告警也就没有了。
 ---
 apiVersion: batch/v1
@@ -214,7 +218,8 @@ spec:
               imagePullPolicy: IfNotPresent
               # 镜像的 ENTRYPOINT 是 /app/entrypoint（指向 recon），这里只给参数。distroless 没有 shell。
               args:
-                - -pairs=payment,stock,replica,index
+                # 比每小时那次多一对 coupon（订单对券，见文件开头）。
+                - -pairs=payment,stock,replica,index,coupon
                 - -recheck=30s
                 - -timeout=55m
               env:
@@ -230,6 +235,8 @@ spec:
                 - {name: MERCHANT_INDEX_DSNS, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_1"}
                 # 冷库：全量对账的订单一侧要包含已归档的订单（见文件开头）。
                 - {name: ARCHIVE_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/order_archive_db"}
+                # 券的库：只有 coupon 这一对读它。
+                - {name: COUPON_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db"}
                 - {name: PAYMENT_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/payment_db"}
                 - {name: INVENTORY_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/inventory_db"}
               resources:
