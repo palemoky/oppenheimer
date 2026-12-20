@@ -17,6 +17,7 @@ import (
 
 const (
 	lockLocked, lockRedeemed, lockReleased = 1, 2, 3
+	lockReturned                           = 4
 	ucAvailable, ucLocked, ucRedeemed      = 1, 2, 3
 
 	couponTestBatch = 1
@@ -284,6 +285,49 @@ func TestCoupon(t *testing.T) {
 			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ?", ucAvailable, o.id)
 			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = ? WHERE user_coupon_id = ?", ucRedeemed, o.id, other)
 			return one(ComparisonCouponHeld, orderKey(o), Mismatch)
+		}},
+		// 以下是整单退完的订单（设计文档 8b（二）第 6 节）：订单仍然是已支付，锁定记录是 RETURNED。
+		// 券退回了（回到可用、不再记着这笔订单）：两个比对都没有差异。
+		{name: "fully refunded order, coupons returned", do: func(*fixture) map[string]want {
+			h := c.seed()
+			o := h.paid[2]
+			f.exec(c.db, "UPDATE coupon_lock SET status = ? WHERE order_id = ?", lockReturned, o.id)
+			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ?", ucAvailable, o.id)
+			return nil
+		}},
+		// 退完时券已经过期：券留在已核销、仍然记着这笔订单。也没有差异。
+		{name: "fully refunded order, expired coupon stays redeemed", do: func(*fixture) map[string]want {
+			h := c.seed()
+			o := h.paid[0]
+			f.exec(c.db, "UPDATE coupon_lock SET status = ? WHERE order_id = ?", lockReturned, o.id)
+			return nil
+		}},
+		// 退回的券又被另一笔订单用了：那笔订单照常比。
+		{name: "returned coupon held by another order", do: func(*fixture) map[string]want {
+			h := c.seed()
+			o, other := h.paid[1], f.pick(7, where("dense", false, statusPending))
+			id := h.coupon[o.id]
+			f.exec(c.db, "UPDATE coupon_lock SET status = ? WHERE order_id = ?", lockReturned, o.id)
+			c.setOrder(other, "user_coupon_id = ?, discount_amount = ?", id, 55)
+			c.addLock(other.id, other.user, id, lockLocked, 55)
+			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = ?, user_id = ? WHERE user_coupon_id = ?", ucLocked, other.id, other.user, id)
+			return nil
+		}},
+		// 退完之后两边对“用了哪张券、减了多少”的认识仍然要一样。
+		{name: "fully refunded order, discount differs", do: func(*fixture) map[string]want {
+			h := c.seed()
+			o := h.paid[3]
+			f.exec(c.db, "UPDATE coupon_lock SET status = ?, discount = discount + 1 WHERE order_id = ?", lockReturned, o.id)
+			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ?", ucAvailable, o.id)
+			return one(PairCoupon, orderKey(o), Mismatch)
+		}},
+		// 没有付过款的订单，锁定记录却是“已退回”：订单侧是“占着”，券侧算“已核销”。
+		{name: "pending order with a returned lock", do: func(*fixture) map[string]want {
+			h := c.seed()
+			o := h.pending[1]
+			f.exec(c.db, "UPDATE coupon_lock SET status = ? WHERE order_id = ?", lockReturned, o.id)
+			f.exec(c.db, "UPDATE user_coupon SET status = ?, order_id = 0 WHERE order_id = ?", ucAvailable, o.id)
+			return one(PairCoupon, orderKey(o), Mismatch)
 		}},
 		// 以下是一笔订单用两张券的（设计文档 8b（一）第 8 节）。seed 造的那些是没有明细的旧数据，两种并存。
 		{name: "orders holding two coupons agree with their locks", do: func(*fixture) map[string]want {

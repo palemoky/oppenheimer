@@ -305,6 +305,10 @@ func checkBatchSize(ids []int64) error {
 // 固定走主键：条件里有 status，优化器可能改选 (status, expire_at) 再排序，那样每一批都要把
 // 这个状态的全部订单读出来排一遍。归档把表删空的过程中统计信息一直在变，不能指望它每次都选对。
 // 读主库是因为结果马上要用来搬数据，从库落后会漏掉刚变成终态的订单（漏了也只是这次不搬）。
+//
+// 有退款单的订单不在结果里，留在热库（ADR-0068 的“后果”）：冷库没有退款表，bundle 和它的摘要也不含退款。
+// 退款只能在支付后 7 天内申请，远早于归档的截止点，所以列出来之后不会再冒出退款单；
+// DeleteArchived 在订单行锁里再核对一次。CountBelow 仍然把它们数在终态里。
 func (s *Store) ListArchivable(ctx context.Context, slot int, after, below int64, limit int) ([]int64, error) {
 	if err := s.checkSlot(slot); err != nil {
 		return nil, err
@@ -316,7 +320,8 @@ func (s *Store) ListArchivable(ctx context.Context, slot int, after, below int64
 	args = append([]any{after, below}, append(args, limit)...)
 	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 	rows, err := s.dbOf(slot).QueryContext(ctx,
-		"SELECT order_id FROM "+s.tables[slot].orders+" FORCE INDEX (PRIMARY) WHERE order_id > ? AND order_id < ? AND "+in+
+		"SELECT order_id FROM "+s.tables[slot].orders+" o FORCE INDEX (PRIMARY) WHERE order_id > ? AND order_id < ? AND "+in+
+			" AND NOT EXISTS (SELECT 1 FROM "+s.tables[slot].refunds+" r WHERE r.order_id = o.order_id)"+
 			" ORDER BY order_id LIMIT ?", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list archivable orders in slot %d: %w", slot, err)
@@ -560,6 +565,31 @@ func (s *Store) deleteArchivedOnce(ctx context.Context, slot int, ids []int64, w
 	for _, id := range ids {
 		if !found[id] {
 			res.Gone = append(res.Gone, id)
+		}
+	}
+	// 有退款单的订单不删：退款表不在 bundle 里，删了订单它们就成了没有主的行（见 ListArchivable）。
+	// 受理退款的事务先锁订单行，所以在这批行锁里读到的就是提交之前的全部。
+	if len(del) > 0 {
+		refunded, err := queryRows(ctx, tx,
+			"SELECT DISTINCT order_id FROM "+tb.refunds+" WHERE order_id IN ("+placeholders(len(del))+")", int64Args(del),
+			func(rows *sql.Rows) (int64, error) {
+				var id int64
+				return id, rows.Scan(&id)
+			})
+		if err != nil {
+			return DeleteResult{}, fmt.Errorf("check refunds before delete: %w", err)
+		}
+		if len(refunded) > 0 {
+			res.Mismatched = append(res.Mismatched, refunded...)
+			slices.Sort(res.Mismatched)
+			del = slices.DeleteFunc(del, func(id int64) bool { return slices.Contains(refunded, id) })
+			wantItems, wantPs = 0, 0
+			for i := range locked {
+				if slices.Contains(del, locked[i].Order.OrderID) {
+					wantItems += int64(len(locked[i].Items))
+					wantPs += int64(len(locked[i].Payments))
+				}
+			}
 		}
 	}
 

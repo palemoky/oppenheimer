@@ -32,6 +32,13 @@ const (
 	ReasonIdempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
 	ReasonAmountMismatch       = "AMOUNT_MISMATCH"
 	ReasonCreateTimeout        = "CREATE_TIMEOUT"
+
+	// 退款（设计文档 8b（二），ADR-0068）。
+	ReasonOrderNotRefundable     = "ORDER_NOT_REFUNDABLE"     // 订单不在已支付状态
+	ReasonRefundWindowClosed     = "REFUND_WINDOW_CLOSED"     // 超过退款时限
+	ReasonRefundQuantityExceeded = "REFUND_QUANTITY_EXCEEDED" // 要退的件数超过还能退的
+	ReasonPaymentNotRefundable   = "PAYMENT_NOT_REFUNDABLE"   // 支付单不是“成功且订单已接受”
+	ReasonRefundExceedsPayment   = "REFUND_EXCEEDS_PAYMENT"   // 加上这一笔会超过收的钱
 	// ReasonBacklogged：等待落库的订单积压过多，暂不受理（RESOURCE_EXHAUSTED，HTTP 429）。
 	// 什么都没有发生，可以稍后用同一个幂等键重试。
 	ReasonBacklogged = "BACKLOGGED"

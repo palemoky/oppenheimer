@@ -55,6 +55,32 @@ service OrderService {
   //   NOT_FOUND            reason=ORDER_NOT_FOUND
   //   FAILED_PRECONDITION  reason=ORDER_NOT_CANCELLABLE 订单不在待支付状态
   rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse);
+
+  // RequestRefund 对已支付的订单申请退款：按行、按件数退，不审核（设计文档 8b（二），ADR-0068）。
+  // 整单退款就是把每一行剩下的件数都退掉。
+  //
+  // 受理成功只表示退款单已经记下（PROCESSING），每一行退多少钱这时已经算定；钱由支付服务异步退，
+  // 调用方用 ListRefunds 轮询，直到状态离开 PROCESSING。订单的状态不变，仍然是 PAID。
+  //
+  // 退的金额按件数分摊：一行付的钱（商品金额减这一行分摊到的优惠）乘以累计退的件数、除以这一行的件数，
+  // 向下取整，减去这一行已经退的；零头归最后一件。退款不重算券。
+  //
+  // 以 (user_id, idempotency_key) 幂等：重复请求返回第一次受理的退款单（当前状态）。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT     reason=INVALID_ARGUMENT           参数不合法，或者有订单里没有的 SKU
+  //   NOT_FOUND            reason=ORDER_NOT_FOUND            订单不存在或不属于该用户
+  //   FAILED_PRECONDITION  reason=ORDER_NOT_REFUNDABLE       订单不在已支付状态
+  //   FAILED_PRECONDITION  reason=REFUND_WINDOW_CLOSED       超过退款时限（支付后 7 天）
+  //   FAILED_PRECONDITION  reason=REFUND_QUANTITY_EXCEEDED   某一行要退的件数超过还能退的（已经退的和正在退的都算占用）
+  //   ALREADY_EXISTS       reason=IDEMPOTENCY_KEY_REUSED     同一幂等键对应的请求内容不同
+  rpc RequestRefund(RequestRefundRequest) returns (RequestRefundResponse);
+
+  // ListRefunds 列出一笔订单的全部退款单，从新到旧。没有退款时返回空列表。
+  //
+  // 错误：
+  //   NOT_FOUND  reason=ORDER_NOT_FOUND  订单不存在或不属于该用户
+  rpc ListRefunds(ListRefundsRequest) returns (ListRefundsResponse);
 }
 
 enum OrderStatus {
@@ -198,4 +224,66 @@ message CancelOrderRequest {
 
 message CancelOrderResponse {
   Order order = 1;
+}
+
+enum RefundStatus {
+  REFUND_STATUS_UNSPECIFIED = 0;
+  // 已受理，钱还没有退。这张退款单里的件数已经算作占用，不能重复申请。
+  REFUND_STATUS_PROCESSING = 1;
+  // 钱已经退了。终态。
+  REFUND_STATUS_SUCCEEDED = 2;
+  // 支付服务拒绝了这笔退款，件数放回。正常情况下不该出现。终态。
+  REFUND_STATUS_FAILED = 3;
+}
+
+// RefundItem 是退款单里的一行。
+message RefundItem {
+  int64 sku_id = 1;
+  // 这一张退款单在这一行上退的件数。
+  int32 quantity = 2;
+  // 这一行退给用户的钱，受理时算定。可以是 0（这一行付得很少，零头归最后一件）。
+  oppenheimer.common.v1.Money amount = 3;
+}
+
+message Refund {
+  int64 refund_id = 1;
+  int64 order_id = 2;
+  int64 user_id = 3;
+  RefundStatus status = 4;
+  // 退给用户的钱，各行之和。
+  oppenheimer.common.v1.Money amount = 5;
+  repeated RefundItem items = 6;
+  // 失败的原因码，只有 FAILED 的退款单有值。
+  string fail_reason = 7;
+  google.protobuf.Timestamp create_time = 8;
+  // 出结果（成功或失败）的时间，PROCESSING 时为空。
+  google.protobuf.Timestamp complete_time = 9;
+}
+
+message RequestRefundItem {
+  int64 sku_id = 1;
+  // 要退的件数，必须大于 0。
+  int32 quantity = 2;
+}
+
+message RequestRefundRequest {
+  int64 order_id = 1;
+  int64 user_id = 2;
+  // 客户端生成的幂等键，1 到 64 个字符。和下单的幂等键互不相干。
+  string idempotency_key = 3;
+  // 同一请求内 sku_id 不能重复，至少一项。
+  repeated RequestRefundItem items = 4;
+}
+
+message RequestRefundResponse {
+  Refund refund = 1;
+}
+
+message ListRefundsRequest {
+  int64 order_id = 1;
+  int64 user_id = 2;
+}
+
+message ListRefundsResponse {
+  repeated Refund refunds = 1;
 }

@@ -32,9 +32,11 @@ type Payment struct {
 	Currency  string
 	Outcome   paymentv1.SimulatedOutcome
 	// Notified 表示订单服务已经答复了这笔支付的结果（order.events 的 payment_result_handled）。
-	Notified  bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Notified bool
+	// RefundedAmount 是已经退给用户的钱：成功的退款之和（refund.go），不超过 Amount。退款不改 Status。
+	RefundedAmount int64
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Store 访问 payments 表。
@@ -47,7 +49,7 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-const columns = "payment_id, order_id, user_id, status, amount, currency, outcome, notified, created_at, updated_at"
+const columns = "payment_id, order_id, user_id, status, amount, currency, outcome, notified, created_at, updated_at, refunded_amount"
 
 type scanner interface {
 	Scan(dest ...any) error
@@ -59,7 +61,7 @@ func scanPayment(row scanner) (Payment, error) {
 		status, outcome int32
 	)
 	err := row.Scan(&p.PaymentID, &p.OrderID, &p.UserID, &status, &p.Amount, &p.Currency,
-		&outcome, &p.Notified, &p.CreatedAt, &p.UpdatedAt)
+		&outcome, &p.Notified, &p.CreatedAt, &p.UpdatedAt, &p.RefundedAmount)
 	if err != nil {
 		return Payment{}, err
 	}

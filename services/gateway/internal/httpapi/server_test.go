@@ -42,6 +42,23 @@ type fakeOrder struct {
 	lastGet    *orderv1.GetOrderRequest
 	lastCancel *orderv1.CancelOrderRequest
 	calls      int
+
+	refund      func(*orderv1.RequestRefundRequest) (*orderv1.RequestRefundResponse, error)
+	refunds     func(*orderv1.ListRefundsRequest) (*orderv1.ListRefundsResponse, error)
+	lastRefund  *orderv1.RequestRefundRequest
+	lastRefunds *orderv1.ListRefundsRequest
+}
+
+func (f *fakeOrder) RequestRefund(_ context.Context, in *orderv1.RequestRefundRequest, _ ...grpc.CallOption) (*orderv1.RequestRefundResponse, error) {
+	f.calls++
+	f.lastRefund = in
+	return f.refund(in)
+}
+
+func (f *fakeOrder) ListRefunds(_ context.Context, in *orderv1.ListRefundsRequest, _ ...grpc.CallOption) (*orderv1.ListRefundsResponse, error) {
+	f.calls++
+	f.lastRefunds = in
+	return f.refunds(in)
 }
 
 func (f *fakeOrder) SubmitOrder(_ context.Context, in *orderv1.SubmitOrderRequest, _ ...grpc.CallOption) (*orderv1.SubmitOrderResponse, error) {

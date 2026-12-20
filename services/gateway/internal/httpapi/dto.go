@@ -94,7 +94,32 @@ func toPayment(p *paymentv1.Payment) oas.Payment {
 		Amount:     toMoney(p.GetAmount()),
 		CreateTime: utc(p.GetCreateTime()),
 		Notified:   p.GetNotified(),
+		// 没有退过款的支付单和以前一样，没有这个字段。
+		RefundedAmount: optMoney(p.GetRefundedAmount()),
 	}
+}
+
+func toRefund(r *orderv1.Refund) oas.Refund {
+	d := oas.Refund{
+		RefundId:   oas.ID(r.GetRefundId()),
+		OrderId:    oas.ID(r.GetOrderId()),
+		UserId:     oas.ID(r.GetUserId()),
+		Status:     oas.RefundStatus(enumName(r.GetStatus().String(), "REFUND_STATUS_")),
+		Amount:     toMoney(r.GetAmount()),
+		Items:      make([]oas.RefundItem, 0, len(r.GetItems())),
+		CreateTime: utc(r.GetCreateTime()),
+	}
+	for _, it := range r.GetItems() {
+		d.Items = append(d.Items, oas.RefundItem{SkuId: oas.ID(it.GetSkuId()), Quantity: it.GetQuantity(), Amount: toMoney(it.GetAmount())})
+	}
+	if reason := r.GetFailReason(); reason != "" {
+		d.FailReason = &reason
+	}
+	if r.GetCompleteTime() != nil {
+		t := utc(r.GetCompleteTime())
+		d.CompleteTime = &t
+	}
+	return d
 }
 
 func toStock(s *inventoryv1.GetStockResponse) oas.Stock {

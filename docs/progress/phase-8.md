@@ -4,6 +4,36 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 02:15 UTC 写的（退款分摊本机写完、没有提交）
+
+**写于 2026-12-20 约 02:15 UTC。**主人 12-20 确认了退款设计的八件事（都按建议），**8b 第二项（退款分摊）的代码在本机写完了，全部在 `phase-8b-refund` 的工作区里，没有提交、没有推送，集群没有动。**
+
+- **做了什么**（[设计 8b（二）](../design/8b-coupon-refund.md)，[ADR-0068](../adr/0068-refund-as-entity-cumulative-proration.md)）：`pkg/prorate`（累计应退减已退）；order 受理退款（`RequestRefund`、`ListRefunds`，每个 slot 两张表）并消费 `refund_completed`；payment 消费 `refund_requested`（带上限的条件更新）；coupon 消费 `refunded`（记每张券退回的补贴，整单退完时退券）；gateway 两个接口；recon 新的一对 `refund`、`coupon` 对认 `RETURNED`；`scripts/expand.sh` 的表清单。
+- **验证**：`make lint` 0 问题；各模块 `make test` 通过；`make e2e` 通过（含两个退款用例）；`make test-faults` 通过（`readmark` 的 `TestStampConcurrent` 偶发失败一次，没有改过那个包，重跑 10 次都过）。**order 的 `internal/service` 包本机要 820 秒，要带 `GOFLAGS='-timeout=40m'` 才跑得完**（见“阻塞项”第一条）。
+- **和设计初稿不一样的三处和初稿漏掉的两处**在设计第 12 节，计划变更记了（归档不带退款表、条件更新不要求 `notified`、0 分的退款不走条件更新；`coupon/held` 两侧都要改、`refunded` 先于 `paid` 到时先补核销）。对账没有做的几条在设计第 8 节。
+- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里有 217 个更早的测试留下的 `test_*` 库（没有连接，没有删）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 01:00 UTC 写的（退款分摊的设计草稿写完、等确认）
+
+**写于 2026-12-20 约 01:00 UTC。**PR #37 合并了（`main` 在 `cfcbfb3`），之后从 `main` 开了 `phase-8b-refund`（没有提交、没有推送）。**8b 第二项（退款分摊）的设计草稿写完了，等主人确认；代码一行没写，集群没有动。**
+
+- **设计**：[设计 8b（二）](design/8b-coupon-refund.md)。要点：现在没有退款的入口，先造入口（用户对已支付的订单按行按件申请）；退款是订单下面独立的实体，订单和支付单的状态都不动；金额按“累计应退减已退”算，用户、店铺券、平台券三方各自向下取整；不重算券；钱走事件（order、payment、coupon 各按 `refund_id` 幂等）；整单退完时退券；不回库存。
+- **工作区里没提交的**：`docs/design/8b-coupon-refund.md`（新）、`docs/plan/phase-8-coupon.md`、本文件、`docs/progress/phase-8.md`。
+- **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 00:10 UTC 写的（8b 第一项部署到集群之后）
+
+**写于 2026-12-20 约 00:10 UTC。**PR #36 合并了（12-20，`main` 在 `f5ae974`），之后从 `main` 开了 `phase-8b-followups`（PR #37）。**8b 第一项（叠加与最优券）做完了：12-19 23:56 到 12-20 00:02 UTC 部署到了集群并从入口验证过。**
+
+- **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第一项最后一个子项下面）：镜像 `b08e397-p4`，按 coupon、inventory、order、gateway 一次滚动一个。`coupon_db` 的迁移 `00002`、两个订单库和冷库的 `coupons` 列在主从上都在。滚动期间探针没有失败，告警只有 Watchdog。
+- **冒烟**：试算推荐“店铺券加平台券”、两张券下单（优惠 3000、应付 9900）、支付后两张都核销；同层两张被拒绝；取消后两张退回；只带一张券照常。新的 recon 镜像一次性跑订单对券，差异 0。
+- **没有验证的**：新旧版本并存时的带券订单；带券下单和试算的吞吐。recon 订单对券的耗时量到了：订单那一侧一遍 20 秒（“等主人定的”第 3 条）。
+- **合并之后做的**（00:20 UTC）：`recon-daily` 带上了订单对券，两个对账 CronJob 的镜像换成 `b08e397-p4`；手工跑了一遍全量，4 分 55 秒，差异 0（[计划文件](plan/phase-8-coupon.md)“把券纳入对账”那一项）。
+- **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-19 约 16:20 UTC 写的（8b 第一项的代码写完、部署之前）
 
 **写于 2026-12-19 约 16:20 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项（叠加与最优券）的代码全部写完，本机的测试和 e2e 通过；只剩“部署到集群”这一步，还没有动集群。**

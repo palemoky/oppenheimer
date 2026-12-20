@@ -209,7 +209,7 @@ slots_csv() { # <d> <n>
 moved_tables() {
   local s t out=""
   for s in $(moved_slots "$1"); do
-    for t in orders order_items payment_results order_delivery; do out="$out ${t}_$s"; done
+    for t in orders order_items payment_results order_delivery refunds refund_items; do out="$out ${t}_$s"; done
   done
   echo "${out# }"
 }
@@ -741,6 +741,8 @@ row_digest_expr() { # <svc> <db> <表名>
 #     围栏之前受理、切换之后才落库的订单，明细的 created_at 早于围栏，却是切换之后才写进新库的
 #     （第一次演练就是这样报了三张表“不一致”）。这类订单落库时订单行的 updated_at 一定晚于围栏，在名单里。
 #   - payment_results_N：行写入后不再改，created_at 是处理支付结果时的时间，两边都只取早于围栏时刻的行。
+#   - refunds_N、refund_items_N：退款单会被更新（处理中变成成功或失败），而受理退款不改订单行，所以不能用订单的名单。
+#     和订单一样的办法，名单换成退款单自己的：新库上围栏之后更新过的退款单号，两边都排除；明细用同一份名单。
 # 然后比较行数、行摘要的异或与求和。被排除的行数会打印出来：它应当和切换之后的流量相称，
 # 如果大得离谱（比如把整张表都排除了），“一致”就没有意义。
 compare_table() { # <j> <表名>
@@ -760,6 +762,15 @@ compare_table() { # <j> <表名>
     where="1 = 1"
     if [ -n "$ids" ]; then
       where="order_id NOT IN ($ids)"
+      excluded="$(run_mysql "$nsvc" -N -B -e "SELECT COUNT(*) FROM $ndb.$t WHERE NOT ($where)")"
+    fi
+    ;;
+  refunds_* | refund_items_*)
+    ids="$(rd "$nsvc" "SET SESSION group_concat_max_len = 64000000;
+      SELECT IFNULL(GROUP_CONCAT(refund_id), '') FROM $ndb.refunds_${t##*_} WHERE updated_at >= '$fence' - INTERVAL 5 SECOND")"
+    where="1 = 1"
+    if [ -n "$ids" ]; then
+      where="refund_id NOT IN ($ids)"
       excluded="$(run_mysql "$nsvc" -N -B -e "SELECT COUNT(*) FROM $ndb.$t WHERE NOT ($where)")"
     fi
     ;;

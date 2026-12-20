@@ -35,6 +35,8 @@ const (
 	LockLocked   LockStatus = 1
 	LockRedeemed LockStatus = 2
 	LockReleased LockStatus = 3
+	// LockReturned：这笔订单整单退完，券已经退回（ADR-0068）。只能从 LockRedeemed 来。
+	LockReturned LockStatus = 4
 )
 
 func (s LockStatus) String() string {
@@ -45,6 +47,8 @@ func (s LockStatus) String() string {
 		return "REDEEMED"
 	case LockReleased:
 		return "RELEASED"
+	case LockReturned:
+		return "RETURNED"
 	default:
 		return fmt.Sprintf("LockStatus(%d)", int8(s))
 	}
@@ -60,6 +64,8 @@ const (
 	FlowRedeem  FlowAction = 3
 	FlowRelease FlowAction = 4
 	FlowExpire  FlowAction = 5
+	// FlowReturn：整单退款，券退回给用户。
+	FlowReturn FlowAction = 6
 )
 
 // Template 是 coupon_template 的一行。
@@ -605,4 +611,92 @@ func (t *Tx) updateOne(ctx context.Context, what, query string, args ...any) (bo
 		return false, fmt.Errorf("%s: rows affected: %w", what, err)
 	}
 	return n == 1, nil
+}
+
+// ---------- 退款（设计文档 8b（二）第 6 节，ADR-0068） ----------
+
+// RefundShare 是 coupon_refund 的一行：一笔退款里一张券在一行商品上退回的补贴。
+type RefundShare struct {
+	RefundID     int64
+	UserCouponID int64
+	SKUID        int64
+	Amount       int64
+}
+
+// ShareKey 是“一张券在订单的一行上”。
+type ShareKey struct {
+	UserCouponID int64
+	SKUID        int64
+}
+
+// ListRefundShares 读一笔订单记下的全部补贴退回（不加锁），给测试和排查用。
+func (s *Store) ListRefundShares(ctx context.Context, orderID int64) ([]RefundShare, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT refund_id, user_coupon_id, sku_id, amount FROM coupon_refund WHERE order_id = ? ORDER BY refund_id, user_coupon_id, sku_id`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("select coupon refunds of order %d: %w", orderID, err)
+	}
+	defer rows.Close()
+	var out []RefundShare
+	for rows.Next() {
+		var r RefundShare
+		if err := rows.Scan(&r.RefundID, &r.UserCouponID, &r.SKUID, &r.Amount); err != nil {
+			return nil, fmt.Errorf("scan coupon refund of order %d: %w", orderID, err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select coupon refunds of order %d: %w", orderID, err)
+	}
+	return out, nil
+}
+
+// RefundRecorded 报告这笔退款是不是已经记过。调用方已经持有这笔订单的锁定记录的排他锁：
+// coupon_refund 只在那把锁下面写，所以读到“没有”之后到提交之前不会冒出来。
+func (t *Tx) RefundRecorded(ctx context.Context, refundID int64) (bool, error) {
+	var one int
+	err := t.tx.QueryRowContext(ctx, `SELECT 1 FROM coupon_refund WHERE refund_id = ? LIMIT 1`, refundID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("select coupon refund %d: %w", refundID, err)
+	}
+	return true, nil
+}
+
+// RefundedShares 返回这笔订单每张券在每一行上已经记下的补贴退回之和。调用方已经持有锁定记录的排他锁。
+func (t *Tx) RefundedShares(ctx context.Context, orderID int64) (map[ShareKey]int64, error) {
+	rows, err := t.tx.QueryContext(ctx,
+		`SELECT user_coupon_id, sku_id, SUM(amount) FROM coupon_refund WHERE order_id = ? GROUP BY user_coupon_id, sku_id`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("sum coupon refunds of order %d: %w", orderID, err)
+	}
+	defer rows.Close()
+	out := make(map[ShareKey]int64)
+	for rows.Next() {
+		var (
+			k   ShareKey
+			sum int64
+		)
+		if err := rows.Scan(&k.UserCouponID, &k.SKUID, &sum); err != nil {
+			return nil, fmt.Errorf("scan coupon refund sum of order %d: %w", orderID, err)
+		}
+		out[k] = sum
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sum coupon refunds of order %d: %w", orderID, err)
+	}
+	return out, nil
+}
+
+// InsertRefundShare 记下一笔退款里一张券在一行上退回的补贴。
+func (t *Tx) InsertRefundShare(ctx context.Context, orderID int64, r RefundShare, at time.Time) error {
+	_, err := t.tx.ExecContext(ctx,
+		`INSERT INTO coupon_refund (refund_id, user_coupon_id, sku_id, order_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.RefundID, r.UserCouponID, r.SKUID, orderID, r.Amount, at)
+	if err != nil {
+		return fmt.Errorf("insert coupon refund %d of coupon %d on sku %d: %w", r.RefundID, r.UserCouponID, r.SKUID, err)
+	}
+	return nil
 }

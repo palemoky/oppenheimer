@@ -225,7 +225,7 @@ func (s *Service) callerGone(ctx context.Context, op string, err error) error {
 }
 
 func toProto(p store.Payment) *paymentv1.Payment {
-	return &paymentv1.Payment{
+	out := &paymentv1.Payment{
 		PaymentId:  p.PaymentID,
 		OrderId:    p.OrderID,
 		UserId:     p.UserID,
@@ -234,4 +234,9 @@ func toProto(p store.Payment) *paymentv1.Payment {
 		CreateTime: timestamppb.New(p.CreatedAt),
 		Notified:   p.Notified,
 	}
+	// 没有退过款的支付单不带这个字段。
+	if p.RefundedAmount > 0 {
+		out.RefundedAmount = &commonv1.Money{Amount: p.RefundedAmount, Currency: p.Currency}
+	}
+	return out
 }

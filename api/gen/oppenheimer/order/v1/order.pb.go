@@ -90,6 +90,61 @@ func (OrderStatus) EnumDescriptor() ([]byte, []int) {
 	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{0}
 }
 
+type RefundStatus int32
+
+const (
+	RefundStatus_REFUND_STATUS_UNSPECIFIED RefundStatus = 0
+	// 已受理，钱还没有退。这张退款单里的件数已经算作占用，不能重复申请。
+	RefundStatus_REFUND_STATUS_PROCESSING RefundStatus = 1
+	// 钱已经退了。终态。
+	RefundStatus_REFUND_STATUS_SUCCEEDED RefundStatus = 2
+	// 支付服务拒绝了这笔退款，件数放回。正常情况下不该出现。终态。
+	RefundStatus_REFUND_STATUS_FAILED RefundStatus = 3
+)
+
+// Enum value maps for RefundStatus.
+var (
+	RefundStatus_name = map[int32]string{
+		0: "REFUND_STATUS_UNSPECIFIED",
+		1: "REFUND_STATUS_PROCESSING",
+		2: "REFUND_STATUS_SUCCEEDED",
+		3: "REFUND_STATUS_FAILED",
+	}
+	RefundStatus_value = map[string]int32{
+		"REFUND_STATUS_UNSPECIFIED": 0,
+		"REFUND_STATUS_PROCESSING":  1,
+		"REFUND_STATUS_SUCCEEDED":   2,
+		"REFUND_STATUS_FAILED":      3,
+	}
+)
+
+func (x RefundStatus) Enum() *RefundStatus {
+	p := new(RefundStatus)
+	*p = x
+	return p
+}
+
+func (x RefundStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RefundStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_oppenheimer_order_v1_order_proto_enumTypes[1].Descriptor()
+}
+
+func (RefundStatus) Type() protoreflect.EnumType {
+	return &file_oppenheimer_order_v1_order_proto_enumTypes[1]
+}
+
+func (x RefundStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RefundStatus.Descriptor instead.
+func (RefundStatus) EnumDescriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{1}
+}
+
 type OrderItem struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SkuId     int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
@@ -1022,6 +1077,443 @@ func (x *CancelOrderResponse) GetOrder() *Order {
 	return nil
 }
 
+// RefundItem 是退款单里的一行。
+type RefundItem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	SkuId int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	// 这一张退款单在这一行上退的件数。
+	Quantity int32 `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	// 这一行退给用户的钱，受理时算定。可以是 0（这一行付得很少，零头归最后一件）。
+	Amount        *v1.Money `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefundItem) Reset() {
+	*x = RefundItem{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefundItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefundItem) ProtoMessage() {}
+
+func (x *RefundItem) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefundItem.ProtoReflect.Descriptor instead.
+func (*RefundItem) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RefundItem) GetSkuId() int64 {
+	if x != nil {
+		return x.SkuId
+	}
+	return 0
+}
+
+func (x *RefundItem) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *RefundItem) GetAmount() *v1.Money {
+	if x != nil {
+		return x.Amount
+	}
+	return nil
+}
+
+type Refund struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	RefundId int64                  `protobuf:"varint,1,opt,name=refund_id,json=refundId,proto3" json:"refund_id,omitempty"`
+	OrderId  int64                  `protobuf:"varint,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId   int64                  `protobuf:"varint,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Status   RefundStatus           `protobuf:"varint,4,opt,name=status,proto3,enum=oppenheimer.order.v1.RefundStatus" json:"status,omitempty"`
+	// 退给用户的钱，各行之和。
+	Amount *v1.Money     `protobuf:"bytes,5,opt,name=amount,proto3" json:"amount,omitempty"`
+	Items  []*RefundItem `protobuf:"bytes,6,rep,name=items,proto3" json:"items,omitempty"`
+	// 失败的原因码，只有 FAILED 的退款单有值。
+	FailReason string                 `protobuf:"bytes,7,opt,name=fail_reason,json=failReason,proto3" json:"fail_reason,omitempty"`
+	CreateTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// 出结果（成功或失败）的时间，PROCESSING 时为空。
+	CompleteTime  *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=complete_time,json=completeTime,proto3" json:"complete_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Refund) Reset() {
+	*x = Refund{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Refund) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Refund) ProtoMessage() {}
+
+func (x *Refund) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Refund.ProtoReflect.Descriptor instead.
+func (*Refund) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *Refund) GetRefundId() int64 {
+	if x != nil {
+		return x.RefundId
+	}
+	return 0
+}
+
+func (x *Refund) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *Refund) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *Refund) GetStatus() RefundStatus {
+	if x != nil {
+		return x.Status
+	}
+	return RefundStatus_REFUND_STATUS_UNSPECIFIED
+}
+
+func (x *Refund) GetAmount() *v1.Money {
+	if x != nil {
+		return x.Amount
+	}
+	return nil
+}
+
+func (x *Refund) GetItems() []*RefundItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *Refund) GetFailReason() string {
+	if x != nil {
+		return x.FailReason
+	}
+	return ""
+}
+
+func (x *Refund) GetCreateTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreateTime
+	}
+	return nil
+}
+
+func (x *Refund) GetCompleteTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CompleteTime
+	}
+	return nil
+}
+
+type RequestRefundItem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	SkuId int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
+	// 要退的件数，必须大于 0。
+	Quantity      int32 `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequestRefundItem) Reset() {
+	*x = RequestRefundItem{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestRefundItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestRefundItem) ProtoMessage() {}
+
+func (x *RequestRefundItem) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestRefundItem.ProtoReflect.Descriptor instead.
+func (*RequestRefundItem) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *RequestRefundItem) GetSkuId() int64 {
+	if x != nil {
+		return x.SkuId
+	}
+	return 0
+}
+
+func (x *RequestRefundItem) GetQuantity() int32 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+type RequestRefundRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	OrderId int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId  int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 客户端生成的幂等键，1 到 64 个字符。和下单的幂等键互不相干。
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	// 同一请求内 sku_id 不能重复，至少一项。
+	Items         []*RequestRefundItem `protobuf:"bytes,4,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequestRefundRequest) Reset() {
+	*x = RequestRefundRequest{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestRefundRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestRefundRequest) ProtoMessage() {}
+
+func (x *RequestRefundRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestRefundRequest.ProtoReflect.Descriptor instead.
+func (*RequestRefundRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *RequestRefundRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *RequestRefundRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *RequestRefundRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *RequestRefundRequest) GetItems() []*RequestRefundItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+type RequestRefundResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Refund        *Refund                `protobuf:"bytes,1,opt,name=refund,proto3" json:"refund,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequestRefundResponse) Reset() {
+	*x = RequestRefundResponse{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestRefundResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestRefundResponse) ProtoMessage() {}
+
+func (x *RequestRefundResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestRefundResponse.ProtoReflect.Descriptor instead.
+func (*RequestRefundResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RequestRefundResponse) GetRefund() *Refund {
+	if x != nil {
+		return x.Refund
+	}
+	return nil
+}
+
+type ListRefundsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrderId       int64                  `protobuf:"varint,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId        int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRefundsRequest) Reset() {
+	*x = ListRefundsRequest{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRefundsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRefundsRequest) ProtoMessage() {}
+
+func (x *ListRefundsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRefundsRequest.ProtoReflect.Descriptor instead.
+func (*ListRefundsRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ListRefundsRequest) GetOrderId() int64 {
+	if x != nil {
+		return x.OrderId
+	}
+	return 0
+}
+
+func (x *ListRefundsRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+type ListRefundsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Refunds       []*Refund              `protobuf:"bytes,1,rep,name=refunds,proto3" json:"refunds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRefundsResponse) Reset() {
+	*x = ListRefundsResponse{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRefundsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRefundsResponse) ProtoMessage() {}
+
+func (x *ListRefundsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRefundsResponse.ProtoReflect.Descriptor instead.
+func (*ListRefundsResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ListRefundsResponse) GetRefunds() []*Refund {
+	if x != nil {
+		return x.Refunds
+	}
+	return nil
+}
+
 var File_oppenheimer_order_v1_order_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
@@ -1096,7 +1588,39 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\"H\n" +
 	"\x13CancelOrderResponse\x121\n" +
-	"\x05order\x18\x01 \x01(\v2\x1b.oppenheimer.order.v1.OrderR\x05order*\xcd\x01\n" +
+	"\x05order\x18\x01 \x01(\v2\x1b.oppenheimer.order.v1.OrderR\x05order\"u\n" +
+	"\n" +
+	"RefundItem\x12\x15\n" +
+	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\x124\n" +
+	"\x06amount\x18\x03 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\"\xa2\x03\n" +
+	"\x06Refund\x12\x1b\n" +
+	"\trefund_id\x18\x01 \x01(\x03R\brefundId\x12\x19\n" +
+	"\border_id\x18\x02 \x01(\x03R\aorderId\x12\x17\n" +
+	"\auser_id\x18\x03 \x01(\x03R\x06userId\x12:\n" +
+	"\x06status\x18\x04 \x01(\x0e2\".oppenheimer.order.v1.RefundStatusR\x06status\x124\n" +
+	"\x06amount\x18\x05 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\x126\n" +
+	"\x05items\x18\x06 \x03(\v2 .oppenheimer.order.v1.RefundItemR\x05items\x12\x1f\n" +
+	"\vfail_reason\x18\a \x01(\tR\n" +
+	"failReason\x12;\n" +
+	"\vcreate_time\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"createTime\x12?\n" +
+	"\rcomplete_time\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\fcompleteTime\"F\n" +
+	"\x11RequestRefundItem\x12\x15\n" +
+	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\xb2\x01\n" +
+	"\x14RequestRefundRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\x12=\n" +
+	"\x05items\x18\x04 \x03(\v2'.oppenheimer.order.v1.RequestRefundItemR\x05items\"M\n" +
+	"\x15RequestRefundResponse\x124\n" +
+	"\x06refund\x18\x01 \x01(\v2\x1c.oppenheimer.order.v1.RefundR\x06refund\"H\n" +
+	"\x12ListRefundsRequest\x12\x19\n" +
+	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\"M\n" +
+	"\x13ListRefundsResponse\x126\n" +
+	"\arefunds\x18\x01 \x03(\v2\x1c.oppenheimer.order.v1.RefundR\arefunds*\xcd\x01\n" +
 	"\vOrderStatus\x12\x1c\n" +
 	"\x18ORDER_STATUS_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15ORDER_STATUS_CREATING\x10\x01\x12 \n" +
@@ -1104,12 +1628,19 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\x11ORDER_STATUS_PAID\x10\x03\x12\x1a\n" +
 	"\x16ORDER_STATUS_CANCELLED\x10\x04\x12\x17\n" +
 	"\x13ORDER_STATUS_CLOSED\x10\x05\x12\x17\n" +
-	"\x13ORDER_STATUS_FAILED\x10\x062\x9e\x03\n" +
+	"\x13ORDER_STATUS_FAILED\x10\x06*\x82\x01\n" +
+	"\fRefundStatus\x12\x1d\n" +
+	"\x19REFUND_STATUS_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18REFUND_STATUS_PROCESSING\x10\x01\x12\x1b\n" +
+	"\x17REFUND_STATUS_SUCCEEDED\x10\x02\x12\x18\n" +
+	"\x14REFUND_STATUS_FAILED\x10\x032\xec\x04\n" +
 	"\fOrderService\x12b\n" +
 	"\vSubmitOrder\x12(.oppenheimer.order.v1.SubmitOrderRequest\x1a).oppenheimer.order.v1.SubmitOrderResponse\x12Y\n" +
 	"\bGetOrder\x12%.oppenheimer.order.v1.GetOrderRequest\x1a&.oppenheimer.order.v1.GetOrderResponse\x12k\n" +
 	"\x0eListUserOrders\x12+.oppenheimer.order.v1.ListUserOrdersRequest\x1a,.oppenheimer.order.v1.ListUserOrdersResponse\x12b\n" +
-	"\vCancelOrder\x12(.oppenheimer.order.v1.CancelOrderRequest\x1a).oppenheimer.order.v1.CancelOrderResponseB\xde\x01\n" +
+	"\vCancelOrder\x12(.oppenheimer.order.v1.CancelOrderRequest\x1a).oppenheimer.order.v1.CancelOrderResponse\x12h\n" +
+	"\rRequestRefund\x12*.oppenheimer.order.v1.RequestRefundRequest\x1a+.oppenheimer.order.v1.RequestRefundResponse\x12b\n" +
+	"\vListRefunds\x12(.oppenheimer.order.v1.ListRefundsRequest\x1a).oppenheimer.order.v1.ListRefundsResponseB\xde\x01\n" +
 	"\x18com.oppenheimer.order.v1B\n" +
 	"OrderProtoP\x01ZDgithub.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1;orderv1\xa2\x02\x03OOX\xaa\x02\x14Oppenheimer.Order.V1\xca\x02\x14Oppenheimer\\Order\\V1\xe2\x02 Oppenheimer\\Order\\V1\\GPBMetadata\xea\x02\x16Oppenheimer::Order::V1b\x06proto3"
 
@@ -1125,64 +1656,85 @@ func file_oppenheimer_order_v1_order_proto_rawDescGZIP() []byte {
 	return file_oppenheimer_order_v1_order_proto_rawDescData
 }
 
-var file_oppenheimer_order_v1_order_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_oppenheimer_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_oppenheimer_order_v1_order_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_oppenheimer_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_oppenheimer_order_v1_order_proto_goTypes = []any{
 	(OrderStatus)(0),               // 0: oppenheimer.order.v1.OrderStatus
-	(*OrderItem)(nil),              // 1: oppenheimer.order.v1.OrderItem
-	(*Order)(nil),                  // 2: oppenheimer.order.v1.Order
-	(*OrderCoupon)(nil),            // 3: oppenheimer.order.v1.OrderCoupon
-	(*SubmitOrderItem)(nil),        // 4: oppenheimer.order.v1.SubmitOrderItem
-	(*SubmitOrderRequest)(nil),     // 5: oppenheimer.order.v1.SubmitOrderRequest
-	(*Delivery)(nil),               // 6: oppenheimer.order.v1.Delivery
-	(*SubmitOrderResponse)(nil),    // 7: oppenheimer.order.v1.SubmitOrderResponse
-	(*GetOrderRequest)(nil),        // 8: oppenheimer.order.v1.GetOrderRequest
-	(*GetOrderResponse)(nil),       // 9: oppenheimer.order.v1.GetOrderResponse
-	(*ListUserOrdersRequest)(nil),  // 10: oppenheimer.order.v1.ListUserOrdersRequest
-	(*ListUserOrdersResponse)(nil), // 11: oppenheimer.order.v1.ListUserOrdersResponse
-	(*OrderSummary)(nil),           // 12: oppenheimer.order.v1.OrderSummary
-	(*CancelOrderRequest)(nil),     // 13: oppenheimer.order.v1.CancelOrderRequest
-	(*CancelOrderResponse)(nil),    // 14: oppenheimer.order.v1.CancelOrderResponse
-	(*v1.Money)(nil),               // 15: oppenheimer.common.v1.Money
-	(*timestamppb.Timestamp)(nil),  // 16: google.protobuf.Timestamp
+	(RefundStatus)(0),              // 1: oppenheimer.order.v1.RefundStatus
+	(*OrderItem)(nil),              // 2: oppenheimer.order.v1.OrderItem
+	(*Order)(nil),                  // 3: oppenheimer.order.v1.Order
+	(*OrderCoupon)(nil),            // 4: oppenheimer.order.v1.OrderCoupon
+	(*SubmitOrderItem)(nil),        // 5: oppenheimer.order.v1.SubmitOrderItem
+	(*SubmitOrderRequest)(nil),     // 6: oppenheimer.order.v1.SubmitOrderRequest
+	(*Delivery)(nil),               // 7: oppenheimer.order.v1.Delivery
+	(*SubmitOrderResponse)(nil),    // 8: oppenheimer.order.v1.SubmitOrderResponse
+	(*GetOrderRequest)(nil),        // 9: oppenheimer.order.v1.GetOrderRequest
+	(*GetOrderResponse)(nil),       // 10: oppenheimer.order.v1.GetOrderResponse
+	(*ListUserOrdersRequest)(nil),  // 11: oppenheimer.order.v1.ListUserOrdersRequest
+	(*ListUserOrdersResponse)(nil), // 12: oppenheimer.order.v1.ListUserOrdersResponse
+	(*OrderSummary)(nil),           // 13: oppenheimer.order.v1.OrderSummary
+	(*CancelOrderRequest)(nil),     // 14: oppenheimer.order.v1.CancelOrderRequest
+	(*CancelOrderResponse)(nil),    // 15: oppenheimer.order.v1.CancelOrderResponse
+	(*RefundItem)(nil),             // 16: oppenheimer.order.v1.RefundItem
+	(*Refund)(nil),                 // 17: oppenheimer.order.v1.Refund
+	(*RequestRefundItem)(nil),      // 18: oppenheimer.order.v1.RequestRefundItem
+	(*RequestRefundRequest)(nil),   // 19: oppenheimer.order.v1.RequestRefundRequest
+	(*RequestRefundResponse)(nil),  // 20: oppenheimer.order.v1.RequestRefundResponse
+	(*ListRefundsRequest)(nil),     // 21: oppenheimer.order.v1.ListRefundsRequest
+	(*ListRefundsResponse)(nil),    // 22: oppenheimer.order.v1.ListRefundsResponse
+	(*v1.Money)(nil),               // 23: oppenheimer.common.v1.Money
+	(*timestamppb.Timestamp)(nil),  // 24: google.protobuf.Timestamp
 }
 var file_oppenheimer_order_v1_order_proto_depIdxs = []int32{
-	15, // 0: oppenheimer.order.v1.OrderItem.unit_price:type_name -> oppenheimer.common.v1.Money
-	15, // 1: oppenheimer.order.v1.OrderItem.discount:type_name -> oppenheimer.common.v1.Money
+	23, // 0: oppenheimer.order.v1.OrderItem.unit_price:type_name -> oppenheimer.common.v1.Money
+	23, // 1: oppenheimer.order.v1.OrderItem.discount:type_name -> oppenheimer.common.v1.Money
 	0,  // 2: oppenheimer.order.v1.Order.status:type_name -> oppenheimer.order.v1.OrderStatus
-	15, // 3: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
-	1,  // 4: oppenheimer.order.v1.Order.items:type_name -> oppenheimer.order.v1.OrderItem
-	16, // 5: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
-	16, // 6: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
-	16, // 7: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
-	15, // 8: oppenheimer.order.v1.Order.discount:type_name -> oppenheimer.common.v1.Money
-	3,  // 9: oppenheimer.order.v1.Order.coupons:type_name -> oppenheimer.order.v1.OrderCoupon
-	15, // 10: oppenheimer.order.v1.OrderCoupon.discount:type_name -> oppenheimer.common.v1.Money
-	4,  // 11: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
-	6,  // 12: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
-	2,  // 13: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	2,  // 14: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	23, // 3: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
+	2,  // 4: oppenheimer.order.v1.Order.items:type_name -> oppenheimer.order.v1.OrderItem
+	24, // 5: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
+	24, // 6: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
+	24, // 7: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
+	23, // 8: oppenheimer.order.v1.Order.discount:type_name -> oppenheimer.common.v1.Money
+	4,  // 9: oppenheimer.order.v1.Order.coupons:type_name -> oppenheimer.order.v1.OrderCoupon
+	23, // 10: oppenheimer.order.v1.OrderCoupon.discount:type_name -> oppenheimer.common.v1.Money
+	5,  // 11: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
+	7,  // 12: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
+	3,  // 13: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	3,  // 14: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
 	0,  // 15: oppenheimer.order.v1.ListUserOrdersRequest.status:type_name -> oppenheimer.order.v1.OrderStatus
-	12, // 16: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
+	13, // 16: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
 	0,  // 17: oppenheimer.order.v1.OrderSummary.status:type_name -> oppenheimer.order.v1.OrderStatus
-	15, // 18: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
-	16, // 19: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
-	16, // 20: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
-	16, // 21: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
-	2,  // 22: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	5,  // 23: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
-	8,  // 24: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
-	10, // 25: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
-	13, // 26: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
-	7,  // 27: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
-	9,  // 28: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
-	11, // 29: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
-	14, // 30: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
-	27, // [27:31] is the sub-list for method output_type
-	23, // [23:27] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	23, // 18: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
+	24, // 19: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
+	24, // 20: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
+	24, // 21: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
+	3,  // 22: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	23, // 23: oppenheimer.order.v1.RefundItem.amount:type_name -> oppenheimer.common.v1.Money
+	1,  // 24: oppenheimer.order.v1.Refund.status:type_name -> oppenheimer.order.v1.RefundStatus
+	23, // 25: oppenheimer.order.v1.Refund.amount:type_name -> oppenheimer.common.v1.Money
+	16, // 26: oppenheimer.order.v1.Refund.items:type_name -> oppenheimer.order.v1.RefundItem
+	24, // 27: oppenheimer.order.v1.Refund.create_time:type_name -> google.protobuf.Timestamp
+	24, // 28: oppenheimer.order.v1.Refund.complete_time:type_name -> google.protobuf.Timestamp
+	18, // 29: oppenheimer.order.v1.RequestRefundRequest.items:type_name -> oppenheimer.order.v1.RequestRefundItem
+	17, // 30: oppenheimer.order.v1.RequestRefundResponse.refund:type_name -> oppenheimer.order.v1.Refund
+	17, // 31: oppenheimer.order.v1.ListRefundsResponse.refunds:type_name -> oppenheimer.order.v1.Refund
+	6,  // 32: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
+	9,  // 33: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
+	11, // 34: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
+	14, // 35: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
+	19, // 36: oppenheimer.order.v1.OrderService.RequestRefund:input_type -> oppenheimer.order.v1.RequestRefundRequest
+	21, // 37: oppenheimer.order.v1.OrderService.ListRefunds:input_type -> oppenheimer.order.v1.ListRefundsRequest
+	8,  // 38: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
+	10, // 39: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
+	12, // 40: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
+	15, // 41: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
+	20, // 42: oppenheimer.order.v1.OrderService.RequestRefund:output_type -> oppenheimer.order.v1.RequestRefundResponse
+	22, // 43: oppenheimer.order.v1.OrderService.ListRefunds:output_type -> oppenheimer.order.v1.ListRefundsResponse
+	38, // [38:44] is the sub-list for method output_type
+	32, // [32:38] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_order_v1_order_proto_init() }
@@ -1195,8 +1747,8 @@ func file_oppenheimer_order_v1_order_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_order_v1_order_proto_rawDesc), len(file_oppenheimer_order_v1_order_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   14,
+			NumEnums:      2,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

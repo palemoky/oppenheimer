@@ -321,6 +321,8 @@ func TestRateLimitKeysUseOperationID(t *testing.T) {
 		"cancelOrder":        {http.MethodPost, "/api/v1/orders/1/cancel"},
 		"payOrder":           {http.MethodPost, "/api/v1/orders/1/pay"},
 		"getPayment":         {http.MethodGet, "/api/v1/orders/1/payment"},
+		"requestRefund":      {http.MethodPost, "/api/v1/orders/1/refunds"},
+		"listRefunds":        {http.MethodGet, "/api/v1/orders/1/refunds"},
 		"getStock":           {http.MethodGet, "/api/v1/skus/1/stock"},
 		"listMerchantOrders": {http.MethodGet, "/api/v1/merchants/1/orders"},
 		"listNearbyStores":   {http.MethodGet, "/api/v1/stores/nearby?lat=31.23&lng=121.47&radius_m=1000"},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -315,6 +316,74 @@ func (s *server) GetPayment(c *gin.Context, rawOrderID oas.OrderId) {
 		return
 	}
 	writeJSON(c, http.StatusOK, toPayment(resp.GetPayment()))
+}
+
+// RequestRefund 实现 POST /api/v1/orders/{order_id}/refunds：对一笔已支付的订单按行、按件数申请退款。
+//
+// 这里只做请求形状的校验；能不能退、退多少由 order 在订单的行锁里决定（设计文档 8b（二）第 4 节）。
+// 202：退款单已受理，钱是异步退的，客户端轮询 GET 同一个路径看结果。同一个幂等键重试拿回同一张退款单。
+func (s *server) RequestRefund(c *gin.Context, rawOrderID oas.OrderId, params oas.RequestRefundParams) {
+	orderID, ok := pathID(c, "order_id", rawOrderID)
+	if !ok {
+		return
+	}
+	otelx.SetOrder(c.Request.Context(), orderID, userID(c))
+	key := params.IdempotencyKey
+	if key == "" || len(key) > maxIdempotencyKeyLen {
+		badRequest(c, idempotencyKeyHeader+" header is required and must be 1 to "+strconv.Itoa(maxIdempotencyKeyLen)+" characters")
+		return
+	}
+	var req oas.RefundRequest
+	if !decodeBody(c, &req, false) {
+		return
+	}
+	if len(req.Items) == 0 {
+		badRequest(c, "items must not be empty")
+		return
+	}
+	items := make([]*orderv1.RequestRefundItem, 0, len(req.Items))
+	for _, it := range req.Items {
+		if it.SkuId <= 0 || it.Quantity <= 0 {
+			badRequest(c, "each item needs a positive sku_id and quantity")
+			return
+		}
+		if slices.ContainsFunc(items, func(x *orderv1.RequestRefundItem) bool { return x.GetSkuId() == int64(it.SkuId) }) {
+			badRequest(c, "sku_id must not repeat")
+			return
+		}
+		items = append(items, &orderv1.RequestRefundItem{SkuId: int64(it.SkuId), Quantity: it.Quantity})
+	}
+	resp, err := s.deps.Order.RequestRefund(c.Request.Context(), &orderv1.RequestRefundRequest{
+		OrderId: orderID, UserId: userID(c), IdempotencyKey: key, Items: items,
+	})
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	if resp.GetRefund() == nil {
+		s.writeEmptyResponse(c, "RequestRefund")
+		return
+	}
+	writeJSON(c, http.StatusAccepted, toRefund(resp.GetRefund()))
+}
+
+// ListRefunds 实现 GET /api/v1/orders/{order_id}/refunds。一笔订单的退款单不多（最多每件一张），不分页。
+func (s *server) ListRefunds(c *gin.Context, rawOrderID oas.OrderId) {
+	orderID, ok := pathID(c, "order_id", rawOrderID)
+	if !ok {
+		return
+	}
+	otelx.SetOrder(c.Request.Context(), orderID, userID(c))
+	resp, err := s.deps.Order.ListRefunds(c.Request.Context(), &orderv1.ListRefundsRequest{OrderId: orderID, UserId: userID(c)})
+	if err != nil {
+		s.writeGRPCError(c, err)
+		return
+	}
+	out := oas.RefundList{Refunds: make([]oas.Refund, 0, len(resp.GetRefunds()))}
+	for _, r := range resp.GetRefunds() {
+		out.Refunds = append(out.Refunds, toRefund(r))
+	}
+	writeJSON(c, http.StatusOK, out)
 }
 
 // GetStock 实现 GET /api/v1/skus/{sku_id}/stock。

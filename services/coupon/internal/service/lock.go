@@ -227,7 +227,8 @@ func (s *Service) lock(ctx context.Context, orderID, userID int64, couponIDs []i
 			switch prev.Status {
 			case store.LockReleased:
 				return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased, "coupon lock of order %d has been released", orderID)
-			case store.LockLocked, store.LockRedeemed:
+			case store.LockLocked, store.LockRedeemed, store.LockReturned:
+				// RETURNED（整单退完、券已退回）也照常重放：这笔订单当初锁定的结果没有变。
 				// 摘要里有用户、全部券号和订单内容，比它就够了。
 				if !bytes.Equal(prev.RequestHash, hash) {
 					return errx.New(codes.AlreadyExists, errx.ReasonCouponLockMismatch,
@@ -401,7 +402,8 @@ func (s *Service) redeem(ctx context.Context, orderID int64) error {
 			return errx.New(codes.NotFound, errx.ReasonCouponLockNotFound, "order %d has not locked a coupon", orderID)
 		}
 		switch l.Status {
-		case store.LockRedeemed:
+		case store.LockRedeemed, store.LockReturned:
+			// RETURNED 是核销之后整单退完：迟到的重复的 paid 和已核销一样，什么都不做。
 			return nil
 		case store.LockReleased:
 			return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased, "coupon lock of order %d has been released", orderID)
@@ -452,7 +454,7 @@ func (s *Service) release(ctx context.Context, orderID int64) error {
 		switch l.Status {
 		case store.LockReleased:
 			return nil
-		case store.LockRedeemed:
+		case store.LockRedeemed, store.LockReturned:
 			return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockRedeemed, "coupon of order %d has been redeemed", orderID)
 		case store.LockLocked:
 			// 券回到 AVAILABLE，不看有效期：锁着的时候过了期的券，退回来之后在读的时候算过期，由过期任务收走。

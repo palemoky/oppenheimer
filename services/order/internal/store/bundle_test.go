@@ -310,3 +310,50 @@ func TestArchiveRejectsBadInput(t *testing.T) {
 		t.Errorf("DeleteArchived(non-terminal) = %+v, %v", res, err)
 	}
 }
+
+// 有退款单的订单留在热库（ADR-0068）：列不出来；就算被点名要删，在订单行锁里看到退款单也不删。
+func TestOrdersWithRefundsAreNotArchived(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const user = 11
+	slot := f.router.ForUser(user)
+	plain := f.oldOrder(t, user, 1, orderv1.OrderStatus_ORDER_STATUS_PAID, false)
+	refunded := f.oldOrder(t, user, 2, orderv1.OrderStatus_ORDER_STATUS_PAID, false)
+	refundID := idgen.LowerBound(oldAt.Add(time.Hour)) | 1<<6 | idgen.GeneOf(user)
+	err := f.store.InTx(t.Context(), refunded, func(tx *store.Tx) error {
+		return tx.InsertRefund(t.Context(), &store.Refund{
+			RefundID: refundID, OrderID: refunded, UserID: user, PaymentID: 902, Amount: 10, Currency: "CNY",
+			IdempotencyKey: "r", RequestHash: make([]byte, 32), Items: []store.RefundItem{{SKUID: 7, Quantity: 1, Amount: 10}},
+		}, oldAt.Add(time.Hour))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.store.ListArchivable(t.Context(), slot, 0, idgen.LowerBound(oldAt.Add(time.Millisecond)), 10)
+	if err != nil || !slices.Equal(got, []int64{plain}) {
+		t.Fatalf("ListArchivable = %v, %v; want only the order without refunds [%d]", got, err, plain)
+	}
+
+	bundles, err := f.store.ReadBundles(t.Context(), slot, []int64{plain, refunded})
+	if err != nil || len(bundles) != 2 {
+		t.Fatalf("ReadBundles = %d, %v", len(bundles), err)
+	}
+	res, err := f.store.DeleteArchived(t.Context(), slot, map[int64]store.Digest{
+		plain: bundles[0].Digest(), refunded: bundles[1].Digest(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Deleted, []int64{plain}) || !slices.Equal(res.Mismatched, []int64{refunded}) || len(res.Gone) != 0 {
+		t.Fatalf("DeleteArchived = %+v, want %d deleted and %d kept", res, plain, refunded)
+	}
+	for _, base := range []string{"orders", "order_items", "payment_results", "refunds", "refund_items"} {
+		if n := f.rows(t, base, slot, refunded); n == 0 {
+			t.Errorf("%s lost the rows of the order that has a refund", base)
+		}
+	}
+	if n := f.rows(t, "orders", slot, plain); n != 0 {
+		t.Errorf("the order without refunds was not deleted")
+	}
+}

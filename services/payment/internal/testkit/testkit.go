@@ -112,6 +112,16 @@ func (o *Orders) ListUserOrders(context.Context, *orderv1.ListUserOrdersRequest,
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
+// RequestRefund 未实现：支付服务不调用它。
+func (o *Orders) RequestRefund(context.Context, *orderv1.RequestRefundRequest, ...grpc.CallOption) (*orderv1.RequestRefundResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "not implemented")
+}
+
+// ListRefunds 未实现：支付服务不调用它。
+func (o *Orders) ListRefunds(context.Context, *orderv1.ListRefundsRequest, ...grpc.CallOption) (*orderv1.ListRefundsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "not implemented")
+}
+
 // CancelOrder 实现 OrderServiceClient，payment 不会调用。
 func (o *Orders) CancelOrder(context.Context, *orderv1.CancelOrderRequest, ...grpc.CallOption) (*orderv1.CancelOrderResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "not implemented")

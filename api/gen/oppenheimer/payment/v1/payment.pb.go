@@ -141,9 +141,12 @@ type Payment struct {
 	Amount     *v1.Money              `protobuf:"bytes,5,opt,name=amount,proto3" json:"amount,omitempty"`
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// 订单服务是否已确认收到支付结果。
-	Notified      bool `protobuf:"varint,7,opt,name=notified,proto3" json:"notified,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Notified bool `protobuf:"varint,7,opt,name=notified,proto3" json:"notified,omitempty"`
+	// 已经退给用户的钱（成功的退款之和，设计文档 8b（二）第 5 节）。没有退过款时为空。
+	// 退过款的支付单状态仍然是 SUCCEEDED；REFUNDED 只表示订单没有接受这笔支付。
+	RefundedAmount *v1.Money `protobuf:"bytes,8,opt,name=refunded_amount,json=refundedAmount,proto3" json:"refunded_amount,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Payment) Reset() {
@@ -223,6 +226,13 @@ func (x *Payment) GetNotified() bool {
 		return x.Notified
 	}
 	return false
+}
+
+func (x *Payment) GetRefundedAmount() *v1.Money {
+	if x != nil {
+		return x.RefundedAmount
+	}
+	return nil
 }
 
 type CreatePaymentRequest struct {
@@ -430,7 +440,7 @@ var File_oppenheimer_payment_v1_payment_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_payment_v1_payment_proto_rawDesc = "" +
 	"\n" +
-	"$oppenheimer/payment/v1/payment.proto\x12\x16oppenheimer.payment.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\xaa\x02\n" +
+	"$oppenheimer/payment/v1/payment.proto\x12\x16oppenheimer.payment.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\xf1\x02\n" +
 	"\aPayment\x12\x1d\n" +
 	"\n" +
 	"payment_id\x18\x01 \x01(\x03R\tpaymentId\x12\x19\n" +
@@ -440,7 +450,8 @@ const file_oppenheimer_payment_v1_payment_proto_rawDesc = "" +
 	"\x06amount\x18\x05 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\x12;\n" +
 	"\vcreate_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"createTime\x12\x1a\n" +
-	"\bnotified\x18\a \x01(\bR\bnotified\"\x8e\x01\n" +
+	"\bnotified\x18\a \x01(\bR\bnotified\x12E\n" +
+	"\x0frefunded_amount\x18\b \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x0erefundedAmount\"\x8e\x01\n" +
 	"\x14CreatePaymentRequest\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12B\n" +
@@ -497,18 +508,19 @@ var file_oppenheimer_payment_v1_payment_proto_depIdxs = []int32{
 	0, // 0: oppenheimer.payment.v1.Payment.status:type_name -> oppenheimer.payment.v1.PaymentStatus
 	7, // 1: oppenheimer.payment.v1.Payment.amount:type_name -> oppenheimer.common.v1.Money
 	8, // 2: oppenheimer.payment.v1.Payment.create_time:type_name -> google.protobuf.Timestamp
-	1, // 3: oppenheimer.payment.v1.CreatePaymentRequest.outcome:type_name -> oppenheimer.payment.v1.SimulatedOutcome
-	2, // 4: oppenheimer.payment.v1.CreatePaymentResponse.payment:type_name -> oppenheimer.payment.v1.Payment
-	2, // 5: oppenheimer.payment.v1.GetPaymentResponse.payment:type_name -> oppenheimer.payment.v1.Payment
-	3, // 6: oppenheimer.payment.v1.PaymentService.CreatePayment:input_type -> oppenheimer.payment.v1.CreatePaymentRequest
-	5, // 7: oppenheimer.payment.v1.PaymentService.GetPayment:input_type -> oppenheimer.payment.v1.GetPaymentRequest
-	4, // 8: oppenheimer.payment.v1.PaymentService.CreatePayment:output_type -> oppenheimer.payment.v1.CreatePaymentResponse
-	6, // 9: oppenheimer.payment.v1.PaymentService.GetPayment:output_type -> oppenheimer.payment.v1.GetPaymentResponse
-	8, // [8:10] is the sub-list for method output_type
-	6, // [6:8] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	7, // 3: oppenheimer.payment.v1.Payment.refunded_amount:type_name -> oppenheimer.common.v1.Money
+	1, // 4: oppenheimer.payment.v1.CreatePaymentRequest.outcome:type_name -> oppenheimer.payment.v1.SimulatedOutcome
+	2, // 5: oppenheimer.payment.v1.CreatePaymentResponse.payment:type_name -> oppenheimer.payment.v1.Payment
+	2, // 6: oppenheimer.payment.v1.GetPaymentResponse.payment:type_name -> oppenheimer.payment.v1.Payment
+	3, // 7: oppenheimer.payment.v1.PaymentService.CreatePayment:input_type -> oppenheimer.payment.v1.CreatePaymentRequest
+	5, // 8: oppenheimer.payment.v1.PaymentService.GetPayment:input_type -> oppenheimer.payment.v1.GetPaymentRequest
+	4, // 9: oppenheimer.payment.v1.PaymentService.CreatePayment:output_type -> oppenheimer.payment.v1.CreatePaymentResponse
+	6, // 10: oppenheimer.payment.v1.PaymentService.GetPayment:output_type -> oppenheimer.payment.v1.GetPaymentResponse
+	9, // [9:11] is the sub-list for method output_type
+	7, // [7:9] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_payment_v1_payment_proto_init() }
