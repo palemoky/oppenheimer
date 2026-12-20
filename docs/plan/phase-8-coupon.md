@@ -174,7 +174,17 @@
     - 验证：`make lint` 0 问题；各模块 `make test` 通过（order 要带 `GOFLAGS='-timeout=40m'`，`internal/service` 包本机 820 秒，`main` 上是 704 秒）；`make e2e` 通过，含 `TestRefundInTwoStepsReturnsEverything`（两张券的订单 5197 分分两次退，1732 加 3465，退完两张券回到可用、订单和支付单状态不变、库存不退）和 `TestRefundRefusals`；`make test-faults` 通过（第一次 `readmark` 的 `TestStampConcurrent` 失败，那个包没有改过，单独重跑 10 次都过，其余模块重跑通过）。
     - 测试抓到的：0 分的退款走条件更新时 MySQL 报影响 0 行，被当成了“超过收的钱”（改成不走那条语句）。自查发现的：`refunded` 先于 `paid` 到券服务时会进死信（改成先补核销）。
     - 没有做的：对账里 order 库内的三条不变式、“整单退完时补贴等于优惠”、`refund` 差异的修复（设计第 8 节）；主从对账（`replica`）没有带两张退款表；集群上的 e2e。
-  - [ ] 部署到集群（**动集群，登记具体做法后先问主人**）：三个库的迁移，镜像按 coupon、payment、order、gateway 的次序，之后 recon 换镜像、`recon-daily` 的 `-pairs` 加 `refund`。
+  - [ ] 部署到集群（三个库的迁移，五个镜像，`recon-daily` 加 `refund`）
+    - **登记**（2026-12-20，主人 12-20 说“部署到集群”，次序是之前报给主人的 coupon、payment、order、gateway）。服务的清单没有改动：新的 `RequestRefund`、`ListRefunds` 走 gateway 到 order 已有的默认路由，访问控制按服务不按方法；三个消费者订阅的 topic 都没有变。
+    - **次序**（每一步做完核对再做下一步）：
+      1. 动之前只读地看（已看）：`coupon_db` 迁移到 2、`payment_db` 到 3；`payments` 约 573 万行，加 `refunded_amount` 写明了 `ALGORITHM=INSTANT`；两个订单库各 4 个槽，`00008` 只建表（每个库 8 张）；`coupon_db` 的 `00003` 建一张表、改两处列注释，`coupon_lock` 只有 13 行。集群上现在的镜像（`b08e397-p4`、`289bbed-p4`）都是本分支的祖先。
+      2. 构建 coupon、payment、order、gateway、recon 的镜像，带 `GO_TAGS=faults`（tag 是提交号加 `-p4`；部署时和现在一样不挂启动开关的 Secret）。
+      3. 一次滚动一个服务，先 `render` 和线上的 release 比，只应该差镜像 tag：coupon（`00003`）→ payment（`00004`；滚动途中旧实例的语句都写明了列名，新列有默认值）→ order（`00008`）→ gateway。退款的入口在 gateway，它最后上，所以前三步途中不会有退款的事件；旧版本的消费者也就不会见到不认识的事件。
+      4. 核对：迁移的版本和新表新列在主库、从库上都在；探针的下单没有中断；日志没有新的错误；告警只有 Watchdog。
+      5. 从入口冒烟：测试用户用两张券下单、支付，分两次退完，看退款单、支付单的 `refunded_amount`、券的补贴记录和两张券的状态；再走一遍被拒绝的（超过件数、没支付的订单）。
+      6. `recon-daily` 的 `-pairs` 加 `refund`，两个 CronJob 换成新的 recon 镜像（`make recon-cron`）；用新镜像一次性只读地跑 `-pairs=refund,coupon`（从 `recon-daily` 的模板起的 Job，跑完删掉）。
+    - **回退**：镜像各自退回现在的 tag，次序反过来（gateway → order → payment → coupon）。新加的表和列留着：旧版本的语句写明了列名。回退之前先让已受理的退款走完（`refunds_N` 里没有处理中的）；旧的 coupon 不认识 `RETURNED`（4），整单退完的订单在旧版本的对账里会报差异，所以 recon 的镜像不往回退。
+    - **这次不做**：`recon-changes`、`recon-stock`、`recon-totals` 换镜像；退款的压测和故障注入。
 - [ ] 券过期处理：批量过期任务、到期提醒
 - [ ] 用户券表的分片方案
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
