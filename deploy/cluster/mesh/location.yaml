@@ -1,0 +1,99 @@
+# 调到 location 的流量在网格里的规则（设计文档 2d 的 3.4，ADR-0029；location 是设计文档 10b 第 7 节），和 location 自己的边车的设置。
+# 对两个命名空间各 kubectl apply -n 一次（scripts/cluster/services.sh），所以 host 都写短名字。
+# 数值和本机手写的边车（deploy/envoy/ 的 to_location）是同一套；Go 的测试核对这里的超时、deploy/envoy/ 里的超时
+# 和代码里的常量三处一致（TestHopTimeoutMatches*、TestLocationHopTimeoutMatches*）。改数时三处一起改。
+# 每个字段为什么这样写见 payment.yaml 的注释，这里只写 location 自己的。
+#
+# 两个调用方，时限差一个数量级：
+#   - gateway：附近的门店、能不能送、骑手的六个接口、查配送进展，用户或骑手在等。和 gateway 到别的下游一样是 3 秒（DownstreamHopBudget）。
+#   - order：受理带配送的订单之前问收货地址在不在配送范围里（CheckDelivery）。location 判断时不做 I/O，正常是亚毫秒；
+#     它在受理路径上、排在闸门的 300 毫秒前面，所以是 0.2 秒（order 的 locationHopBudget）。超时之后 order 放行这一单并记下没有校验（设计 10b 的 4.4）。
+# 派单不经过这里：location 自己消费 order.events。
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: location
+spec:
+  hosts: [location]
+  http:
+    - name: from-gateway
+      match:
+        - sourceLabels: {app.kubernetes.io/name: gateway}
+      route:
+        - destination: {host: location, port: {number: 9087}}
+      timeout: 3s
+      retries: {attempts: 0}
+    - name: from-order
+      match:
+        - sourceLabels: {app.kubernetes.io/name: order}
+      route:
+        - destination: {host: location, port: {number: 9087}}
+      timeout: 0.2s
+      retries: {attempts: 0}
+    - name: from-anyone-else
+      route:
+        - destination: {host: location, port: {number: 9087}}
+      timeout: 3s
+      retries: {attempts: 0}
+---
+# gateway 对 location 的并发上限和摘除。数值和 gateway 到 payment、coupon 的一样，是拟的：
+# 位置上报是这一跳上最密的请求（5 万名骑手每 5 秒一次是每秒 1 万次，本机 p99 约 4 毫秒，在途约 40 个），
+# 128 够不够在阶段 10 的写压测里看（到上限时多出来的请求立刻答 503，UO）。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: gateway-to-location
+spec:
+  host: location
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: gateway}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# order 对 location 的并发上限和摘除。只有带配送的订单在受理时调一次。两个副本都被摘除时请求立刻失败（UNAVAILABLE），
+# order 把它当成“问不到”：放行、订单上记没校验（开关 delivery_check 管的就是这件事），不带配送的订单不经过这里。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: order-to-location
+spec:
+  host: location
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: order}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# location 自己的边车：入站的并发上限，出站只下发本命名空间和 istio-system 的服务（它不调别的服务）。
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: location
+spec:
+  workloadSelector:
+    labels: {app.kubernetes.io/name: location}
+  inboundConnectionPool:
+    http: {http2MaxRequests: 512, http1MaxPendingRequests: 512}
+  egress:
+    - hosts: ["./*", "istio-system/*"]

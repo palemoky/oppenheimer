@@ -88,3 +88,17 @@ spec:
     - from:
         - source:
             principals: [cluster.local/ns/__NS__/sa/gateway, cluster.local/ns/__NS__/sa/order]
+---
+# location：gateway（门店、骑手的接口、查配送进展）和 order（受理时校验配送范围）。
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: location-callers
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: location}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/__NS__/sa/gateway, cluster.local/ns/__NS__/sa/order]

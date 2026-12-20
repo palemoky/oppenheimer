@@ -4,7 +4,7 @@
 #   degrade.sh <服务>                    列出这个服务每个 Pod 的全部开关
 #   degrade.sh <服务> <开关> off|auto    对每个 Pod 改一遍（off 强制降级，auto 恢复自动），再打印各 Pod 的当前值
 #
-# 服务：gateway order inventory payment orderindex cdc coupon。环境变量 APP_NAMESPACE 默认 oppenheimer。
+# 服务：gateway order inventory payment orderindex cdc coupon location。环境变量 APP_NAMESPACE 默认 oppenheimer。
 #
 # 开关在进程内存里，每个 Pod 各管各的，所以要逐个 Pod 调；**之后新起来的 Pod（滚动、扩容、重启）不知道被改过**，
 # 回到 DEGRADE 环境变量给的初始值。这个缺口是已知的，要补得让开关有共同的来源，阶段 4 再定。
@@ -39,6 +39,7 @@ payment) port=8083 ;;
 orderindex) port=8084 ;;
 cdc) port=8085 ;;
 coupon) port=8088 ;;
+location) port=8087 ;;
 *) usage ;;
 esac
 if [[ -n "$name" ]]; then

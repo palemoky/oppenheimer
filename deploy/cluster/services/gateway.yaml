@@ -33,6 +33,9 @@ config:
   ORDERINDEX_ADDR: orderindex:9084
   # 领券和“我的券”（设计文档 8a）。没配时这两个接口答 503 FEATURE_DISABLED，下单不受影响。
   COUPON_ADDR: coupon:9088
+  # 附近的门店、能不能送、骑手的接口、查配送进展（设计文档 10b）。规则在 deploy/cluster/mesh/location.yaml 的 from-gateway、gateway-to-location。
+  # 删掉这一行再滚动一次，这 9 条路由的开关在启动时关上（答 503 FEATURE_DISABLED），别的接口不受影响。
+  LOCATION_ADDR: location:9087
   RATE_LIMIT_REDIS_ADDR: cluster://redis-cache.redis.svc:6379
   # 入口的 Envoy 会在 X-Forwarded-For 里追加客户端地址。入口 Pod 的地址不固定，先信整个 Pod 网段；
   # 任何 Pod 都能伪造这个头的问题留给 2d 的 NetworkPolicy（设计文档 7.5）。
@@ -42,6 +45,10 @@ route:
   enabled: true
   hostnames: [api.oppenheimer.test]
   parentRef: {name: public, namespace: envoy-gateway-system}
+  # 骑手的路由不对外（设计文档 10b 第 3 节，主人 2026-12-03 定的）：骑手身份是直接信任的请求头 X-Rider-Id，
+  # 谁都能遍历骑手号拿到收货坐标、替别人接单。加上接入层签发的令牌之前，入口对这个前缀直接答 404。
+  # 集群里的调用方（探针、e2e 的 Job、压测）要用这些路由时连 gateway 的 Service，或者在各自那一层 values 里把它清空。
+  blockedPrefixes: [/api/v1/rider/]
   # 入口到 gateway 的连接上限（3b 第 3 轮的记录；2026-11-22 按扩容系数那一轮的记录第 4.1 节改过）。
   # 第 3 轮定 1024 时的算法是“入口到 gateway 是 HTTP/1.1，在途请求数就是连接数”。这个等式不成立：
   # maxConnections 数的是所有连接，闲着的也算；入口的连接池按“工作线程 × gateway 的 Pod”分开，互相借不到。
