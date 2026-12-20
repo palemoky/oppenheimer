@@ -215,7 +215,28 @@
     - 看板“优惠券”一行多三个面板（过期的速率、延迟、提醒的速率）；[runbook](../runbooks/coupon-expire.md)；`scripts/cluster/degrade.sh` 认 coupon（8088）。
     - **指标在 Prometheus 里的名字是按约定推的**（`coupon_expire_lag`、`coupon_expire_rounds_total` 等），没有在真的 Prometheus 里见过，部署后核对。runbook 里 `kubectl exec ... /app/coupon expire` 也没有在集群上跑过。
     - e2e：`TestCouponExpires`（几秒后到期的模板；到期后“我的券”是 `expired`、带它下单 `COUPON_EXPIRED`，手工跑一轮过期任务前后答案一样）。`make e2e` 通过。
-  - [ ] 部署到集群（只动 coupon，**到时单独登记、单独问**）。到时要核对的：集群的 Kafka 允不允许 coupon 建和写 `coupon.events`；`user_coupon` 加索引的耗时（现在只有十几行）。
+  - [x] 部署到集群（只动 coupon；2026-12-20 09:21 到 09:28 UTC，主人 12-20 说“过期处理部署到集群”）
+    - **登记**（2026-12-20）。只换 coupon 一个服务的镜像，values 不改；另外下发告警规则和看板。
+    - **动之前只读地看过的**：三个节点 Ready；coupon 现在是 `27a2035-p4`、2/2；`coupon_db` 迁移到 3，`user_coupon` 8 行（5 张可用，没有一张已经过了有效期）；`app` 账号对 `coupon_db` 有全部权限（加列、加索引、建表都行）；集群的 Kafka 关了自动建 topic、没有开鉴权，服务启动时用管理接口建 topic（`order.events` 就是这样建的），所以 coupon 建和写 `coupon.events` 不用另外配。
+    - **次序**（每一步做完核对再做下一步）：
+      1. 镜像 `c358108-p4`（合并了 PR #39 的 `main`，带 `GO_TAGS=faults`；部署时和现在一样不挂启动开关的 Secret）。已经构建并推送。
+      2. `render` 和线上的 release 比，只应该差镜像 tag；然后 `IMAGE_TAG=c358108-p4 scripts/cluster/services.sh deploy coupon`。新 Pod 启动时跑 `00004`：`user_coupon` 加 `remind_at`（瞬间）、加索引（8 行）、回填、建 `outbox`；建 topic `coupon.events`。滚动途中旧实例的语句都写明了列名，新列可以为空；旧实例领的券没有 `remind_at`（不提醒，不补）。
+      3. 核对：迁移版本和新列、新索引、新表在主库和从库上都在；`coupon.events` 在；两个 Pod 的日志没有错误；`/degrade` 里有两个开关；探针的下单没有中断；告警只有 Watchdog。
+      4. 下发告警规则和看板（`scripts/cluster/monitoring.sh rules`、`dashboards`）；在 Prometheus 里核对新指标的名字（`coupon_expire_rounds_total`、`coupon_expire_lag` 等），和规则里写的不一样就改规则。
+      5. 冒烟：建一个两分钟后到期的模板和批次，测试用户领一张，到期后等一轮，看库里它是 `EXPIRED`、有一条过期流水，“我的券”里是 `expired`；手工跑一次 `/app/coupon expire`。再建一个 49 小时有效的模板、领一张，看 `remind_at` 是到期前 24 小时（它的提醒 25 小时之后才到，下次会话看 `coupon.events` 里有没有那一条）。
+    - **回退**：coupon 的镜像退回 `27a2035-p4`。新加的列、索引、`outbox` 表和 topic 留着：旧版本的语句写明了列名，不读它们。已经落成 `EXPIRED` 的券旧版本本来就认（读时判断的结果一样）。
+    - **这次不做**：造一条到了时间的提醒（要手工改库里的 `remind_at`）；过期任务的压测；`recon` 的镜像不换（没有改）。
+    - **结果**：
+      - 渲染结果和线上的 release 比过，只差镜像 tag。09:21:20 开始滚动，20 秒做完；`00004` 在 09:21:25 应用。版本 4、`remind_at` 列、索引 `(remind_at, user_id)`、`outbox` 表在主库和从库上都在；原有的 8 张券回填后没有一张带 `remind_at`（有效期都不够长）。
+      - `coupon.events` 建好了（4 个分区、3 副本、`min.insync.replicas=2`）。两个新 Pod 的日志没有警告和错误；`scripts/cluster/degrade.sh coupon` 列出 `coupon_expire`、`coupon_remind`，都是 `auto`。
+      - 滚动期间和之后探针每分钟 60 次下单都成功（09:19 到 09:27 的 8 分钟）；告警只有 Watchdog（09:28 UTC）。
+      - 告警规则和看板下发了。**新指标在 Prometheus 里的名字和规则里写的一样**：`coupon_expire_rounds_total{result}`、`coupon_expire_lag`、`coupon_expired_total`（`coupon_reminders_total`、`coupon_reminded_total` 要到第一次有提醒才出现）。两个实例的轮次错开约 10 秒，头几轮都是 `ok`，没有 `skipped`。
+      - 冒烟（用户 88000003，模板 5、批次 5：09:26:08 到期；模板 7、批次 7：49 小时有效）：
+        - 短命的那张 09:23:43 领到，`remind_at` 是空的；09:26:08 到期，09:26:25 的那一轮把它改成 `EXPIRED`（日志 `coupons expired`，`expired` 1、延迟 17.6 秒），多一条过期流水，“我的券”里是 `expired`。
+        - 手工 `kubectl exec ... /app/coupon expire` 跑得通，打出 `{"expired":0}`。
+        - 49 小时的那张 `remind_at` 是 12-21 10:23:38 UTC（到期前 24 小时），“我的券”里是 `available`。`outbox` 现在是空的。
+      - 没有验证的：一条真的提醒从 `outbox` 发到 `coupon.events`（要等 12-21 10:24 UTC 之后那一轮）；`skipped` 的轮；两条新告警真的响；滚动途中新旧版本并存时的领券（那 20 秒里没有领券的请求）。
+      - 留在库里的：模板 5、7 和批次 5、7；88000003 多两张券（一张 `EXPIRED`，一张可用、12-22 10:23 UTC 到期）。
 - [ ] 用户券表的分片方案
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
 - [ ] 视压测结果做领券第二版（以 Redis 为准、异步落库），和第一版以及库存闸门的做法比
