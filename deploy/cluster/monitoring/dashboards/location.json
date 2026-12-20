@@ -1279,7 +1279,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "在途派单数（按状态）",
-      "description": "每 10 秒数一次。两个 Pod 各自上报，这里求和。",
+      "description": "每 10 秒数一次。两个 Pod 各自数的都是库里的全量，所以取最大值而不是求和。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1290,7 +1290,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (status) (dispatch_in_flight{k8s_namespace_name=\"oppenheimer\", service_name=\"location\", k8s_pod_name=~\"$pod\"})",
+          "expr": "max by (status) (dispatch_in_flight{k8s_namespace_name=\"oppenheimer\", service_name=\"location\", k8s_pod_name=~\"$pod\"})",
           "legendFormat": "{{status}}",
           "refId": "A",
           "range": true,
