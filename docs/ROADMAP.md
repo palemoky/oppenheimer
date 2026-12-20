@@ -12,9 +12,9 @@
 | 5 | eBPF（可选）：内核视角的可观测与排查 | Ubuntu | [phase-5-ebpf.md](plan/phase-5-ebpf.md) | ⬜ |
 | 6 | 诊断 Agent 的评测与完善 | Mac mini | [phase-6-agent.md](plan/phase-6-agent.md) | 🟡 6a 做完（主人抽查判分器推后）；6b 的 R1 到 R3 做完，最终配置定了，留出集 2026-12-19 跑完（O 18/24，基线 11/24）；线上的 Agent 12-19 换成了最终配置；6c 的 MCP server 12-19 做完并部署；模型分层、多 Agent 对比、带确认的处置没做 |
 | 7 | 推荐（可选）：7a 入门（多路召回、排序、兜底），7b 按需深入 | 集群 | [phase-7-recommendation.md](plan/phase-7-recommendation.md) | ⬜ |
-| 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | 🟡 8a 在做：设计 2026-12-19 确认（ADR-0066），接口定义、gateway、券服务本身做完；order 还没接 |
+| 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | 🟡 8a 做完并部署（2026-12-19，单券的整条链路和对账；只剩领券的 Redis 预筛，留到压测之后）；8b 做完三项并都部署了：多券叠加与最优券（12-20，ADR-0067）、部分退款的分摊（12-20，ADR-0068）、过期任务和到期提醒（12-20，ADR-0069）；8b 还剩用户券表的分片、抢券压测与故障实验、视压测结果做领券第二版 |
 | 9 | 风控 | 集群 | [phase-9-risk.md](plan/phase-9-risk.md) | ⬜ |
-| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | 🟡 10a 做完并合进 `main`；10b 进行中（和 6a 并行，分支 `phase-10b`） |
+| 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | 🟡 10a、10b 的代码都做完并合进 `main`（10b 是 2026-12-03 的 PR #30，本机 e2e 跑通）；还剩上集群、压测与故障实验、可选的批量匹配。2026-12-20 起作为并行线接着做 |
 | 11 | Rust 优化（可选） | 集群 | [phase-11-rust.md](plan/phase-11-rust.md) | ⬜ |
 
 ## 顺序说明
