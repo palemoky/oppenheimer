@@ -87,6 +87,26 @@
     - 告警规则和 exporter 下发了（`monitoring.sh exporters` 把 `mysqld-exporter` 也重新 apply 了一遍，没有看它有没有重启）；`redis_up{cluster="redis-geo"}` 是 1，location 的指标在报。上线前后在响的都只有 Watchdog。
     - 上线后的 requests：`k3s-agent-1` CPU 5275m（70%）、内存 12032Mi（90%）；`k3s-agent-2` 5225m（69%）、11888Mi（**97%**）；`k3s-server` 2155m、7452Mi（63%）。
     - **没有做的**：和基线对延迟的那一轮稳态压测（要发压，等主人定）；收货坐标会不会进入口和网格的访问日志；集群上的 e2e。
+  - **上线后和基线对延迟（2026-12-20 登记，主人当天同意发压）**：`make chaos-steady` 的那条稳态（k6 `mixed`，570 请求/秒，不带配送），跑 25 分钟，SKU 14327 到 14346（各 2 万件）。对照是 12-19 留出集期间同一条稳态在 Prometheus 里的数（gateway 各路由 5 分钟窗口的 p50、p99，取各窗口的中位数，故障注入的窗口占少数）。本机 compose 不停（另一个会话共用），所以这不是正式的一轮，只看“不带配送的订单延迟有没有变”。
+    - **结果（10:33:31 到 10:58:37 UTC，855001 个请求，570.0 请求/秒，没有丢迭代）：延迟和基线持平，不带配送的订单没有变慢。** gateway 自己量的各路由延迟（毫秒；本次取 10:38 到 10:58，基线取 12-19 01:00 到 04:30 UTC，都是各 5 分钟窗口的中位数）：
+
+      | 路由 | 基线 p50 / p99 | 本次 p50 / p99 |
+      |---|---|---|
+      | `POST /orders` | 6.9 / 32.6 | 6.8 / 31.3 |
+      | `POST /orders/:id/pay` | 76.3 / 198.2 | 64.1 / 197.3 |
+      | `POST /orders/:id/cancel` | 92.2 / 197.6 | 87.1 / 197.6 |
+      | `GET /orders/:id` | 5.6 / 18.1 | 5.5 / 17.4 |
+      | `GET /orders` | 4.0 / 19.0 | 4.0 / 19.4 |
+      | `GET /skus/:id/stock` | 3.2 / 14.0 | 3.1 / 10.0 |
+      | `GET /merchants/:id/orders` | 3.5 / 11.8 | 3.5 / 10.0 |
+
+      支付和取消的 p99 贴着 200 毫秒是直方图的桶边界，看不出差别。k6 这一侧下单 p99 24.5 毫秒，两条阈值都过。
+    - 探针 28 分钟里 1680 次全部成功；压测前后在响的告警都只有 Watchdog。
+    - **10 个 503，都在下单上**：10:37:12 到 10:37:15 UTC 有 9 个 `ORDER_SHARD_UNAVAILABLE`，10:45:32 有 1 个 `STOCK_GATE_UNAVAILABLE`，占全部请求的 0.001%。那几秒 order 的日志里没有告警级别的条目，熔断器没有状态转换。**没有查出原因**；基线那 3 个半小时里这两个码也有（14810 和 23 次），但那段时间有故障注入，不能当作平时就有的证据。
+    - 约 3 成请求是 429，是 gateway 按地址的限流，和基线一样（PROGRESS 里记的常态）。
+    - **第一次起压只跑了 40 秒就被误停**（10:32:32 UTC 起；等它结束的脚本读错了 pid 文件名，立刻返回，接着执行的 `chaos-steady.sh stop` 把它停了）。重起时用的是同一批 SKU，那 40 秒受理了约 1700 单。pid 文件是 `tmp/chaos-steady/k6.pid`。
+    - SKU 14327 到 14346 用掉了，**下次从 14347 起**。
+    - **同一天把 `strimzi-cluster-operator` 挪到了 `k3s-server`**（主人同意；`middleware.sh` 里给 chart 加了“优先放控制面节点”的 affinity，只升级了 operator 的 release 到 revision 5，三个 broker 没有重启，`Kafka` 是 Ready）。`k3s-agent-2` 的内存 requests 从 97% 到 93%（空约 740Mi）。六个服务加 location 各一个替身要约 990Mi，`k3s-agent-1` 不在时仍然差约 250Mi。
 - [ ] 压测：附近查询的读压测、位置上报的写压测、高峰期派单（量占用冲突率和平均派单距离，作为批量匹配的基线）；故障实验：位置索引所在的 Redis 不可用、派单进行中杀掉服务（先在本文件登记）
 - [ ] 可选：批量匹配（看贪心的基线再定）
 
@@ -207,9 +227,10 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 **2026-12-20 10:20 UTC（并行线，在 Mac mini 上，工作树 `.claude/worktrees/phase-10b-cluster`，分支 `worktree-phase-10b-cluster`）**
 
 - 做了：location 上了集群并冒烟通过（清单、步骤、结果、回退都在上面“上集群”那一项下面，已勾）。**改动都没有提交**，主人说提交再提交；合进 `main` 之前集群上跑的配置只在这个工作树里有。
+- 之后（到 11:00 UTC）：提交、开了 PR #41（CI 39 项全过）；`strimzi-cluster-operator` 挪到了 `k3s-server`；跑了一轮稳态压测和基线对延迟，持平（都记在“压测”那一项下面）。
 - **下一步**：①看 11:07 UTC 那次 `recon-hourly`（第一次带 `dispatch`）成没成功；②压测那一项动工前先细化并登记：集群的 `location_db` 按压测的规模重灌（灌完重启 location）、`scripts/cluster/k6.sh` 加 `rider` 场景、入口对骑手路由的 404 在压测时怎么放开、入口对客户端自己写的 `X-Forwarded-For` 是追加还是覆盖；发压之前问主人，并和阶段 8 的会话错开。
-- **等主人定的**：上线后要不要发压和基线对一轮延迟（设计 10b 第 7 节）；`k3s-agent-2` 的内存 requests 到了 97%，一个节点不在时替身放不下的事要不要处理（比如把 `strimzi-cluster-operator` 挪到 `k3s-server`）。
-- **`docs/PROGRESS.md` 的“集群现在”这条线不改，主线合并时要补的**：镜像多 location `4452d97-p4`（退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（迁移到 `00002`，备份带上了它），revision 39；命名空间 `redis` 多一个 `redis-geo`（Deployment，在 `k3s-server`）；网格里多 location 的路由、两条并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；库里有冒烟留下的 8 家门店、16 名骑手、一条已送达的派单和用户 88000004 的一笔已支付订单；**SKU 14326 用掉了，下次从 14327 起**。
+- **等主人定的**：`k3s-agent-1` 不在时 `k3s-agent-2` 的内存仍然差约 250Mi，要不要再处理。
+- **`docs/PROGRESS.md` 的“集群现在”这条线不改，主线合并时要补的**：镜像多 location `4452d97-p4`（退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（迁移到 `00002`，备份带上了它），revision 39；命名空间 `redis` 多一个 `redis-geo`（Deployment，在 `k3s-server`）；网格里多 location 的路由、两条并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；库里有冒烟留下的 8 家门店、16 名骑手、一条已送达的派单和用户 88000004 的一笔已支付订单；**SKU 用到了 14346，下次从 14347 起**；`strimzi-cluster-operator` 在 `k3s-server` 上（release revision 5）。
 - 知道的小毛病：gateway 滚动后入口那一分钟的 503（见上）；zsh 里循环变量别叫 `path`（它绑着 `PATH`，循环里所有命令都找不到）。
 
 **2026-12-20：从这一天起阶段 10 的收尾（上集群、压测）是并行线，和阶段 8 的会话同时进行。**这条线的断点写在本节最上面，不改 `docs/PROGRESS.md` 的“上次做到哪”；并行的四条约定（各用一个检出、同一时刻只有一个会话动集群或发压、本机 compose 共用、共享的代码先在一边合进 `main`）在 `docs/PROGRESS.md`“当前状态”的“并行线”。接手时先核对两个工作节点的内存余量，上集群之前登记并问主人。

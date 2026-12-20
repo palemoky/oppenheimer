@@ -427,6 +427,11 @@ cmd_kafka_topics() {
   kafka_topic_partitions
 }
 
+# Operator 优先放到 k3s-server（2026-12-20）：它的 384Mi 原来落在 k3s-agent-2 上，那个节点的内存 requests 到了 97%，
+# 另一个工作节点不在时业务服务的替身放不下（ADR-0061 的算法；docs/plan/phase-10-lbs.md “上集群”一项的余量表）。
+# Operator 只做调和，不在数据路径上，放哪个节点都行。用“优先”不是“必须”：k3s-server 不在时它照样能起来。
+STRIMZI_OPERATOR_AFFINITY='{"nodeAffinity":{"preferredDuringSchedulingIgnoredDuringExecution":[{"weight":100,"preference":{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]}}]}}'
+
 cmd_kafka() {
   echo "==> kafka (namespace kafka): strimzi $STRIMZI_VERSION"
   ensure_namespace kafka
@@ -438,6 +443,7 @@ cmd_kafka() {
   helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator \
     --version "$STRIMZI_VERSION" -n kafka \
     --set-json 'extraEnvs=[{"name":"KUBERNETES_SERVICE_DNS_DOMAIN","value":"cluster.local"}]' \
+    --set-json "affinity=$STRIMZI_OPERATOR_AFFINITY" \
     --wait --timeout 10m >/dev/null
   # 先提交指标规则的 ConfigMap：kafka.yaml 里 Kafka 的 metricsConfig 引用它，不存在的话 broker 起不来。
   # 第一次带 metricsConfig 提交时，Strimzi 会滚动重启 broker（一次一个，等 Ready 再下一个）。
