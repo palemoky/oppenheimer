@@ -259,7 +259,21 @@
     - 脚本：`make up-core` 建 `coupon_db_0`、`coupon_db_1`；`run-local.sh`、`e2e.sh`、`recon.sh` 传分片库的 DSN；e2e 调 coupon 子命令时带 `MYSQL_SHARD_DSNS`。
     - 集群：`deploy/cluster/services/coupon.yaml`（及 e2e、loadtest-empty 两份）加 `MYSQL_SHARD_DSNS`；`mysql-main.yaml` 的库清单加两个库（建库、授权、备份都读这份清单）；`recon-daily` 加 `COUPON_SHARD_DSNS`；`e2e-lib.sh` 的库清单。
     - 验证：全仓库 `make lint`、`make test`（分两段，见 PROGRESS）、本机 `make e2e`；用 e2e 留下的数据跑 recon 的 `coupon`、`refund` 两对和计数核对，差异 0。
-  - [ ] 部署到集群（停写一两分钟，**登记后先问主人**）
+  - [ ] 部署到集群（停写一两分钟；主人 2026-12-20 说“可以部署到集群”）
+    - **登记**（2026-12-20）。动 coupon 一个服务、`mysql-main` 的 release（只加两个库）、两个对账 CronJob、告警规则。阶段 10 的会话已经跑完，不在动集群。
+    - **动之前只读地看过的**（13:55 UTC 前后）：三个节点 Ready；coupon 是 `c358108-p4`、2/2，没有自动伸缩；`coupon_db` 迁移到 4，`user_coupon` 10 行、`user_batch_claim` 7、`coupon_lock` 14、`coupon_lock_item` 12、`coupon_refund` 4、`coupon_flow` 41，`outbox` 是空的；四个批次的 `claimed` 和券的张数一致（6、2、1、1）；券号、带用户的锁定记录的订单号的基因都和用户一致。`mysql-main` 新 values 渲染出来和线上的 release 只差库清单（备份的 CronJob 和建库的 hook），StatefulSet 不变，不会重启。
+    - **次序**（每一步做完核对再做下一步）：
+      1. 构建并推送 coupon、recon 的镜像（分支 `phase-8b-sharding` 的提交，带 `GO_TAGS=faults`，和现在一样不挂启动开关的 Secret）。
+      2. `helm upgrade mysql-main`（只这一个 release，不跑 `middleware.sh mysql`：它会把三个 release 都过一遍）。hook 建 `coupon_db_0`、`coupon_db_1` 并给 `app` 授权。核对两个库在、`app` 有权限、主从复制正常。
+      3. `kubectl -n oppenheimer scale deploy/coupon --replicas=0`，等 Pod 都没了。**停写从这里开始**：领券和“我的券”答 503，带券的订单明确失败，核销、释放、退款的事件留在 Kafka 里。探针的订单不带券，不受影响。
+      4. 跑一次性的 Job（`deploy/cluster/coupon/migrate-shards-job.yaml`，新镜像）：新版本的迁移、搬数据、核对、旧表改名。看它打印的 JSON：行数要等于上面看到的，四个批次是 6、2、1、1，没有 `claimed_mismatch`。
+      5. `render` 和线上的 release 比（应该只差镜像 tag 和 `MYSQL_SHARD_DSNS`），`IMAGE_TAG=<新 tag> scripts/cluster/services.sh deploy coupon`。**停写到两个新 Pod 就绪为止。**
+      6. 核对：两个 Pod 的日志没有错误；两个分片库的 `shard_meta`；全局库的旧表都是 `moved_*`；从库上也一样；`coupon.events` 的中继在两个分片库上各有一个；告警只有 Watchdog。
+      7. `RECON_IMAGE_TAG=<新 tag> scripts/cluster/services.sh recon-cron`（旧的 recon 读的是已经改名的表，今晚 21:30 UTC 的 `recon-daily` 之前必须换）；手工跑一次 `recon-daily`，差异应该是 0。
+      8. 下发告警规则（`monitoring.sh rules`），在 Prometheus 里核对 `coupon_expire_db_runs_total{db}` 的名字。
+      9. 冒烟：88000003 领一张新批次的券（看它落在 slot 3、`coupon_db_1`，全局的 `allocated` 和 slot 配额跟着变）；“我的券”里旧的券都在；用一张旧券下单、支付（核销）；再下一单取消（释放）。
+    - **回退**：第 4 步改名之前，把 coupon 缩回 2 个副本（旧镜像）即可，新建的库和表留着。改名之后、新版本没写过数据时：把七张表从 `moved_*` 改回去，起旧版本。新版本写过数据之后不退，往前修。
+    - **这次不做**：集群上的 e2e、压测（下一项）；`recon-changes` 等三个常驻的 recon Deployment 不换（不读券）。
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
 - [ ] 视压测结果做领券第二版（以 Redis 为准、异步落库），和第一版以及库存闸门的做法比
 

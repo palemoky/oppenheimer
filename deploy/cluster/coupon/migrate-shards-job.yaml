@@ -1,0 +1,61 @@
+# 一次性的 Job：把 coupon_db 里用户的券搬进两个分片库（设计文档 8b（四）第 7 节，ADR-0070）。
+#
+# 只在“单库版本升级到分片版本”那一次用，步骤在 docs/plan/phase-8-coupon.md 8b 第四项的部署登记里：
+#   1. mysql-main 上已经有 coupon_db_0、coupon_db_1（deploy/cluster/mysql/mysql-main.yaml 的 databases，建库和授权是 chart 的 hook）。
+#   2. coupon 缩到 0 个副本（旧版本不能在搬的时候写旧表）。
+#   3. sed "s|__IMAGE__|<仓库>/oppenheimer/coupon:<新版本的 tag>|" 本文件 | kubectl -n oppenheimer apply -f -
+#      它先跑新版本的迁移（全局库 00005、00006，分片库建表、写 shard_meta），再搬数据、核对、把旧表改名成 moved_*。
+#      分片库不空时拒绝（上一次停在半路）：确认之后在 args 里加 -truncate 重跑。已经搬过时什么都不做。
+#   4. 看日志里打印的 JSON（每张表搬了几行、每个批次的张数），再部署新版本的 coupon。
+#
+# 不重试（backoffLimit 0）：失败了要人看过再决定，不能自己再来一遍。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: coupon-migrate-shards
+  labels:
+    app.kubernetes.io/name: coupon-migrate-shards
+    app.kubernetes.io/part-of: oppenheimer
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  # 留一天给人看日志，之后自己删掉。
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: coupon-migrate-shards
+        app.kubernetes.io/part-of: oppenheimer
+      annotations:
+        # 不进网格：只连 MySQL。
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "__IMAGE__"
+          imagePullPolicy: IfNotPresent
+          # 镜像的 ENTRYPOINT 是服务本身；子命令要用 command 覆盖。distroless 没有 shell。
+          command: ["/app/coupon"]
+          args: ["migrate-shards"]
+          env:
+            # 密码来自 Secret oppenheimer-mysql（services.sh deploy 复制来的，app 账号）。$(VAR) 由 Kubernetes 展开，密码要写在前面。
+            - {name: MYSQL_MAIN_PASSWORD, valueFrom: {secretKeyRef: {name: oppenheimer-mysql, key: main-app-password}}}
+            # 和 deploy/cluster/services/coupon.yaml 的两条一致。
+            - {name: MYSQL_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db"}
+            - {name: MYSQL_SHARD_DSNS, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_1"}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
