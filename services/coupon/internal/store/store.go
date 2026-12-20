@@ -10,9 +10,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
+	"github.com/palemoky/oppenheimer/pkg/outbox"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
 )
 
@@ -106,6 +108,8 @@ type UserCoupon struct {
 	ValidUntil time.Time
 	ClaimKey   string
 	ClaimedAt  time.Time
+	// RemindAt 是该提醒“快到期了”的时刻，零值表示不提醒。只在插入时用，读出来的券不带它。
+	RemindAt time.Time
 }
 
 // LineDiscount 是一行商品分摊到的优惠。
@@ -481,9 +485,10 @@ func (t *Tx) IncBatchClaimed(ctx context.Context, batchID int64) (ok bool, err e
 // InsertUserCoupon 插入一张券。撞上领取的幂等键（同一用户、同一个键已经领过）时 inserted 为 false。
 func (t *Tx) InsertUserCoupon(ctx context.Context, c UserCoupon) (inserted bool, err error) {
 	_, err = t.tx.ExecContext(ctx, `
-		INSERT INTO user_coupon (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.UserID, c.BatchID, c.TemplateID, c.Status, c.ValidFrom, c.ValidUntil, c.ClaimKey, c.ClaimedAt)
+		INSERT INTO user_coupon (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key, created_at, remind_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.UserID, c.BatchID, c.TemplateID, c.Status, c.ValidFrom, c.ValidUntil, c.ClaimKey, c.ClaimedAt,
+		sql.Null[time.Time]{V: c.RemindAt, Valid: !c.RemindAt.IsZero()})
 	if mysqlx.IsDuplicateKey(err) {
 		return false, nil
 	}
@@ -699,4 +704,284 @@ func (t *Tx) InsertRefundShare(ctx context.Context, orderID int64, r RefundShare
 		return fmt.Errorf("insert coupon refund %d of coupon %d on sku %d: %w", r.RefundID, r.UserCouponID, r.SKUID, err)
 	}
 	return nil
+}
+
+// ---------- 过期（设计文档 8b（三），ADR-0069） ----------
+
+// ExpiryCandidate 是一张“还标着 AVAILABLE、已经过了有效期”的券。
+type ExpiryCandidate struct {
+	ID         int64
+	UserID     int64
+	ValidUntil time.Time
+}
+
+// ErrExpirerRunning 表示已经有一个实例拿着过期任务的互斥锁。
+var ErrExpirerRunning = errors.New("store: another expirer is running")
+
+// LockExpirer 取后台任务（过期、到期提醒）的互斥锁，拿不到时立即返回 ErrExpirerRunning，不等待。用完调用 release。
+//
+// 用的是 MySQL 的 GET_LOCK（和订单的归档任务同一个做法）：锁属于会话，这里占住一条连接直到 release；
+// 进程崩溃时连接断开，锁自动释放。锁名带库名，同一个实例上的几套环境互不影响。
+// 这把锁只是省得两个实例做同样的事，过期的正确性不靠它：每一批都在行锁下面重新核对条件。
+func (s *Store) LockExpirer(ctx context.Context) (release func(), err error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("expirer lock: %w", err)
+	}
+	var got sql.Null[int64]
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(CONCAT('coupon-expirer:', DATABASE()), 0)").Scan(&got); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("expirer lock: %w", err)
+	}
+	if got.V != 1 {
+		_ = conn.Close()
+		return nil, ErrExpirerRunning
+	}
+	return func() {
+		// ctx 可能已经取消（进程在退出）；用独立的短时限释放。失败也无妨，连接关闭时锁随之释放。
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(rctx, "DO RELEASE_LOCK(CONCAT('coupon-expirer:', DATABASE()))")
+		_ = conn.Close()
+	}, nil
+}
+
+// ListExpiryCandidates 不加锁地找出在 now 已经过了有效期、还标着 AVAILABLE 的券，按到期时间从早到晚，最多 limit 张。
+//
+// 读到的只是候选：到真正去改的时候它可能已经被别的实例处理了。改之前要在行锁下面重新核对（Tx.ExpirableForUpdate）。
+// 固定走 (status, valid_until) 的索引：条件正好是它的前缀范围，读的行数就是候选的张数。
+func (s *Store) ListExpiryCandidates(ctx context.Context, now time.Time, limit int) ([]ExpiryCandidate, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_coupon_id, user_id, valid_until FROM user_coupon FORCE INDEX (idx_user_coupon_expiry)
+		 WHERE status = ? AND valid_until <= ?
+		 ORDER BY valid_until, user_coupon_id LIMIT ?`, CouponAvailable, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list expiry candidates: %w", err)
+	}
+	defer rows.Close()
+	var out []ExpiryCandidate
+	for rows.Next() {
+		var c ExpiryCandidate
+		if err := rows.Scan(&c.ID, &c.UserID, &c.ValidUntil); err != nil {
+			return nil, fmt.Errorf("scan expiry candidate: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list expiry candidates: %w", err)
+	}
+	return out, nil
+}
+
+// ExpirableForUpdate 对 ids 里的券加排他锁，返回其中在 now 仍然“标着 AVAILABLE、已过有效期”的，按券号从小到大。
+//
+// 走主键、按券号从小到大加锁：和 Lock 锁几张券的次序一样（ADR-0067），过期任务和下单之间不会各拿一张等另一张。
+// ids 里不再符合条件的券也会被锁到事务结束（可重复读下扫到的行都留着锁），事务很短，无妨。
+func (t *Tx) ExpirableForUpdate(ctx context.Context, ids []int64, now time.Time) ([]ExpiryCandidate, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(ids)+2)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, CouponAvailable, now)
+	// 拼进语句的只有问号，个数是券的张数；值都走参数。
+	//nolint:gosec // 拼进去的只有问号
+	query := `
+		SELECT user_coupon_id, user_id, valid_until FROM user_coupon
+		 WHERE user_coupon_id IN (` + placeholders(len(ids)) + `) AND status = ? AND valid_until <= ?
+		 ORDER BY user_coupon_id FOR UPDATE`
+	rows, err := t.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select expirable coupons for update: %w", err)
+	}
+	defer rows.Close()
+	var out []ExpiryCandidate
+	for rows.Next() {
+		var c ExpiryCandidate
+		if err := rows.Scan(&c.ID, &c.UserID, &c.ValidUntil); err != nil {
+			return nil, fmt.Errorf("scan expirable coupon: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select expirable coupons for update: %w", err)
+	}
+	return out, nil
+}
+
+// ExpireCoupons 把 coupons 从 AVAILABLE 改成 EXPIRED，并给每张追加一条“过期”的流水。
+// 顺手清掉 remind_at：过期的券不用再提醒，免得提醒的扫描再碰它一次。
+// 调用方已经用 ExpirableForUpdate 锁住了它们；改到的行数和张数不一样时返回错误，事务应当回滚。
+func (t *Tx) ExpireCoupons(ctx context.Context, coupons []ExpiryCandidate, at time.Time) error {
+	if len(coupons) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(coupons)+2)
+	args = append(args, CouponExpired)
+	for _, c := range coupons {
+		args = append(args, c.ID)
+	}
+	args = append(args, CouponAvailable)
+	// 拼进语句的只有问号（下面的流水也是），值都走参数。
+	//nolint:gosec // 拼进去的只有问号
+	update := `
+		UPDATE user_coupon SET status = ?, remind_at = NULL, version = version + 1
+		 WHERE user_coupon_id IN (` + placeholders(len(coupons)) + `) AND status = ?`
+	res, err := t.tx.ExecContext(ctx, update, args...)
+	if err != nil {
+		return fmt.Errorf("expire coupons: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("expire coupons: rows affected: %w", err)
+	}
+	if n != int64(len(coupons)) {
+		return fmt.Errorf("expire coupons: %d rows changed, want %d", n, len(coupons))
+	}
+
+	flow := make([]any, 0, len(coupons)*4)
+	for _, c := range coupons {
+		flow = append(flow, c.ID, c.UserID, FlowExpire, at)
+	}
+	//nolint:gosec // 拼进去的只有问号
+	insert := `INSERT INTO coupon_flow (user_coupon_id, user_id, action, created_at) VALUES ` +
+		strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?),", len(coupons)), ",")
+	if _, err := t.tx.ExecContext(ctx, insert, flow...); err != nil {
+		return fmt.Errorf("insert expire flows: %w", err)
+	}
+	return nil
+}
+
+// placeholders 返回 n 个用逗号隔开的问号。
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// ---------- 到期提醒（设计文档 8b（三）第 4 节，ADR-0069） ----------
+
+// DueReminder 是一张到了提醒时间的券。
+type DueReminder struct {
+	ID         int64
+	Status     CouponStatus
+	ValidUntil time.Time
+}
+
+// ListRemindUsers 不加锁地找出在 now 有券该提醒的用户，按最早的提醒时间从早到晚，去掉重复。
+// 最多看 limit 行；seen 是看到的行数（不足 limit 说明没有更多了）。只读 (remind_at, user_id) 的索引。
+func (s *Store) ListRemindUsers(ctx context.Context, now time.Time, limit int) (users []int64, seen int, err error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id FROM user_coupon FORCE INDEX (idx_user_coupon_remind)
+		 WHERE remind_at <= ? ORDER BY remind_at LIMIT ?`, now, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list users to remind: %w", err)
+	}
+	defer rows.Close()
+	dup := make(map[int64]struct{})
+	for rows.Next() {
+		var u int64
+		if err := rows.Scan(&u); err != nil {
+			return nil, 0, fmt.Errorf("scan user to remind: %w", err)
+		}
+		seen++
+		if _, ok := dup[u]; !ok {
+			dup[u] = struct{}{}
+			users = append(users, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list users to remind: %w", err)
+	}
+	return users, seen, nil
+}
+
+// ListDueReminders 不加锁地读一个用户在 now 到了提醒时间的券的券号，从小到大。
+// 读到的只是候选，处理之前要在行锁下面重新核对（Tx.DueRemindersForUpdate）。
+func (s *Store) ListDueReminders(ctx context.Context, userID int64, now time.Time) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_coupon_id FROM user_coupon
+		 WHERE user_id = ? AND remind_at <= ? ORDER BY user_coupon_id`, userID, now)
+	if err != nil {
+		return nil, fmt.Errorf("list due reminders of user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan due reminder of user %d: %w", userID, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list due reminders of user %d: %w", userID, err)
+	}
+	return out, nil
+}
+
+// DueRemindersForUpdate 对 ids 里的券加排他锁，返回其中在 now 仍然到了提醒时间、还没处理的，按券号从小到大。
+// 和 ExpirableForUpdate 一样走主键、按券号加锁。
+func (t *Tx) DueRemindersForUpdate(ctx context.Context, userID int64, ids []int64, now time.Time) ([]DueReminder, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(ids)+2)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, userID, now)
+	//nolint:gosec // 拼进去的只有问号
+	query := `
+		SELECT user_coupon_id, status, valid_until FROM user_coupon
+		 WHERE user_coupon_id IN (` + placeholders(len(ids)) + `) AND user_id = ? AND remind_at <= ?
+		 ORDER BY user_coupon_id FOR UPDATE`
+	rows, err := t.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select due reminders of user %d for update: %w", userID, err)
+	}
+	defer rows.Close()
+	var out []DueReminder
+	for rows.Next() {
+		var d DueReminder
+		if err := rows.Scan(&d.ID, &d.Status, &d.ValidUntil); err != nil {
+			return nil, fmt.Errorf("scan due reminder of user %d: %w", userID, err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select due reminders of user %d for update: %w", userID, err)
+	}
+	return out, nil
+}
+
+// ClearReminders 把这些券标成“提醒这件事处理过了”（remind_at 置 NULL）。调用方已经用 DueRemindersForUpdate 锁住了它们；
+// 改到的行数和张数不一样时返回错误，事务应当回滚。不动 version：券的状态没有变。
+func (t *Tx) ClearReminders(ctx context.Context, due []DueReminder) error {
+	if len(due) == 0 {
+		return nil
+	}
+	args := make([]any, len(due))
+	for i, d := range due {
+		args[i] = d.ID
+	}
+	//nolint:gosec // 拼进去的只有问号
+	update := `UPDATE user_coupon SET remind_at = NULL WHERE user_coupon_id IN (` + placeholders(len(due)) + `) AND remind_at IS NOT NULL`
+	res, err := t.tx.ExecContext(ctx, update, args...)
+	if err != nil {
+		return fmt.Errorf("clear reminders: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("clear reminders: rows affected: %w", err)
+	}
+	if n != int64(len(due)) {
+		return fmt.Errorf("clear reminders: %d rows changed, want %d", n, len(due))
+	}
+	return nil
+}
+
+// AddOutbox 在这个事务里写一条待发布的消息（pkg/outbox）。
+func (t *Tx) AddOutbox(ctx context.Context, msg outbox.Message) error {
+	return outbox.Add(ctx, t.tx, msg)
 }

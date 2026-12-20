@@ -207,3 +207,32 @@ func UnmarshalDispatchEvent(value []byte) (*eventv1.DispatchEvent, error) {
 	}
 	return ev, nil
 }
+
+// TopicCouponEvents 是券服务发出的事件（到期提醒），key 是用户号。现在没有消费者。
+const TopicCouponEvents = "coupon.events"
+
+// UserKey 是按用户分区的消息的 key：用户号的十进制字符串。
+func UserKey(userID int64) []byte {
+	return strconv.AppendInt(nil, userID, 10)
+}
+
+// MarshalCouponEvent 把券的事件编码成消息的 key 和 value。
+func MarshalCouponEvent(ev *eventv1.CouponEvent) (key, value []byte, err error) {
+	if ev.GetUserId() <= 0 {
+		return nil, nil, errors.New("eventx: coupon event without user_id")
+	}
+	value, err = proto.Marshal(ev)
+	if err != nil {
+		return nil, nil, fmt.Errorf("eventx: marshal coupon event: %w", err)
+	}
+	return UserKey(ev.GetUserId()), value, nil
+}
+
+// UnmarshalCouponEvent 解码 coupon.events 的消息。
+func UnmarshalCouponEvent(value []byte) (*eventv1.CouponEvent, error) {
+	ev := &eventv1.CouponEvent{}
+	if err := proto.Unmarshal(value, ev); err != nil {
+		return nil, fmt.Errorf("eventx: unmarshal coupon event: %w", err)
+	}
+	return ev, nil
+}

@@ -590,6 +590,37 @@ spec:
             summary: "最近 5 分钟有 {{ $value | humanize }} 笔支付成功，没有一个订单变成已支付"
             description: "用户付了钱而订单停在待支付。支付结果到订单的链路断了：payment 的 outbox 发不出去、payment.events 不可用，或者 order 的 payment.events 消费者停了。下单 15 分钟后关单任务会把这些订单关掉并触发退款；这条在断了约 7 分钟时响，最早的一批订单离关单还有几分钟。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/outbox.md
+        # coupon 的过期任务（8b，ADR-0069）。它只把库里的状态落实：券能不能用是读的时候按有效期判断的，停了不影响下单和用券，
+        # 所以是 warning。lag 是每一轮开始时最早该过期而没过期的券已经超期的秒数；没轮到的实例（互斥锁在别的实例手里）记 0，
+        # 所以对实例取 max。查询失败的那一轮不记 lag，它停在上一次的值上，任务坏了由下面那条看 error 的轮数。
+        # 同一时刻到期的券很多时 lag 会先升后降（分批消化），所以 for 10 分钟，阈值 15 分钟（一轮是 1 分钟）。
+        - alert: CouponExpireStalled
+          expr: |
+            max by (service_name) (coupon_expire_lag{k8s_namespace_name="oppenheimer"}) > 900
+          for: 10m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "{{ $labels.service_name }} 有券已经过了有效期 {{ $value | humanizeDuration }} 还没被标成已过期"
+            description: "过期任务落后了。不影响下单和用券（券能不能用是读的时候按有效期判断的），只是库里的状态还是可用，依赖这个状态的统计和到期提醒会不准。看过期任务有没有在跑、库是否可用、互斥锁是不是被一个卡住的连接占着。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-expire.md
+        # 10 分钟里没有一轮成功。出错、互斥锁一直被别的连接占着（每个实例都是 skipped，lag 也都记 0，上面那条看不出来）、
+        # 开关被关掉（一轮都不记）都算。两个副本正常时每一轮一个 ok、一个 skipped，合起来看有 ok 就不响。
+        # 左边要求这个服务有轮数的序列：coupon 整个不在时不响，那是 ServiceMetricsMissing 的事。
+        - alert: CouponExpireFailing
+          expr: |
+            sum by (service_name) (increase(coupon_expire_rounds_total{k8s_namespace_name="oppenheimer"}[10m])) >= 0
+            unless
+            sum by (service_name) (increase(coupon_expire_rounds_total{k8s_namespace_name="oppenheimer",result="ok"}[10m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "{{ $labels.service_name }} 的过期任务 10 分钟里没有一轮成功（一共跑了 {{ $value | printf \"%.0f\" }} 轮）"
+            description: "过期任务没有在正常干活：连续出错、互斥锁一直被占着（每一轮都是 skipped）、或者开关 coupon_expire 被关掉。不影响下单和用券（券能不能用是读的时候按有效期判断的），只是库里的状态落后。看 coupon 日志里的 coupon-expirer。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-expire.md
         # 支付单从创建到出结果的时间。模拟的支付渠道是秒级的；p99 到 60 秒说明处理支付单的进程跟不上（round-1）。
         # 支付的时限是 15 分钟，到了时限订单会被关掉。
         - alert: PaymentResultSlow

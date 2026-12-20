@@ -4,6 +4,37 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 07:30 UTC 写的（PR #38 合并、过期处理本机写完没有提交）
+
+**写于 2026-12-20 约 07:30 UTC。**主人说了“合并 PR #38，过期处理六件事都按建议”。**PR #38 合并了；8b 第三项（券过期处理）在本机写完了，全部在 `phase-8b-expiry` 的工作区里，没有提交、没有推送，集群没有动。**
+
+- **做了什么**（[设计 8b（三）](design/8b-coupon-expiry.md)，[ADR-0069](adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)）：过期任务（`ExpireRound`，先不加锁找候选、再按券号加锁核对）；到期提醒（`remind_at` 列、`RemindRound`、`event.v1` 的 `CouponEvent` 经本地消息表发到 `coupon.events`）；迁移 `00004`；coupon 进程里的循环、两个开关、Kafka 生产者和中继；`coupon expire` 子命令。细节在[计划文件](plan/phase-8-coupon.md) 8b 第三项下面，和设计初稿不一样的七处在设计第 10 节。
+- **验证**：`make lint` 全仓库 0 问题；coupon、api、recon 模块的 `make test` 通过；`make e2e` 通过（含新的 `TestCouponExpires`）。**没有跑的**：其余模块的 `make test`（这次只给 `event.v1` 加了消息，没有改它们）、`make test-faults`。提交前要跑全。
+- **告警、看板、runbook** 也做了（两条 warning 告警、看板三个面板、`docs/runbooks/coupon-expire.md`），`make rules-test` 通过。**指标在 Prometheus 里的名字是按约定推的，部署后要核对**；runbook 里手工跑 `/app/coupon expire` 的命令没有在集群上跑过。
+- **本机现在**：compose 起着；七个服务没有在跑。order 的测试本机仍然慢（818 秒），旧测试库不是原因（见“阻塞项”第一条）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 07:10 UTC 写的（PR #38 的 CI 通过、过期处理的设计草稿）
+
+**写于 2026-12-20 约 07:10 UTC。**这次会话没有动代码、没有动集群、没有提交。**8b 第三项（券过期处理）的设计草稿写了，等主人定；PR #38 的 CI 全部通过，等主人说合不合并。**
+
+- **PR #38**：CI 全部通过（`faults` 6 分 43 秒，order 的测试 job 6 分 19 秒），可以合并（没有冲突）。集群上跑的就是这个分支的 `27a2035-p4`。
+- **过期处理的设计**（[设计 8b（三）](design/8b-coupon-expiry.md)，草稿）：能不能用仍然读时判断，任务只把 `AVAILABLE` 落成 `EXPIRED`；任务在券服务进程里，先不加锁找候选、再按券号加锁核对；提醒用 `remind_at` 列加扫表，按用户合并成一条事件经本地消息表发出。第 8 节有六件事等主人定。
+- **工作区里没有提交的**（都是文档，在 `phase-8b-refund` 上）：`docs/design/8b-coupon-expiry.md`、计划文件、本文件、`progress/phase-8.md`。PR #38 合并之后开新分支再提交更干净。
+- **本机现在**：compose 起着；七个服务没有在跑。旧测试库删掉之后重新量了 order 的测试：`internal/service` 包仍然是 818 秒（见“阻塞项”第一条），跑完没有留下 `test_*` 库。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 05:45 UTC 写的（退款分摊提交、开 PR #38、部署到集群）
+
+**写于 2026-12-20 约 05:45 UTC。**主人说了“提交、推送、开 PR”“部署到集群”“旧测试库清一下”，三件都做了。**8b 第二项（退款分摊）提交并推送了（`phase-8b-refund`，PR #38，没有合并），部署到了集群并从入口验证过。**
+
+- **提交**：`cd6a4ba`（代码）、`2652997`（文档）、`27a2035`（`recon-daily` 加 `refund`、部署的登记），之后一个记部署结果的文档提交。CI 除 `faults` 还在跑之外都通过（写这一段时）；order 的测试 job 5 分 23 秒（之前 4 分 16 秒）。
+- **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第二项最后一个子项下面）：镜像 `27a2035-p4`，按 coupon、payment、order、gateway 一次滚动一个（05:32 到 05:34 UTC）。三个库的迁移在主从上都在。滚动期间探针没有失败，告警只有 Watchdog。
+- **冒烟**：两张券的订单（35700 分）分两次退（11900 加 23800），支付单的 `refunded_amount` 等于收的钱，补贴 666 加 1334、333 加 667，两张券退回，订单和支付单状态不变，库存不退。新的 recon 镜像只读地跑 `refund`、`coupon` 两对，差异 0。
+- **对账**：两个 CronJob 换成 `27a2035-p4`，`recon-daily` 多一对 `refund`。**`refund/paid` 在支付单那一侧是一次全表扫描（573 万行约 4 秒）**，设计里没有预见到。
+- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里 217 个旧的 `test_*` 库删了（加上之前删的 46 个，现在一个不剩）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-20 约 02:15 UTC 写的（退款分摊本机写完、没有提交）
 
 **写于 2026-12-20 约 02:15 UTC。**主人 12-20 确认了退款设计的八件事（都按建议），**8b 第二项（退款分摊）的代码在本机写完了，全部在 `phase-8b-refund` 的工作区里，没有提交、没有推送，集群没有动。**

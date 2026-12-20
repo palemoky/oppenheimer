@@ -28,6 +28,19 @@ var (
 		"整单退款后退回给用户的券的张数（REDEEMED 转回 AVAILABLE；过期没退的和幂等重放不计）")
 	refundsRecorded = otelx.Counter(meter, "coupon.refunds",
 		"记下补贴退回的退款笔数（幂等重放不计）")
+	couponsExpired = otelx.Counter(meter, "coupon.expired",
+		"过期任务改成 EXPIRED 的券的张数")
+	expireRounds = otelx.Counter(meter, "coupon.expire.rounds",
+		"过期任务跑过的轮数，按结果分：ok、skipped（别的实例在做）、error")
+	// 这个数来自过期任务自己找候选的那条查询，不另外查库。没轮到的实例（skipped）记 0，
+	// 所以几个实例里取最大的就是正在做的那个实例看到的值。查询失败的那一轮不记，它停在上一次的值上：
+	// 任务坏了要看 coupon.expire.rounds 的 error。
+	expireLag = otelx.Gauge(meter, "coupon.expire.lag",
+		"过期任务每一轮开始时，最早该过期而还没过期的券已经超期多少秒；没有这样的券时是 0")
+	remindersSent = otelx.Counter(meter, "coupon.reminders",
+		"写进本地消息表的到期提醒的条数（一个用户一条）")
+	couponsReminded = otelx.Counter(meter, "coupon.reminded",
+		"进了到期提醒的券的张数")
 	discountLocked = otelx.Counter(meter, "coupon.discount.locked",
 		"新锁定的券减掉的金额之和，单位是最小货币单位（分）")
 )
@@ -62,3 +75,10 @@ func rejectionOpt(reason string) metric.AddOption {
 	}
 	return rejectReasons["other"]
 }
+
+// 过期任务一轮的结果，标签预先建好。
+var (
+	roundOK      = metric.WithAttributes(attribute.String("result", "ok"))
+	roundSkipped = metric.WithAttributes(attribute.String("result", "skipped"))
+	roundError   = metric.WithAttributes(attribute.String("result", "error"))
+)
