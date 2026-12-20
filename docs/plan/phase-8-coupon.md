@@ -200,6 +200,22 @@
       - 没有验证的：没支付的订单来退（e2e 里有）；滚动途中新旧版本并存时的退款（gateway 最后上，那段时间没有入口）；整单退完时券已过期的情况在集群上没有走（单测里有）；退款的吞吐。
       - 留在库里的：88000003 一笔已支付、已退完的订单，两张退款单，`coupon_refund` 四行；它的三张券都可用（两张平台券 12-20 13:20 UTC 过期）。
 - [ ] 券过期处理：批量过期任务、到期提醒
+  - 设计经主人确认（2026-12-20，[设计 8b（三）](../design/8b-coupon-expiry.md)第 8 节六件事都按建议），取舍在 [ADR-0069](../adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)。
+  - [x] proto：`event.v1` 的 `CouponEvent`、`CouponsExpiringSoon`；`api/eventx` 的 `TopicCouponEvents`、`UserKey`、编解码（2026-12-20）
+  - [x] 本机实现（2026-12-20，`phase-8b-expiry`，没有提交）
+    - **过期**（`internal/service/expire.go`）：`ExpireRound` 先拿 `GET_LOCK('coupon-expirer:<库名>', 0)`，拿不到这一轮跳过；一批先不加锁按 `(status, valid_until)` 找 500 个候选，再在事务里走主键、按券号加锁、重新核对、改成 `EXPIRED`（顺手清 `remind_at`）、每张一条流水。一轮最多 200 批，批间停 20 毫秒。不经过请求路径的熔断器。
+    - **提醒**（`remind.go`）：领券时算 `remind_at`（到期前 24 小时；从能用到到期不满 48 小时的是 `NULL`）。`RemindRound` 按 `(remind_at, user_id)` 找到了时间的用户，每个用户一个事务：锁住他到了时间的券、全部清掉 `remind_at`、其中还可用没到期的合成一条 `CouponEvent` 写进本地消息表。
+    - **迁移 `00004`**：`remind_at` 列（`INSTANT`）、索引（`INPLACE, LOCK=NONE`）、按同一条规则回填、`outbox` 表（有测试核对它和 `pkg/outbox.Schema` 一致）。
+    - **进程**：一个 `worker.Loop`（`EXPIRE_INTERVAL`，默认 1 分钟）先后做过期和提醒；开关 `coupon_expire`、`coupon_remind`（coupon 第一次有 `/degrade`）；Kafka 生产者和 outbox 中继（不加互斥）；启动时建 `coupon.events`。命令行 `coupon expire`。
+    - **测试**（带 `-race`，并发的几组关掉死锁重试）：过期 7 组（只动可用的、任务前后 `Lock` 和“我的券”的答案一样、分批和上限、互斥锁被占时跳过、绕过互斥锁 8 个任务同时做 60 张每张一条流水、任务和“两笔订单按相反次序要同一对券”30 轮、任务和 `Release` 30 轮）；提醒 6 组（`remind_at` 的 8 种算法、领券写对、一个用户一条且锁着的不进、到期的不提醒、分批不拆用户、绕过互斥锁 8 个任务同一个用户只发一条）；`coupon expire` 子命令。`make lint` 0 问题，coupon 模块 `make test` 通过。
+    - 和初稿不一样的七处在设计第 10 节。
+  - [x] 指标、告警、看板、runbook；e2e（2026-12-20，告警和看板是 Sonnet 子 Agent 做的，主会话验收时改了一条规则）
+    - 告警（`business.yaml`，都是 warning）：`CouponExpireStalled`（各实例里最大的延迟超过 900 秒持续 10 分钟）、`CouponExpireFailing`（10 分钟里没有一轮成功）。规则测试 c1 到 c7，`make rules-test` 通过。
+    - **验收时改的**：子 Agent 写的第二条是“有出错的轮、没有成功的轮”。互斥锁被一个卡住的连接占着时每个实例每一轮都是 `skipped`、延迟都记 0，两条都不响。改成“没有一轮成功”，出错、全是 `skipped`、开关关掉都算。
+    - 看板“优惠券”一行多三个面板（过期的速率、延迟、提醒的速率）；[runbook](../runbooks/coupon-expire.md)；`scripts/cluster/degrade.sh` 认 coupon（8088）。
+    - **指标在 Prometheus 里的名字是按约定推的**（`coupon_expire_lag`、`coupon_expire_rounds_total` 等），没有在真的 Prometheus 里见过，部署后核对。runbook 里 `kubectl exec ... /app/coupon expire` 也没有在集群上跑过。
+    - e2e：`TestCouponExpires`（几秒后到期的模板；到期后“我的券”是 `expired`、带它下单 `COUPON_EXPIRED`，手工跑一轮过期任务前后答案一样）。`make e2e` 通过。
+  - [ ] 部署到集群（只动 coupon，**到时单独登记、单独问**）。到时要核对的：集群的 Kafka 允不允许 coupon 建和写 `coupon.events`；`user_coupon` 加索引的耗时（现在只有十几行）。
 - [ ] 用户券表的分片方案
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
 - [ ] 视压测结果做领券第二版（以 Redis 为准、异步落库），和第一版以及库存闸门的做法比
@@ -213,6 +229,15 @@
 ## 面试考点
 
 多资源的分布式事务编排；金额分摊与精度；规则引擎的初步设计；营销系统的防刷。
+
+8b（三）过期处理做下来的几条（设计文档 8b（三）第 9 节有更全的）：
+
+- **过期的两层**：读时判断管正确性，后台任务只管把状态落库（Redis 的惰性删除加定期删除是同一个结构）。能讲清各自单独为什么不够。
+- **批量任务怎么不和在线事务死锁**：先不加锁按二级索引找候选，再走主键、按在线事务同样的次序（券号）加锁并重新核对。沿二级索引扫着加锁的次序是到期时间，和 `Lock` 的券号次序相反。
+- **互斥锁是省事还是正确性的一部分**：这里去掉 `GET_LOCK` 结果不变（测试里绕过它 8 个任务同时做，每张券一条流水）。
+- **定时做一件事的三种做法**：延迟消息、扫“下一次处理时间”的索引、读时判断。超时关单用延迟消息，券到期提醒用扫表：延迟不固定、晚了没后果、写入不该加在抢券的热路径上。
+- **扫描的索引要让处理过的行离开扫描范围**（`remind_at` 置 `NULL`），否则同一秒到期一百万张时每一轮都重扫。
+- **一个数报不出“查询本身失败”**：延迟的指标来自任务自己的查询，库不通时它不更新，所以另要一条“一直出错”的告警。
 
 8b（二）退款做下来的几条（设计文档 8b（二）第 11 节有更全的）：
 
