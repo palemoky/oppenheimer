@@ -178,6 +178,18 @@ func TestLocationHopTimeoutMatchesEnvoy(t *testing.T) {
 	checkHopConstants(t)
 }
 
+// 集群上 location 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 locationHopBudget
+// （0.2 秒，和 gateway 的 3 秒差一个数量级：落到兜底的路由上，慢的 location 会拖住受理）。
+func TestLocationHopTimeoutMatchesMesh(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(repoRoot(t), "deploy", "cluster", "mesh", "location.yaml")
+	routes := meshRoutes(t, path)
+	if i, ok := meshEdgeRoute(t, path, routes, "order", ""); ok {
+		checkMeshRoute(t, path, routes[i], locationHopBudget)
+	}
+	checkHopConstants(t)
+}
+
 // 集群上 payment 的 VirtualService 里，order 这个调用方有自己的一条路由，不重试，timeout 等于 paymentHopBudget。
 func TestPaymentHopTimeoutMatchesMesh(t *testing.T) {
 	t.Parallel()

@@ -23,6 +23,9 @@ config:
   # 带券的订单落库时锁券（设计文档 8a）。规则在 deploy/cluster/mesh/coupon.yaml 的 from-order、order-to-coupon。
   # 删掉这一行再滚动一次就是“不支持用券”：带券的下单请求在受理时答 503 FEATURE_DISABLED，不带券的照常。
   COUPON_ADDR: coupon:9088
+  # 受理带配送的订单之前校验配送范围（设计文档 10b 第 4 节）。规则在 deploy/cluster/mesh/location.yaml 的 from-order、order-to-location。
+  # 删掉这一行再滚动一次就是“不校验”：带配送的订单照常受理，订单上记没校验；不带配送的订单从来不调它。
+  LOCATION_ADDR: location:9087
   # 3b 第 2 轮之前的对照（2026-11-20）：落库的并发从每分区 8 提到 24，连接池跟着从每库 25 提到 50
   # （两个副本合计每个分片 100 个连接，MySQL 的上限是 200）。结果见 docs/notes/3b-rounds/。
   SUBMIT_CONCURRENCY: "24"

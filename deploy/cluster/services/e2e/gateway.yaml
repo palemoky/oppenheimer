@@ -15,3 +15,5 @@ config:
 # 测试 Job 用 hostAliases 把这个名字指到入口的地址。
 route:
   hostnames: [e2e.oppenheimer.test]
+  # 配送的用例（test/e2e/delivery_test.go）经入口调骑手的路由；这一套的主机名只有测试 Job 用，不挡。
+  blockedPrefixes: []

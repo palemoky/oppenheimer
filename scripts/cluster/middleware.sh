@@ -2,7 +2,8 @@
 # 在 MacBook 上给集群部署中间件（设计文档 2b）。每个子命令都可以重复运行。
 #
 #   middleware.sh mysql   三个 MySQL 实例：Secret、chart，最后只读地核对并打印主从状态
-#   middleware.sh redis   两套 Redis：redis-gate（主从加 Sentinel）、redis-cache（Cluster）
+#   middleware.sh redis   两套 Redis：redis-gate（主从加 Sentinel）、redis-cache（Cluster），再加 redis-geo
+#   middleware.sh redis-geo  只装 redis-geo（骑手位置，单实例、不持久化；阶段 10），不碰另两套
 #   middleware.sh kafka   Strimzi 的 Operator 和 3 节点的 Kafka（含指标：broker 的 JMX exporter 规则、Kafka Exporter；改动指标配置会滚动重启 broker）
 #   middleware.sh kafka-topics  只做 topic 一级的维护：死信 topic 的保留期、延迟关单 topic 的分区数；不碰 Operator 和 broker，可重复执行
 #   middleware.sh all     redis、kafka、mysql 依次执行
@@ -349,6 +350,15 @@ cmd="${1:-}"
 # 新的子命令（redis、kafka）照 mysql 的样子加一个 cmd_xxx，在这里各加一行，并加进 all。
 # Redis：两套（设计文档 2b 第 4 节）。redis-gate 是一主一从加 3 个 Sentinel，给库存闸门和锁用；
 # redis-cache 是 Redis Cluster 3 主 3 从，给查询缓存和限流用。集群的组建在 chart 的 hook 任务里，可重复执行。
+# redis-geo：骑手的位置索引（deploy/cluster/redis/redis-geo.yaml）。单独一个子命令：只装它时不用把另两套的 release 再升级一遍。
+cmd_redis_geo() {
+  echo "==> redis-geo (namespace redis)"
+  ensure_namespace redis
+  kubectl apply -f "$ROOT/deploy/cluster/redis/redis-geo.yaml" >/dev/null
+  kubectl -n redis rollout status deploy/redis-geo --timeout 3m
+  kubectl -n redis get pods -l app.kubernetes.io/name=redis-geo -o wide
+}
+
 cmd_redis() {
   echo "==> redis (namespace redis)"
   ensure_namespace redis
@@ -367,6 +377,7 @@ cmd_redis() {
   # 那个节点一挂这一片就没了。原来这里只把配对打印出来，结果重建之后有一对同节点的没人发现
   # （设计文档 2b 第 10 节的发现 10），现在交给这个脚本核对并改挂从库；它改不了的情况会以非零退出。
   "$HERE/redis-cache-pairing.sh" fix
+  cmd_redis_geo
 }
 
 # Kafka：Strimzi 的 Operator 加一个 3 节点的 KRaft 集群（设计文档 2b 第 5 节）。
@@ -441,6 +452,10 @@ cmd_kafka() {
 }
 
 case "$cmd" in
+redis-geo)
+  common
+  cmd_redis_geo
+  ;;
 mysql)
   common
   cmd_mysql
@@ -475,7 +490,7 @@ all)
   cmd_mysql
   ;;
 *)
-  echo "usage: $0 mysql | redis | kafka | kafka-topics | all | mysql-backup [release...] | mysql-backup-list | mysql-backup-pin <name> [<release>=<timestamp>...]" >&2
+  echo "usage: $0 mysql | redis | redis-geo | kafka | kafka-topics | all | mysql-backup [release...] | mysql-backup-list | mysql-backup-pin <name> [<release>=<timestamp>...]" >&2
   exit 2
   ;;
 esac

@@ -142,6 +142,10 @@ route:
   #   healthCheck: {path: /healthz}
   # 可选 interval、timeout（默认都是 1s）、unhealthyThreshold（默认 3）、healthyThreshold（默认 1）。查的是业务端口。
   healthCheck: {}
+  # 不对外的路径前缀：入口对它们直接答 404，请求到不了这个服务（templates/httproute.yaml）。
+  # 集群里的调用方连的是 Service，不经过入口，不受影响。不写就不建。
+  #   blockedPrefixes: [/api/v1/rider/]
+  blockedPrefixes: []
 
 # 阶段 4 的“重启后还在”的那条路（设计 4b）：打开后，Pod 把命名空间里名为 startup-overrides 的 Secret（可以不存在）
 # 作为目录只读挂到 /etc/startup-overrides，并设 STARTUP_OVERRIDES_FILE 指向其中的 enabled 文件。
