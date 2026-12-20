@@ -97,3 +97,4 @@
 | [0068](0068-refund-as-entity-cumulative-proration.md) | 退款是订单下面独立的实体（`refunds_S`），订单和支付单的状态都不动，`PAID` 仍是终态；金额按“累计应退减已退”算，用户、店铺券、平台券三方各自向下取整；钱和券的补贴走事件，各按 `refund_id` 幂等，支付库里另有一条带上限的条件更新；整单退完时退券；不重算券、不回库存 | 已采纳，2026-12-20 |
 | [0069](0069-coupon-expiry-lazy-check-plus-sweeper.md) | 券过期靠读时判断，后台任务只把 `AVAILABLE` 落成 `EXPIRED`（进程里每分钟一轮、小批、`GET_LOCK` 互斥只是省事）；任务先不加锁找候选、再按券号加锁核对，和 `Lock` 一个加锁次序；到期提醒用 `remind_at` 列加扫表，按用户合并成一条事件经本地消息表发出，不用延迟消息 | 已采纳，2026-12-20 |
 | [0070](0070-coupon-sharding-batch-quota-per-slot.md) | 用户券按用户分片（8 个 slot、2 个分片库加全局库）；批次的库存按 slot 分配额，领券仍是本地事务，不超发靠四条单库的关系连起来；要配额的两步带累计值、取大的；已有数据停写搬一次，旧表改名做围栏 | 已采纳，2026-12-20 |
+| [0071](0071-dispatch-consumer-parallel-within-partition.md) | location 消费订单事件时分区内按订单号并行 | 已采纳 |
