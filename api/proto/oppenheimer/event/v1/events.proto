@@ -228,3 +228,24 @@ message DispatchFailed {
   // 原因码，例如 NO_RIDER。
   string reason = 1;
 }
+
+// CouponEvent 是 topic coupon.events 的信封，由券服务经 outbox 发出，key 是用户号
+// （同一个用户的事件在同一个分区、按序到达）。设计文档 8b（三）第 4 节，ADR-0069。
+// 按至少一次投递：同一个事件可能重复，消费者按消息头 event-id 去重。
+message CouponEvent {
+  int64 user_id = 1;
+  google.protobuf.Timestamp occur_time = 2;
+
+  oneof body {
+    CouponsExpiringSoon expiring_soon = 10;
+  }
+}
+
+// CouponsExpiringSoon：这个用户有券快到期了（默认提前 24 小时）。一个用户此刻该提醒的券合并成一条；
+// 一张券一辈子最多出现在一条里。发出时这些券都是可用的，消费者处理时它们可能已经被用掉。
+message CouponsExpiringSoon {
+  // 券号从小到大。
+  repeated int64 user_coupon_ids = 1;
+  // 其中最早到期的那一张的到期时间。
+  google.protobuf.Timestamp earliest_expire_time = 2;
+}

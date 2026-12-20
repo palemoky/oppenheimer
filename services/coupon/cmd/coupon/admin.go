@@ -7,12 +7,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"strconv"
 	"time"
 
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	coupon "github.com/palemoky/oppenheimer/services/coupon"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/service"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
 
@@ -20,8 +23,9 @@ const adminUsage = `usage:
   coupon                        run the service
   coupon template [flags]       create a coupon template, print {"template_id":N}
   coupon batch [flags]          create a coupon batch, print {"batch_id":N}
+  coupon expire                 mark coupons past their validity as EXPIRED, print {"expired":N}
 
-Both subcommands write to the database named by MYSQL_DSN and apply migrations first.
+The subcommands write to the database named by MYSQL_DSN and apply migrations first.
 Run "coupon template -h" or "coupon batch -h" for the flags`
 
 // runAdmin 执行建模板、建批次的子命令。结果是一行 JSON，写到 out。
@@ -56,6 +60,28 @@ func runAdmin(ctx context.Context, cfg config, args []string, out io.Writer) err
 			}
 			id, err := st.CreateBatch(ctx, b)
 			return map[string]int64{"batch_id": id}, err
+		}
+	case "expire":
+		if len(args) > 1 {
+			return fmt.Errorf("expire takes no arguments\n%s", adminUsage)
+		}
+		// 和服务里的循环是同一个函数、同一把互斥锁：服务正在做的时候这里报错。一直做到没有剩的。
+		build = func(ctx context.Context, st *store.Store, _ time.Time) (any, error) {
+			svc := service.New(st, nil, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+			total := 0
+			for {
+				res, err := svc.ExpireRound(ctx, service.SweepConfig{})
+				if err != nil {
+					return nil, err
+				}
+				if res.Skipped {
+					return nil, errors.New("another instance is running the expiry job, try again")
+				}
+				total += res.Expired
+				if !res.More {
+					return map[string]int{"expired": total}, nil
+				}
+			}
 		}
 	default:
 		return fmt.Errorf("unknown subcommand %q\n%s", args[0], adminUsage)

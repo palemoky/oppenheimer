@@ -101,6 +101,7 @@ func (s *Service) claim(ctx context.Context, userID, batchID int64, key string) 
 		ClaimKey: key, ClaimedAt: now,
 	}
 	fresh.ValidFrom, fresh.ValidUntil = validity(t, now)
+	fresh.RemindAt = remindAt(fresh.ValidFrom, fresh.ValidUntil, now, s.remindLead)
 
 	var prev *store.UserCoupon
 	err = s.inTx(ctx, func(tx *store.Tx) error {

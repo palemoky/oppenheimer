@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,28 @@ func TestAdminCommands(t *testing.T) {
 	b, found, err := st.GetBatch(t.Context(), batch["batch_id"])
 	if err != nil || !found || b.Total != 500 || b.PerUserLimit != 2 || b.Claimed != 0 {
 		t.Errorf("stored batch: %+v, found %v, err %v", b, found, err)
+	}
+
+	// expire：库里放两张券，一张昨天到期、一张明天到期，都标着可用。只有前一张被收走。
+	for i, until := range []string{"NOW(6) - INTERVAL 1 DAY", "NOW(6) + INTERVAL 1 DAY"} {
+		testdb.MustExec(t, db, `INSERT INTO user_coupon (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key)
+			VALUES (?, 7, 1, 1, 1, NOW(6) - INTERVAL 2 DAY, `+until+`, ?)`, 9000+i, "k"+strconv.Itoa(i))
+	}
+	expired, err := run("expire")
+	if err != nil || expired["expired"] != 1 {
+		t.Fatalf("expire: %v, %v", expired, err)
+	}
+	if c, found, err := st.GetUserCoupon(t.Context(), 7, 9000); err != nil || !found || c.Status != store.CouponExpired {
+		t.Errorf("coupon 9000 after expire: %+v, found %v, err %v", c, found, err)
+	}
+	if c, found, err := st.GetUserCoupon(t.Context(), 7, 9001); err != nil || !found || c.Status != store.CouponAvailable {
+		t.Errorf("coupon 9001 after expire: %+v, found %v, err %v", c, found, err)
+	}
+	if again, err := run("expire"); err != nil || again["expired"] != 0 {
+		t.Errorf("second expire: %v, %v", again, err)
+	}
+	if _, err := run("expire now"); err == nil {
+		t.Error("expire with an argument was accepted")
 	}
 
 	if _, err := run("batch -template 999 -total 5"); err == nil {

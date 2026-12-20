@@ -62,6 +62,12 @@ type Service struct {
 	// db 包住请求路径上对库的访问：熔断器加时限（见 dbCall）。
 	db *mysqlx.Guard
 
+	// 到期提醒（remind.go）。remindLead 是提前多久提醒；eventTopic 为空表示不发提醒（没有配 Kafka 的测试和命令行）；
+	// kick 在提醒的事务提交之后调用，让 outbox 的中继马上发。
+	remindLead time.Duration
+	eventTopic string
+	kick       func()
+
 	// templates、batches 缓存模板和批次里不会变的部分（规则、总量、限领、领取时间），键是 ID。
 	// 模板建好之后不改；批次只有 claimed 会变，它不在缓存里。所以不用过期，也不用失效。
 	templates sync.Map // int64 -> store.Template
@@ -83,9 +89,14 @@ func WithTxRetry(p retry.Policy) Option {
 	return func(s *Service) { s.txRetry = p }
 }
 
+// WithReminders 打开到期提醒：事件写进本地消息表，发往 topic。kick 在事务提交之后调用（outbox.Relay.Kick），可以是 nil。
+func WithReminders(topic string, kick func()) Option {
+	return func(s *Service) { s.eventTopic, s.kick = topic, kick }
+}
+
 // New 返回使用 st 的 Service，券号由 ids 生成。
 func New(st *store.Store, ids IDGenerator, logger *slog.Logger, opts ...Option) *Service {
-	s := &Service{store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry}
+	s := &Service{store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry, remindLead: DefaultRemindLead}
 	for _, opt := range opts {
 		opt(s)
 	}
