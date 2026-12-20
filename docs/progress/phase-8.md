@@ -4,6 +4,17 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 14:05 UTC 写的（分片部署到了集群，PR #42 合并）
+
+**写于 2026-12-20 约 14:05 UTC。**分片（8b 第四项）**做完并部署到了集群**，PR #42 合并了（主人 12-20 说的）。
+
+- **代码和文档**：[设计 8b（四）](design/8b-coupon-sharding.md)（第 11 节是实现时和初稿不一样的七处）、ADR-0070、[计划文件](plan/phase-8-coupon.md) 8b 第四项（每个子项做了什么、部署的登记和结果）。主人同意后补了过期任务监控的洞：指标 `coupon.expire.db.runs`、告警 `CouponExpireShardIdle`。
+- **部署**（13:47 到 13:59 UTC）：`mysql-main` 多两个库；coupon 停写 32 秒跑 `migrate-shards`，换成 `51ffeb9-p4`；两个对账 CronJob 换成同一个 tag；告警规则下发了。手工跑的 `recon-daily` 差异 0；冒烟（领券、重放、核销、释放、旧券可见）都对。
+- **PR #42 的 CI**：`ef96271` 上全部通过（14:14 UTC）。中间 `faults` 这个 job 失败过两次，两次是不同的用例，都是真实时间的短时限（记在“阻塞项”），第二次只重跑了这个 job 就过了。之后只推过改本文件的提交。
+- **本机**：`make lint`、`make test`、`make test-faults`、`make e2e`、`make rules-test` 都过过（合并 `main` 的 PR #41 之后重跑了 lint、rules-test 和 pkg、coupon、recon 的测试）。compose 起着，七个服务没有在跑；被打断的那轮测试留下了一些 `test_*` 库没有清。
+- **两项定时的检查还没到时间**：`recon-daily`（12-20 21:30 UTC，第一次用新镜像定时跑）、到期提醒（12-21 10:24 UTC 之后）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-20 约 12:10 UTC 写的（分片本机做完，开了 PR #42）
 
 **写于 2026-12-20 约 12:10 UTC。**阶段 10 的压测停了之后，**把分片的代码编译通过、测试改完、新测试写完，recon、脚本、集群的 values 都跟上了。没有动集群，没有提交。**上一段断点标的“约 12:30 UTC”是写错的时间（实际在这之前）。

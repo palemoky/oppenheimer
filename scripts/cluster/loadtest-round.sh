@@ -81,6 +81,9 @@ snapshot() { # 窗口秒数 [往回偏移的秒数，默认 35]
     section "落库延迟 p${q}（秒，受理到落库）" \
       "histogram_quantile($q, sum by (le) (rate(order_persist_delay_seconds_bucket{$ns}$R)))"
   done
+  section "领到的券（每秒）" "sum(rate(coupon_claimed_total{$ns}$R))"
+  section "领券被拒（每秒），按原因" "sum by (reason) (rate(coupon_claim_rejections_total{$ns}$R)) > 0"
+  section "向全局库要到配额的次数（每秒；改的是全局库的批次行）" "sum(rate(coupon_quota_grants_total{$ns}$R))"
   section "订单读（每秒），按方式和来源" "sum by (mode,source,partial) (rate(order_reads_total{$ns}$R)) > 0"
   section "限流的判定（每秒）" "sum by (rule,outcome) (rate(gateway_ratelimit_decisions_total{$ns}$R)) > 0"
   section "舱壁拒绝（每秒）" "sum by (name) (rate(order_bulkhead_rejected_total{$ns}$R)) > 0"

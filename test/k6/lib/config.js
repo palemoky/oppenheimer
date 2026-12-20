@@ -66,6 +66,19 @@ export const cfg = {
   spoofAddr: false, // rider 场景置 true：每个请求带按骑手号/用户号算出的 X-Forwarded-For（见 api.js）
 };
 
+// 抢券场景（claim.js）的配置。
+export const claim = {
+  batchId: str('BATCH_ID', ''),
+  ramp: str('RAMP', '5s'),
+  // 这一比例的迭代不用自己的用户号，而用上一个迭代的：同一个人带着不同的幂等键几乎同时再点一次。
+  dupRatio: num('DUP_RATIO', 0),
+  // 5xx、超时之后带同一个幂等键最多再试几次。
+  retries: num('CLAIM_RETRIES', 2),
+  retryBaseMs: num('CLAIM_RETRY_BASE_MS', 200),
+};
+if (claim.dupRatio < 0 || claim.dupRatio > 1) throw new Error('DUP_RATIO 必须在 [0, 1]');
+if (!Number.isInteger(claim.retries) || claim.retries < 0) throw new Error('CLAIM_RETRIES 必须是不小于 0 的整数');
+
 // 骑手场景（rider.js）的配置。
 const sm = str('SKU_MERCHANTS', '1001:1,1002:1');
 export const rider = {

@@ -38,6 +38,13 @@ export const nearbyEmpty = new Rate('lt_nearby_empty'); // 200 里返回门店�
 export const nearbyCount = new Trend('lt_nearby_count'); // 200 里返回的门店数
 export const deliverableYes = new Rate('lt_deliverable_yes'); // 200 里 deliverable=true 的比例
 
+// 抢券场景（claim.js）。
+export const claimUsers = new Counter('lt_claim_users'); // 来领券的人次（一次迭代一个；重试不另算）
+export const claimed = new Counter('lt_claimed'); // 领到了（200，含重试后领到的）
+export const claimOkMs = new Trend('lt_claim_ok_ms', true); // 领到的那一次请求的耗时（只记 200；409 走的是短得多的路，混在一起看不出写入的耗时）
+export const claimRetries = new Counter('lt_claim_retries'); // 5xx、超时之后带同一个幂等键重试的次数
+export const claimGaveUp = new Counter('lt_claim_gave_up'); // 重试用完仍然没有确定的结果
+
 // 原因码的有限集合。不在集合里的一律记成 OTHER，避免标签基数失控。
 export const REASONS = [
   'RATE_LIMITED',
@@ -64,6 +71,11 @@ export const REASONS = [
   'STORE_NOT_FOUND',
   'STORE_MERCHANT_MISMATCH',
   'CITY_NOT_FOUND',
+  'COUPON_SOLD_OUT',
+  'COUPON_CLAIM_LIMIT_REACHED',
+  'COUPON_BATCH_NOT_OPEN',
+  'COUPON_BATCH_NOT_FOUND',
+  'COUPON_UNAVAILABLE',
   'INVALID_ARGUMENT',
   'UNAUTHENTICATED',
   'NOT_FOUND',
@@ -97,6 +109,7 @@ export const OPS = [
   'completeDispatch',
   'listNearbyStores',
   'checkDelivery',
+  'claimCoupon',
 ];
 
 function opKeys() {

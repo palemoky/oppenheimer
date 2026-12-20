@@ -452,7 +452,7 @@ cluster-bench: ## 在集群上重做 1a 与 1b 的下单吞吐对比：先 1a（
 	scripts/cluster/bench.sh
 
 .PHONY: k6
-k6: ## 从本机发起，在发压机（Mac mini）上跑 k6 压测集群：make k6 SCENARIO=order|flash|mixed|ratelimit，配置走环境变量（见 test/k6/README.md），K6_PROM=off 不写 Prometheus；结果在 tmp/k6/<RUN_ID>/
+k6: ## 从本机发起，在发压机（Mac mini）上跑 k6 压测集群：make k6 SCENARIO=order|flash|mixed|ratelimit|rider|nearby|claim，配置走环境变量（见 test/k6/README.md），K6_PROM=off 不写 Prometheus；结果在 tmp/k6/<RUN_ID>/
 	scripts/cluster/k6.sh $(SCENARIO) $(K6_ARGS)
 
 .PHONY: loadtest

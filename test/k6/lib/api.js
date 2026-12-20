@@ -185,11 +185,19 @@ export function checkDelivery(user, storeId, lat, lng) {
   return { res, deliverable: r && typeof r.deliverable === 'boolean' ? r.deliverable : null };
 }
 
+// ---- 券 ----
+
+// 领一张券。key 是幂等键：超时或 5xx 之后带同一个键重试不会多领（gateway.yaml 的 claimCoupon）。
+// 响应体不丢：409 的原因码（领完了、到上限了）是这个场景要数的东西。
+export function claimCoupon(user, batchId, key) {
+  return call('claimCoupon', 'POST', `/api/v1/coupon-batches/${batchId}/claim`, user, { key });
+}
+
 // ---- 组合动作 ----
 
 // 幂等键：lt-<RUN_ID>-<虚拟用户号>-<该虚拟用户内的序号>。虚拟用户号让它在全局唯一。
 let seq = 0;
-function nextKey() {
+export function nextKey() {
   seq++;
   return `lt-${cfg.runId}-${exec.vu.idInTest}-${seq}`;
 }
