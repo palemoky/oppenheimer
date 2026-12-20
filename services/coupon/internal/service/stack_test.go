@@ -35,7 +35,7 @@ func lockReq2(order, user int64, coupons ...int64) *couponv1.LockRequest {
 
 func (e *env) lockItems(t *testing.T, order int64) []store.LockItem {
 	t.Helper()
-	items, err := e.store.GetLockItems(t.Context(), order)
+	items, err := e.store.GetLockItems(t.Context(), o(order))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestLockTwoCoupons(t *testing.T) {
 
 	// 核销：两张一起。再核销一次没有变化。
 	for range 2 {
-		if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: 1001}); err != nil {
+		if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: o(1001)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -112,7 +112,7 @@ func TestReleaseTwoCoupons(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: 1001}); err != nil {
+		if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(1001)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,18 +159,16 @@ func TestLockWrittenByOldVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.db.ExecContext(t.Context(), `DELETE FROM coupon_lock_item`); err != nil {
-		t.Fatal(err)
-	}
+	e.execSlots(t, "coupon_lock_item", `DELETE FROM %s`)
 	resp, err := e.svc.Lock(t.Context(), lockReq(1001, 7, id))
 	if err != nil || len(resp.GetCoupons()) != 1 || resp.GetCoupons()[0].GetUserCouponId() != id || resp.GetCoupons()[0].GetDiscount() != 2000 {
 		t.Fatalf("replay of a lock without items = %v, %v", resp, err)
 	}
-	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: 1001}); err != nil {
+	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: o(1001)}); err != nil {
 		t.Fatal(err)
 	}
 	e.wantCoupon(t, 7, id, store.CouponRedeemed, 1001)
-	if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: 1002}); err != nil {
+	if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(1002)}); err != nil {
 		t.Fatal(err)
 	}
 	e.wantCoupon(t, 7, other, store.CouponAvailable, 0)
@@ -384,14 +382,14 @@ func TestLockTwoCouponsRacesRelease(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: order}); err != nil {
+			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(order)}); err != nil {
 				t.Errorf("round %d: release: %v", i, err)
 			}
 		})
 		close(start)
 		wg.Wait()
 		// Release 先到时 Lock 被拒绝；Lock 先到时 Release 把它退回。迟到的 Release 再来一次也一样。
-		if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: order}); err != nil {
+		if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(order)}); err != nil {
 			t.Fatal(err)
 		}
 		e.wantLock(t, order, store.LockReleased)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/pkg/testdb"
 	coupon "github.com/palemoky/oppenheimer/services/coupon"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
@@ -30,26 +32,115 @@ const testMaxOpenConns = 20
 // t0 是测试里的“现在”。库里的时间列精确到微秒，取一个整秒的时刻，读回来的值和写进去的一样。
 var t0 = time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 
+// testShardDBs 是测试里分片库的个数。2 个：和线上一样，一个用户的事务在一个库里，不同用户可以落在不同的库。
+const testShardDBs = 2
+
 type env struct {
-	db    *sql.DB
-	store *store.Store
-	svc   *Service
-	now   atomic.Pointer[time.Time]
+	// db 是一个只有视图的库：每张按 slot 拆的表有一个同名的视图，把所有 slot 的表并在一起。
+	// 测试直接查库核对的地方（“这张券有几条流水”）仍然写不带 slot 的表名，只能读；要改数据用 execSlots。
+	db     *sql.DB
+	global *sql.DB
+	shards []*sql.DB
+	store  *store.Store
+	svc    *Service
+	now    atomic.Pointer[time.Time]
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	db := testdb.New(t, coupon.Migrations, coupon.MigrationsDir)
-	db.SetMaxOpenConns(testMaxOpenConns)
+	return newEnvWith(t)
+}
+
+func newEnvWith(t *testing.T, opts ...Option) *env {
+	t.Helper()
+	router, err := sharding.New(sharding.CouponLayout(testShardDBs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{global: testdb.New(t, coupon.Migrations, coupon.MigrationsDir)}
+	e.global.SetMaxOpenConns(testMaxOpenConns)
+	for i := range testShardDBs {
+		db := testdb.NewTemplate(t, coupon.ShardMigrations, coupon.ShardMigrationsDir, coupon.ShardMigrationData{Slots: router.SlotsOf(i)})
+		db.SetMaxOpenConns(testMaxOpenConns)
+		e.shards = append(e.shards, db)
+	}
+	if e.store, err = store.New(e.global, e.shards); err != nil {
+		t.Fatal(err)
+	}
+	e.db = unionViews(t, e.shards, router)
 	gen, err := idgen.New(1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{db: db, store: store.New(db)}
 	e.now.Store(&t0)
-	e.svc = New(e.store, gen, slog.New(slog.NewTextHandler(t.Output(), nil)), WithClock(func() time.Time { return *e.now.Load() }))
+	opts = append([]Option{WithClock(func() time.Time { return *e.now.Load() })}, opts...)
+	e.svc = New(e.store, gen, slog.New(slog.NewTextHandler(t.Output(), nil)), opts...)
 	return e
 }
+
+// slotTables 是按 slot 拆的表。
+var slotTables = []string{"user_coupon", "user_batch_claim", "batch_quota", "coupon_lock", "coupon_lock_item", "coupon_refund", "coupon_flow"}
+
+// unionViews 建一个新库，里面给每张按 slot 拆的表建一个同名的视图（所有 slot 并在一起，多一列 slot），
+// 再给 outbox 建一个（两个分片库的并在一起，多一列 db）。
+func unionViews(t *testing.T, shards []*sql.DB, router *sharding.Router) *sql.DB {
+	t.Helper()
+	names := make([]string, len(shards))
+	for i, db := range shards {
+		if err := db.QueryRowContext(t.Context(), `SELECT DATABASE()`).Scan(&names[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	views, _ := testdb.Empty(t)
+	for _, base := range slotTables {
+		parts := make([]string, router.Slots())
+		for slot := range parts {
+			parts[slot] = fmt.Sprintf("SELECT t.*, %d AS slot FROM `%s`.%s t", slot, names[router.DB(slot)], sharding.Table(base, slot))
+		}
+		testdb.MustExec(t, views, "CREATE VIEW "+base+" AS "+strings.Join(parts, " UNION ALL "))
+	}
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = fmt.Sprintf("SELECT t.*, %d AS db FROM `%s`.outbox t", i, name)
+	}
+	testdb.MustExec(t, views, "CREATE VIEW outbox AS "+strings.Join(parts, " UNION ALL "))
+	return views
+}
+
+// execSlots 在每个 slot 的 base 表上执行一条语句，query 里用 %s 占表名的位置。
+// 给“直接把库里的数据改坏”的测试用：视图是并出来的，改不了。返回一共改了几行。
+func (e *env) execSlots(t *testing.T, base, query string, args ...any) int64 {
+	t.Helper()
+	var total int64
+	for slot := range e.store.Slots() {
+		res, err := e.shards[e.store.DBOf(slot)].ExecContext(t.Context(), fmt.Sprintf(query, sharding.Table(base, slot)), args...)
+		if err != nil {
+			t.Fatalf("slot %d: %v", slot, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += n
+	}
+	return total
+}
+
+// 测试里的订单用小的整数起名（501、1001），辅助函数（lockReq、wantLock、wantCoupon、orderEvent 等）在用之前
+// 把它换成一个“真的”订单号：带着下单用户的基因，和这个用户的券在同一个 slot（真的订单号由 idgen 按用户生成）。
+// 直接写请求、直接调 redeem 和 release 的地方自己调 o。
+const orderMark = int64(1) << 40
+
+// oid 把名字 n 换成属于 user 的订单号。0、负数（非法输入的用例）和已经换过的原样返回。
+func oid(user, n int64) int64 {
+	if n <= 0 || n >= orderMark {
+		return n
+	}
+	return orderMark | n<<8 | idgen.GeneOf(user)
+}
+
+// o 是用户 7 的订单：测试里下单的几乎都是他。
+func o(n int64) int64 { return oid(7, n) }
 
 // noRetry 关掉死锁重试。并发测试用它证明场景本身不会死锁，而不是靠重试掩盖。
 func (e *env) noRetry() { e.svc.txRetry.MaxAttempts = 1 }
@@ -114,7 +205,7 @@ func (e *env) mustClaim(t *testing.T, user, batch int64, key string) *couponv1.U
 // lockReq 是一个 12000 分、两行的订单用 coupon 这张券的锁定请求。
 func lockReq(order, user, coupon int64) *couponv1.LockRequest {
 	return &couponv1.LockRequest{
-		OrderId: order, UserId: user, UserCouponId: coupon, MerchantId: 7, Currency: "CNY",
+		OrderId: oid(user, order), UserId: user, UserCouponId: coupon, MerchantId: 7, Currency: "CNY",
 		Lines: []*couponv1.LockLine{{SkuId: 1, Amount: 9000}, {SkuId: 2, Amount: 3000}},
 	}
 }
@@ -126,24 +217,55 @@ func wantErr(t *testing.T, err error, code codes.Code, reason string) {
 	}
 }
 
-// batchClaimed 读批次的已领数和它在 user_coupon 里的行数，两个数必须相等。
+// batchClaimed 返回一个批次已领的张数，并核对“不超发”靠的四条关系（设计文档 8b（四）的 4.3）：
+//
+//  1. 全局库：各 slot 的累计配额之和等于 allocated，不超过 total。
+//  2. 每个 slot：分片库里的配额不超过全局库里记的。
+//  3. 每个 slot：已领数不超过配额。
+//  4. 每个 slot：已领数等于这个 slot 里这个批次的券的张数。
 func (e *env) batchClaimed(t *testing.T, batch int64) int64 {
 	t.Helper()
-	b, found, err := e.store.GetBatch(t.Context(), batch)
+	ctx := t.Context()
+	b, found, err := e.store.GetBatch(ctx, batch)
 	if err != nil || !found {
 		t.Fatalf("get batch: found %v, err %v", found, err)
 	}
-	n, err := e.store.CountBatchCoupons(t.Context(), batch)
-	if err != nil {
-		t.Fatal(err)
+	var granted, claimed int64
+	for slot := range e.store.Slots() {
+		global, err := e.store.GlobalSlotQuota(ctx, batch, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		granted += global
+		q, _, err := e.store.GetSlotQuota(ctx, slot, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := e.store.CountSlotCoupons(ctx, slot, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Quota > global {
+			t.Errorf("batch %d slot %d: quota %d in the shard, only %d granted in the global db", batch, slot, q.Quota, global)
+		}
+		if q.Claimed > q.Quota {
+			t.Errorf("batch %d slot %d: claimed %d of a quota of %d", batch, slot, q.Claimed, q.Quota)
+		}
+		if q.Claimed != n {
+			t.Errorf("batch %d slot %d: claimed = %d, but it has %d coupons", batch, slot, q.Claimed, n)
+		}
+		claimed += n
 	}
-	if b.Claimed != n {
-		t.Errorf("batch %d: claimed = %d, but it has %d coupons", batch, b.Claimed, n)
+	if granted != b.Allocated {
+		t.Errorf("batch %d: allocated = %d, but the slots were granted %d", batch, b.Allocated, granted)
 	}
-	if b.Claimed > b.Total {
-		t.Errorf("batch %d: oversold, claimed %d of %d", batch, b.Claimed, b.Total)
+	if b.Allocated > b.Total {
+		t.Errorf("batch %d: allocated %d of %d", batch, b.Allocated, b.Total)
 	}
-	return b.Claimed
+	if claimed > b.Total {
+		t.Errorf("batch %d: oversold, %d coupons of %d", batch, claimed, b.Total)
+	}
+	return claimed
 }
 
 func (e *env) userClaimed(t *testing.T, user, batch int64) int {
@@ -169,6 +291,7 @@ func (e *env) couponState(t *testing.T, user, coupon int64) (store.CouponStatus,
 
 func (e *env) wantCoupon(t *testing.T, user, coupon int64, st store.CouponStatus, order int64) {
 	t.Helper()
+	order = oid(user, order)
 	if gotSt, gotOrder := e.couponState(t, user, coupon); gotSt != st || gotOrder != order {
 		t.Errorf("coupon %d: status %d, order %d; want status %d, order %d", coupon, gotSt, gotOrder, st, order)
 	}
@@ -177,6 +300,7 @@ func (e *env) wantCoupon(t *testing.T, user, coupon int64, st store.CouponStatus
 // wantLock 核对一笔订单的锁定记录的状态；st 为 0 表示不应该有记录。
 func (e *env) wantLock(t *testing.T, order int64, st store.LockStatus) {
 	t.Helper()
+	order = o(order)
 	l, found, err := e.store.GetLock(t.Context(), order)
 	if err != nil {
 		t.Fatal(err)
@@ -313,11 +437,12 @@ func TestClaimSoldOut(t *testing.T) {
 	e.mustClaim(t, 1, batch, "a")
 	first := e.mustClaim(t, 2, batch, "b")
 
-	for range 3 { // 第一次是数据库的条件更新拒绝的，之后是进程里记着的“领完了”
+	// 总量 2，一份配额只有一张：用户 1、2 各在自己的 slot 上要到一张，全局就分完了。
+	for range 3 { // 第一次是向全局库要配额时发现分完了，之后是进程里记着的“在这个 slot 上领完了”
 		_, err := e.claim(t.Context(), 3, batch, "c")
 		wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
 	}
-	if _, gone := e.svc.soldOut.Load(batch); !gone {
+	if _, gone := e.svc.soldOut.Load(slotBatch{batch, e.store.SlotOfUser(3)}); !gone {
 		t.Error("the sold-out batch is not remembered")
 	}
 	// 被拒绝的人没有留下已领数：事务整个回滚了。
@@ -332,11 +457,11 @@ func TestClaimSoldOut(t *testing.T) {
 		t.Errorf("claimed = %d, want 2", n)
 	}
 
-	// 另一个实例（没有进程里的记忆）第一次读到这个批次时就知道它领完了。
+	// 另一个实例（没有进程里的记忆）第一次有人来领时就知道它领完了。
 	fresh := New(e.store, e.svc.ids, e.svc.logger, WithClock(e.svc.now))
 	_, err := fresh.Claim(t.Context(), &couponv1.ClaimRequest{UserId: 4, BatchId: batch, IdempotencyKey: "d"})
 	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
-	if _, gone := fresh.soldOut.Load(batch); !gone {
+	if _, gone := fresh.soldOut.Load(slotBatch{batch, e.store.SlotOfUser(4)}); !gone {
 		t.Error("a fresh instance did not notice the batch is sold out")
 	}
 }
@@ -546,7 +671,7 @@ func TestListUserCoupons(t *testing.T) {
 	}
 	locked := list(&couponv1.ListUserCouponsRequest{Status: couponv1.UserCouponStatus_USER_COUPON_STATUS_LOCKED})
 	want("locked", locked, ids[1])
-	if c := locked.GetCoupons()[0]; c.GetOrderId() != 501 || c.GetStatus() != couponv1.UserCouponStatus_USER_COUPON_STATUS_LOCKED {
+	if c := locked.GetCoupons()[0]; c.GetOrderId() != o(501) || c.GetStatus() != couponv1.UserCouponStatus_USER_COUPON_STATUS_LOCKED {
 		t.Errorf("locked coupon: %v", c)
 	}
 	want("available", list(&couponv1.ListUserCouponsRequest{Status: couponv1.UserCouponStatus_USER_COUPON_STATUS_AVAILABLE}),
@@ -583,7 +708,7 @@ func TestListUserCoupons(t *testing.T) {
 }
 
 func orderEvent(order, coupon int64, body string) *eventv1.OrderEvent {
-	ev := &eventv1.OrderEvent{OrderId: order, UserId: 7, UserCouponId: coupon}
+	ev := &eventv1.OrderEvent{OrderId: o(order), UserId: 7, UserCouponId: coupon}
 	switch body {
 	case "paid":
 		ev.Body = &eventv1.OrderEvent_Paid{Paid: &eventv1.OrderPaid{PaymentId: 1}}

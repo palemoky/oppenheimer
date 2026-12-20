@@ -3,7 +3,7 @@ package e2e
 // 优惠券的端到端用例（设计文档 8a、ADR-0066）：领券 → 带券下单 → 支付、取消、关单、券不可用这四条路，
 // 每条路的终点都核对三方：订单（应付和优惠）、库存、券的状态。
 //
-// 依赖：E2E_COUPON_BIN（coupon 可执行文件，用它的 template、batch 子命令建模板和批次）、E2E_COUPON_DSN（券的库）。
+// 依赖：E2E_COUPON_BIN（coupon 可执行文件，用它的 template、batch 子命令建模板和批次）、E2E_COUPON_DSN（券的全局库）、E2E_COUPON_SHARD_DSNS（券的分片库，逗号分隔）。
 // 两个都由 scripts/e2e.sh 设；没有设时（集群上的 e2e，券服务还没有部署）这些用例跳过。
 // E2E_ORDER_DSNS 有的时候另外从订单表读失败原因：对外的订单里只有 failed，没有原因码。
 
@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	couponBinEnv = "E2E_COUPON_BIN"
-	couponDSNEnv = "E2E_COUPON_DSN"
+	couponBinEnv       = "E2E_COUPON_BIN"
+	couponDSNEnv       = "E2E_COUPON_DSN"
+	couponShardDSNsEnv = "E2E_COUPON_SHARD_DSNS"
 
 	// 用例共用一个批次：满 30 元减 5 元，不限商品，领到之后一天内有效。
 	couponThreshold = 3000
@@ -55,10 +56,15 @@ type userCoupon struct {
 	OrderID      string `json:"order_id"`
 }
 
+// couponAdminEnv 是运行 coupon 子命令的环境：全局库和分片库的 DSN。
+func couponAdminEnv() []string {
+	return append(os.Environ(), "MYSQL_DSN="+os.Getenv(couponDSNEnv), "MYSQL_SHARD_DSNS="+os.Getenv(couponShardDSNsEnv))
+}
+
 // couponAdmin 运行 coupon 可执行文件的管理子命令（template、batch），返回它打印的 {key: N} 里的 N。
 func couponAdmin(key string, args ...string) (string, error) {
 	cmd := exec.CommandContext(context.Background(), os.Getenv(couponBinEnv), args...)
-	cmd.Env = append(os.Environ(), "MYSQL_DSN="+os.Getenv(couponDSNEnv))
+	cmd.Env = couponAdminEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr []byte

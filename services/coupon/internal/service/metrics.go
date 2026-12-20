@@ -37,6 +37,8 @@ var (
 	// 任务坏了要看 coupon.expire.rounds 的 error。
 	expireLag = otelx.Gauge(meter, "coupon.expire.lag",
 		"过期任务每一轮开始时，最早该过期而还没过期的券已经超期多少秒；没有这样的券时是 0")
+	quotaGrants = otelx.Counter(meter, "coupon.quota.grants",
+		"从全局库的批次里给一个 slot 分出一份配额的次数（全局那一行被改的次数）")
 	remindersSent = otelx.Counter(meter, "coupon.reminders",
 		"写进本地消息表的到期提醒的条数（一个用户一条）")
 	couponsReminded = otelx.Counter(meter, "coupon.reminded",

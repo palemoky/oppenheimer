@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -49,7 +50,8 @@ type RemindResult struct {
 	Skipped bool
 }
 
-// RemindRound 跑一轮到期提醒。和过期任务用同一把互斥锁，同一时刻只有一个实例在做。
+// RemindRound 跑一轮到期提醒：分片库一个一个做，每个库里 slot 一个一个做。
+// 和过期任务用同一把互斥锁（每个库一把），一个库同一时刻只有一个实例在做。
 //
 // 一批：不加锁地按 (remind_at, user_id) 的索引看一批到了时间的行，取出里面的用户，逐个用户处理（remindUser）。
 // 一个用户处理完，他到了时间的券的 remind_at 都清掉了，下一批扫到的是别的行。
@@ -60,32 +62,63 @@ func (s *Service) RemindRound(ctx context.Context, cfg SweepConfig) (RemindResul
 		res.Skipped = true
 		return res, nil
 	}
-	release, err := s.store.LockExpirer(ctx)
+	now := s.now()
+	res.Skipped = true
+	var errs []error
+	for db := range s.store.DBs() {
+		ran, err := s.remindDB(ctx, cfg, db, now, &res)
+		if ran {
+			res.Skipped = false
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("shard db %d: %w", db, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+// remindDB 做一个分片库上的所有 slot。ran 为 false 表示别的实例正拿着这个库的互斥锁。
+func (s *Service) remindDB(ctx context.Context, cfg SweepConfig, db int, now time.Time, res *RemindResult) (ran bool, err error) {
+	lctx, cancel := context.WithTimeout(ctx, cfg.BatchTimeout)
+	release, err := s.store.LockExpirer(lctx, db)
+	cancel()
 	if errors.Is(err, store.ErrExpirerRunning) {
-		res.Skipped = true
-		return res, nil
+		return false, nil
 	}
 	if err != nil {
-		return res, err
+		return false, err
 	}
 	defer release()
-	// 写进去的消息在提交之后才看得见；这一轮结束时催一次中继，不用每个用户催一次。
+	// 写进去的消息在提交之后才看得见；这个库做完时催一次它的中继，不用每个用户催一次。
+	before := res.Users
 	defer func() {
-		if res.Users > 0 && s.kick != nil {
-			s.kick()
+		if res.Users > before && s.kick != nil {
+			s.kick(db)
 		}
 	}()
 
-	now := s.now()
+	for _, slot := range s.store.Router().SlotsOf(db) {
+		if err := s.remindSlot(ctx, cfg, slot, now, res); err != nil {
+			return true, fmt.Errorf("slot %d: %w", slot, err)
+		}
+	}
+	return true, nil
+}
+
+// remindSlot 在一个 slot 上一批一批做，最多 MaxBatches 批。
+func (s *Service) remindSlot(ctx context.Context, cfg SweepConfig, slot int, now time.Time, res *RemindResult) error {
 	for range cfg.MaxBatches {
-		users, seen, err := s.remindUsers(ctx, cfg, now)
+		users, seen, err := s.remindUsers(ctx, cfg, slot, now)
 		if err != nil {
-			return res, err
+			return err
 		}
 		for _, u := range users {
 			n, err := s.remindUser(ctx, cfg, u, now)
 			if err != nil {
-				return res, err
+				return err
 			}
 			if n > 0 {
 				res.Users++
@@ -95,24 +128,24 @@ func (s *Service) RemindRound(ctx context.Context, cfg SweepConfig) (RemindResul
 			}
 		}
 		if seen < cfg.BatchSize {
-			return res, nil
+			return nil
 		}
 		if cfg.Pause > 0 {
 			select {
 			case <-ctx.Done():
-				return res, ctx.Err()
+				return ctx.Err()
 			case <-time.After(cfg.Pause):
 			}
 		}
 	}
 	res.More = true
-	return res, nil
+	return nil
 }
 
-func (s *Service) remindUsers(ctx context.Context, cfg SweepConfig, now time.Time) (users []int64, seen int, err error) {
+func (s *Service) remindUsers(ctx context.Context, cfg SweepConfig, slot int, now time.Time) (users []int64, seen int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.BatchTimeout)
 	defer cancel()
-	return s.store.ListRemindUsers(ctx, now, cfg.BatchSize)
+	return s.store.ListRemindUsers(ctx, slot, now, cfg.BatchSize)
 }
 
 // remindUser 处理一个用户到了提醒时间的券，返回进了提醒的张数（0 表示没有发提醒）。
@@ -134,7 +167,7 @@ func (s *Service) remindUser(ctx context.Context, cfg SweepConfig, userID int64,
 		if attempt > 1 {
 			s.logger.WarnContext(ctx, "remind transaction deadlocked, retrying", "attempt", attempt)
 		}
-		return s.store.InTx(ctx, func(tx *store.Tx) error {
+		return s.store.InSlotTx(ctx, s.store.SlotOfUser(userID), func(tx *store.Tx) error {
 			reminded = 0 // 事务可能因为死锁重来
 			due, err := tx.DueRemindersForUpdate(ctx, userID, ids, now)
 			if err != nil {

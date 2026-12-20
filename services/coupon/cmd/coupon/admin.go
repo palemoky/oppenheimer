@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/palemoky/oppenheimer/pkg/mysqlx"
-	coupon "github.com/palemoky/oppenheimer/services/coupon"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/service"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
@@ -24,8 +22,12 @@ const adminUsage = `usage:
   coupon template [flags]       create a coupon template, print {"template_id":N}
   coupon batch [flags]          create a coupon batch, print {"batch_id":N}
   coupon expire                 mark coupons past their validity as EXPIRED, print {"expired":N}
+  coupon migrate-shards [-truncate]
+                                move the pre-sharding coupon data from the global database into the shard
+                                databases, then rename the legacy tables to moved_*; stop every coupon replica first
 
-The subcommands write to the database named by MYSQL_DSN and apply migrations first.
+The subcommands use the global database named by MYSQL_DSN and the shard databases named by
+MYSQL_SHARD_DSNS, and apply migrations first.
 Run "coupon template -h" or "coupon batch -h" for the flags`
 
 // runAdmin 执行建模板、建批次的子命令。结果是一行 JSON，写到 out。
@@ -33,6 +35,8 @@ Run "coupon template -h" or "coupon batch -h" for the flags`
 // 模板建好之后不能改（用户手里的券按模板读规则），所以没有修改和删除的命令：要换规则就再建一个。
 func runAdmin(ctx context.Context, cfg config, args []string, out io.Writer) error {
 	var build func(context.Context, *store.Store, time.Time) (any, error)
+	// migrate 不为 nil 时这是 migrate-shards：它要直接用各个库，不经过 store。
+	var migrate func(context.Context, *databases) (any, error)
 	switch args[0] {
 	case "template":
 		t, err := parseTemplate(args[1:])
@@ -83,19 +87,27 @@ func runAdmin(ctx context.Context, cfg config, args []string, out io.Writer) err
 				}
 			}
 		}
+	case "migrate-shards":
+		truncate, err := parseMigrateShards(args[1:])
+		if err != nil {
+			return err
+		}
+		migrate = func(ctx context.Context, dbs *databases) (any, error) { return migrateShards(ctx, dbs, truncate) }
 	default:
 		return fmt.Errorf("unknown subcommand %q\n%s", args[0], adminUsage)
 	}
 
-	db, err := mysqlx.Open(ctx, mysqlx.Config{DSN: cfg.mysqlDSN})
+	dbs, err := openDatabases(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("open mysql: %w", err)
+		return err
 	}
-	defer db.Close()
-	if err := mysqlx.Migrate(ctx, db, coupon.Migrations, coupon.MigrationsDir); err != nil {
-		return fmt.Errorf("migrate: %w", err)
+	defer dbs.Close()
+	var res any
+	if migrate != nil {
+		res, err = migrate(ctx, dbs)
+	} else {
+		res, err = build(ctx, dbs.store, time.Now().UTC())
 	}
-	res, err := build(ctx, store.New(db), time.Now().UTC())
 	if err != nil {
 		return err
 	}

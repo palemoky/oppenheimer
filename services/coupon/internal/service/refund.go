@@ -62,7 +62,7 @@ func (s *Service) handleRefunded(ctx context.Context, ev *eventv1.OrderEvent) er
 	}
 	var recorded bool
 	redeemed, returned := 0, 0 // 这一次补核销了几张券、退回了几张券
-	err = s.inTx(ctx, func(tx *store.Tx) error {
+	err = s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
 		recorded, redeemed, returned = false, 0, 0
 		l, found, err := tx.LockForUpdate(ctx, orderID)
 		if err != nil {

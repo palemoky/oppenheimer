@@ -1,11 +1,15 @@
 // Package service 实现 coupon 的 gRPC 接口与券的业务规则：领券（防超发、每人限领），
 // 一笔订单对券的锁定、核销、释放，以及下单之前的试算。设计见 docs/design/8a-coupon.md、8b-coupon-stacking.md。
+//
+// 用户的券按用户分片（8b-coupon-sharding.md，ADR-0070）：每个请求先算出它在哪个 slot，事务绑定在那个 slot 上。
+// 只有领券要碰全局库（批次的配额），见 claim.go。
 package service
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -59,22 +63,42 @@ type Service struct {
 	now    func() time.Time
 	// txRetry 的 MaxAttempts 只在测试中调为 1，用来证明某些场景根本不会死锁，而不是靠重试掩盖。
 	txRetry retry.Policy
-	// db 包住请求路径上对库的访问：熔断器加时限（见 dbCall）。
-	db *mysqlx.Guard
+	// globalDB、shardDBs 包住请求路径上对库的访问：熔断器加时限（见 globalCall、shardCall）。
+	// 每个库一个熔断器：一个分片库坏了，不该把另一个库上的用户也挡在外面。
+	globalDB *mysqlx.Guard
+	shardDBs []*mysqlx.Guard // 下标是分片库的序号
+
+	// grantLimit 是一份配额最多多少张（store.GrantSize）。
+	// refills 让同一个（批次, slot）同时只有一个请求在“要配额再领”的那条路上；primed 记着这个进程见过哪些
+	// （批次, slot）手里有配额，见过的才直接做领券的事务（claim.go 的 claimSlow）。
+	grantLimit int64
+	refills    sync.Map // slotBatch -> chan struct{}（容量 1，当锁用，等的时候可以被 ctx 取消）
+	primed     sync.Map // slotBatch -> struct{}
 
 	// 到期提醒（remind.go）。remindLead 是提前多久提醒；eventTopic 为空表示不发提醒（没有配 Kafka 的测试和命令行）；
-	// kick 在提醒的事务提交之后调用，让 outbox 的中继马上发。
+	// kick 在提醒的事务提交之后调用，让事务所在的那个分片库的 outbox 中继马上发。
 	remindLead time.Duration
 	eventTopic string
-	kick       func()
+	kick       func(db int)
 
 	// templates、batches 缓存模板和批次里不会变的部分（规则、总量、限领、领取时间），键是 ID。
-	// 模板建好之后不改；批次只有 claimed 会变，它不在缓存里。所以不用过期，也不用失效。
+	// 模板建好之后不改；批次只有 allocated 会变，缓存里的那个数不可信。所以不用过期，也不用失效。
 	templates sync.Map // int64 -> store.Template
-	batches   sync.Map // int64 -> store.Batch（Claimed 字段不可信）
-	// soldOut 记着已经领完的批次。已领数只增不减，领完是不可逆的：记下之后这个批次的请求不再进数据库。
-	soldOut sync.Map // int64 -> struct{}
+	batches   sync.Map // int64 -> store.Batch（Allocated 字段不可信）
+	// soldOut 记着在哪个 slot 上已经领完的批次：这个 slot 的配额用完了，全局也分完了。
+	// 两个数都只增不减，领完是不可逆的：记下之后这个 slot 上这个批次的请求不再进事务。
+	// 按 slot 记而不是按批次：全局分完时别的 slot 手里可能还有没领的配额（设计文档 8b（四）的 4.4）。
+	soldOut sync.Map // slotBatch -> struct{}
 }
+
+// slotBatch 是“一个批次在一个 slot 上”。
+type slotBatch struct {
+	batchID int64
+	slot    int
+}
+
+// DefaultGrantLimit 是一份配额最多多少张。
+const DefaultGrantLimit = 500
 
 // Option 是 New 的可选配置。
 type Option func(*Service)
@@ -89,33 +113,52 @@ func WithTxRetry(p retry.Policy) Option {
 	return func(s *Service) { s.txRetry = p }
 }
 
-// WithReminders 打开到期提醒：事件写进本地消息表，发往 topic。kick 在事务提交之后调用（outbox.Relay.Kick），可以是 nil。
-func WithReminders(topic string, kick func()) Option {
+// WithReminders 打开到期提醒：事件写进本地消息表，发往 topic。kick 在事务提交之后调用，参数是事务所在的分片库的序号
+// （每个库一个 outbox.Relay），可以是 nil。
+func WithReminders(topic string, kick func(db int)) Option {
 	return func(s *Service) { s.eventTopic, s.kick = topic, kick }
+}
+
+// WithGrantLimit 设置一份配额最多多少张。1 表示每张券都向全局库要一份，相当于没有配额（压测的对照）。
+func WithGrantLimit(n int64) Option {
+	return func(s *Service) { s.grantLimit = max(n, 1) }
 }
 
 // New 返回使用 st 的 Service，券号由 ids 生成。
 func New(st *store.Store, ids IDGenerator, logger *slog.Logger, opts ...Option) *Service {
-	s := &Service{store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry, remindLead: DefaultRemindLead}
+	s := &Service{
+		store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry,
+		remindLead: DefaultRemindLead, grantLimit: DefaultGrantLimit,
+	}
 	for _, opt := range opts {
 		opt(s)
 	}
-	s.db = mysqlx.NewGuard("coupon-db", logger)
+	s.globalDB = mysqlx.NewGuard("coupon-db", logger)
+	s.shardDBs = make([]*mysqlx.Guard, st.DBs())
+	for i := range s.shardDBs {
+		s.shardDBs[i] = mysqlx.NewGuard("coupon-db-"+strconv.Itoa(i), logger)
+	}
 	return s
 }
 
-// dbCall 是请求路径上对库的一次访问（一次读，或者一个事务连同它的死锁重试），经过熔断器和时限。
-func (s *Service) dbCall(ctx context.Context, fn func(context.Context) error) error {
-	return s.db.Do(ctx, dbTimeout, fn)
+// globalCall 是请求路径上对全局库的一次访问，经过熔断器和时限。
+func (s *Service) globalCall(ctx context.Context, fn func(context.Context) error) error {
+	return s.globalDB.Do(ctx, dbTimeout, fn)
 }
 
-func (s *Service) inTx(ctx context.Context, fn func(*store.Tx) error) error {
-	return s.dbCall(ctx, func(ctx context.Context) error {
+// shardCall 是请求路径上对 slot 所在的分片库的一次访问（一次读，或者一个事务连同它的死锁重试），经过那个库的熔断器和时限。
+func (s *Service) shardCall(ctx context.Context, slot int, fn func(context.Context) error) error {
+	return s.shardDBs[s.store.DBOf(slot)].Do(ctx, dbTimeout, fn)
+}
+
+// inTx 在 slot 上跑一个事务，死锁时重试。
+func (s *Service) inTx(ctx context.Context, slot int, fn func(*store.Tx) error) error {
+	return s.shardCall(ctx, slot, func(ctx context.Context) error {
 		return retry.Do(ctx, s.txRetry, func(ctx context.Context, attempt int) error {
 			if attempt > 1 {
 				s.logger.WarnContext(ctx, "transaction deadlocked, retrying", "attempt", attempt)
 			}
-			return s.store.InTx(ctx, fn)
+			return s.store.InSlotTx(ctx, slot, fn)
 		})
 	})
 }
@@ -125,7 +168,7 @@ func (s *Service) template(ctx context.Context, id int64) (t store.Template, fou
 	if v, ok := s.templates.Load(id); ok {
 		return v.(store.Template), true, nil
 	}
-	err = s.dbCall(ctx, func(ctx context.Context) error {
+	err = s.globalCall(ctx, func(ctx context.Context) error {
 		t, found, err = s.store.GetTemplate(ctx, id)
 		return err
 	})
@@ -136,12 +179,12 @@ func (s *Service) template(ctx context.Context, id int64) (t store.Template, fou
 	return t, true, nil
 }
 
-// batch 返回一个批次里不会变的部分，先看缓存。不存在时 found 为 false。返回值的 Claimed 不可信。
+// batch 返回一个批次里不会变的部分，先看缓存。不存在时 found 为 false。返回值的 Allocated 不可信。
 func (s *Service) batch(ctx context.Context, id int64) (b store.Batch, found bool, err error) {
 	if v, ok := s.batches.Load(id); ok {
 		return v.(store.Batch), true, nil
 	}
-	err = s.dbCall(ctx, func(ctx context.Context) error {
+	err = s.globalCall(ctx, func(ctx context.Context) error {
 		b, found, err = s.store.GetBatch(ctx, id)
 		return err
 	})
@@ -149,10 +192,6 @@ func (s *Service) batch(ctx context.Context, id int64) (b store.Batch, found boo
 		return store.Batch{}, false, err
 	}
 	s.batches.Store(id, b)
-	if b.Claimed >= b.Total {
-		// 刚读到的就是领完的：已领数只增不减，这个结论不会过时。
-		s.soldOut.Store(id, struct{}{})
-	}
 	return b, true, nil
 }
 
