@@ -202,7 +202,7 @@
 - [ ] 券过期处理：批量过期任务、到期提醒
   - 设计经主人确认（2026-12-20，[设计 8b（三）](../design/8b-coupon-expiry.md)第 8 节六件事都按建议），取舍在 [ADR-0069](../adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)。
   - [x] proto：`event.v1` 的 `CouponEvent`、`CouponsExpiringSoon`；`api/eventx` 的 `TopicCouponEvents`、`UserKey`、编解码（2026-12-20）
-  - [x] 本机实现（2026-12-20，`phase-8b-expiry`，没有提交）
+  - [x] 本机实现（2026-12-20，`phase-8b-expiry`，PR #39）
     - **过期**（`internal/service/expire.go`）：`ExpireRound` 先拿 `GET_LOCK('coupon-expirer:<库名>', 0)`，拿不到这一轮跳过；一批先不加锁按 `(status, valid_until)` 找 500 个候选，再在事务里走主键、按券号加锁、重新核对、改成 `EXPIRED`（顺手清 `remind_at`）、每张一条流水。一轮最多 200 批，批间停 20 毫秒。不经过请求路径的熔断器。
     - **提醒**（`remind.go`）：领券时算 `remind_at`（到期前 24 小时；从能用到到期不满 48 小时的是 `NULL`）。`RemindRound` 按 `(remind_at, user_id)` 找到了时间的用户，每个用户一个事务：锁住他到了时间的券、全部清掉 `remind_at`、其中还可用没到期的合成一条 `CouponEvent` 写进本地消息表。
     - **迁移 `00004`**：`remind_at` 列（`INSTANT`）、索引（`INPLACE, LOCK=NONE`）、按同一条规则回填、`outbox` 表（有测试核对它和 `pkg/outbox.Schema` 一致）。

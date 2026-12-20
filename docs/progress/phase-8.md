@@ -4,6 +4,16 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 07:30 UTC 写的（PR #38 合并、过期处理本机写完没有提交）
+
+**写于 2026-12-20 约 07:30 UTC。**主人说了“合并 PR #38，过期处理六件事都按建议”。**PR #38 合并了；8b 第三项（券过期处理）在本机写完了，全部在 `phase-8b-expiry` 的工作区里，没有提交、没有推送，集群没有动。**
+
+- **做了什么**（[设计 8b（三）](design/8b-coupon-expiry.md)，[ADR-0069](adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)）：过期任务（`ExpireRound`，先不加锁找候选、再按券号加锁核对）；到期提醒（`remind_at` 列、`RemindRound`、`event.v1` 的 `CouponEvent` 经本地消息表发到 `coupon.events`）；迁移 `00004`；coupon 进程里的循环、两个开关、Kafka 生产者和中继；`coupon expire` 子命令。细节在[计划文件](plan/phase-8-coupon.md) 8b 第三项下面，和设计初稿不一样的七处在设计第 10 节。
+- **验证**：`make lint` 全仓库 0 问题；coupon、api、recon 模块的 `make test` 通过；`make e2e` 通过（含新的 `TestCouponExpires`）。**没有跑的**：其余模块的 `make test`（这次只给 `event.v1` 加了消息，没有改它们）、`make test-faults`。提交前要跑全。
+- **告警、看板、runbook** 也做了（两条 warning 告警、看板三个面板、`docs/runbooks/coupon-expire.md`），`make rules-test` 通过。**指标在 Prometheus 里的名字是按约定推的，部署后要核对**；runbook 里手工跑 `/app/coupon expire` 的命令没有在集群上跑过。
+- **本机现在**：compose 起着；七个服务没有在跑。order 的测试本机仍然慢（818 秒），旧测试库不是原因（见“阻塞项”第一条）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-20 约 07:10 UTC 写的（PR #38 的 CI 通过、过期处理的设计草稿）
 
 **写于 2026-12-20 约 07:10 UTC。**这次会话没有动代码、没有动集群、没有提交。**8b 第三项（券过期处理）的设计草稿写了，等主人定；PR #38 的 CI 全部通过，等主人说合不合并。**
