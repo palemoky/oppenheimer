@@ -1,0 +1,25 @@
+# location 服务（设计文档 10a、10b）：附近的门店、配送范围、骑手位置、派单。release 名 location。
+# 没有 gRPC 下游，只有入站（9087）过边车；调用方是 gateway 和 order（规则在 deploy/cluster/mesh/location.yaml）。
+replicas: 2   # 派单的三个后台任务不选主：每一步都是带前置条件的更新，两个副本撞上只是一个白做（设计 10b 的 5.5）
+ports: {http: 8087, grpc: 9087}
+# 资源是拟的，还没有在集群上压测过（阶段 10 的压测之后按实测重定）。CPU 照 payment、coupon 的数。
+# 内存比它们多：配送范围整份在进程内存里（10 万个范围 23 MB，设计 10a 的实测），按 Go 堆的两倍再留一点余量。
+# 边车用网格的默认值 50m。
+resources: {cpu: 100m, memoryRequestMi: 128, memoryLimitMi: 512}
+
+config:
+  # mutex、block 剖析的采样（和其余服务一样常开；起步值和开销的对照见设计 4b 第 8 节、chart 的 values 注释）。
+  DEBUG_MUTEX_FRACTION: "100"
+  DEBUG_BLOCK_RATE: "1ms"
+  # 消费 order.events（已支付的配送订单生成派单），往 dispatch.events 发派单事件（设计文档 10b 第 5 节）。
+  KAFKA_BROKERS: kafka-kafka-bootstrap.kafka.svc:9092
+  # 骑手的位置索引和 rider:busy：单实例、不持久化（deploy/cluster/redis/redis-geo.yaml，ADR-0064）。
+  # 它不在时只有骑手的三个接口降级（FAILED_PRECONDITION），附近的门店和配送范围照常。
+  GEO_REDIS_ADDR: redis-geo.redis.svc:6379
+
+# 库在共享实例上（deploy/cluster/mysql/mysql-main.yaml 的 databases）。
+secretEnv:
+  - {name: MYSQL_MAIN_PASSWORD, key: main-app-password}
+expandEnv:
+  - name: MYSQL_DSN
+    value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/location_db"

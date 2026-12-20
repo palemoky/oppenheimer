@@ -548,9 +548,9 @@ spec:
         # order.close.delay 不看：它的“积压”是还没到期的延迟关单消息，是机制本身。指标来自 Kafka Exporter，按组名限定这一套。
         - alert: ConsumerNotConsuming
           expr: |
-            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"}) > 0
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|location\\.order-events|orderindex\\.cdc-orders"}) > 0
             and
-            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
+            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|location\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
           for: 10m
           labels:
             severity: warning
@@ -788,6 +788,7 @@ spec:
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="payment"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="orderindex"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="coupon"})
+            or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="location"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"})
           for: 5m
           labels:

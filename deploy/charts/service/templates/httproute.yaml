@@ -15,6 +15,21 @@ spec:
   hostnames:
     {{- toYaml (required "route.hostnames is required when route.enabled" .Values.route.hostnames) | nindent 4 }}
   rules:
+    {{- if .Values.route.blockedPrefixes }}
+    # 不对外的路径：前缀更长的规则优先于下面的 “/”（Gateway API 按最长前缀取，和书写的先后无关），入口直接答 404。
+    - matches:
+        {{- range .Values.route.blockedPrefixes }}
+        - path:
+            type: PathPrefix
+            value: {{ . | trimSuffix "/" | quote }}
+        {{- end }}
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: {{ include "service.name" . }}-blocked
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix
@@ -22,4 +37,21 @@ spec:
       backendRefs:
         - name: {{ include "service.name" . }}
           port: {{ .Values.ports.http }}
+{{- if .Values.route.blockedPrefixes }}
+---
+# 上面那条规则引用的固定应答（Envoy Gateway 的扩展，Gateway API 本身没有“直接应答”）。
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: {{ include "service.name" . }}-blocked
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  directResponse:
+    statusCode: 404
+    contentType: application/json
+    body:
+      type: Inline
+      inline: '{"code":"NOT_FOUND","message":"not found"}'
+{{- end }}
 {{- end }}

@@ -1,0 +1,88 @@
+# redis-geo：骑手的位置索引和 rider:busy（设计文档 10a 第 6 节、10b 第 7 节，ADR-0064）。命名空间 redis，
+# 由 scripts/cluster/middleware.sh redis-geo 用 kubectl apply 装（不是 Helm：只有一个 Deployment 和一个 Service）。
+#
+# 单实例、不持久化、noeviction，和本机 compose 里的 redis-geo 是同样的参数（内存上限除外）：
+#   - 里面的东西都能重建：位置几秒内由上报补回来，rider:busy 由 location 的对账任务从 MySQL 补回来（占用的裁决在 MySQL）。
+#     所以不要主从、不要卷，Pod 没了重新起一个空的就行；这期间骑手的三个接口降级，附近的门店和下单不受影响。
+#   - noeviction：位置被悄悄淘汰的话附近的骑手会少，而且看不出来；写满时宁可上报报错。
+#   - 没有放进 redis-cache（Cluster）：一个城市的位置是一个键，会成为一个槽上的热点，要先按更小的区域拆键（ADR-0046 的“后果”）。
+# 内存：5 万名骑手两个键各 3.6 MB（设计 10a 的实测），64mb 有一个数量级的余量；容器给 128Mi。
+# 没有设密码，和另两套 Redis 一样靠集群内网。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-geo
+  namespace: redis
+  labels: &labels
+    app.kubernetes.io/name: redis-geo
+    app.kubernetes.io/part-of: middleware
+spec:
+  replicas: 1
+  # 先停旧的再起新的：只有一个实例，新旧两个同时在的话 location 的连接分在两个空的 Redis 上。
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis-geo
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      priorityClassName: middleware
+      # 优先放到 k3s-server：两个工作节点的内存 requests 已经到了 89% 和 95%（2026-12-20），
+      # 那里的余量要留给一个节点不在时另一个节点的替身（ADR-0061）。用“优先”不是“必须”。
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: Exists}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:8.10.3
+          args:
+            - --appendonly
+            - "no"
+            - --save
+            - ""
+            - --maxmemory
+            - 64mb
+            - --maxmemory-policy
+            - noeviction
+            # 主线程被卡住超过 100 毫秒记一笔（LATENCY LATEST），和 redis-gate 一样；只记录，不改行为。
+            - --latency-monitor-threshold
+            - "100"
+          ports:
+            - {name: redis, containerPort: 6379}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 128Mi}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: [redis-cli, ping]}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-geo
+  namespace: redis
+  labels:
+    app.kubernetes.io/name: redis-geo
+    app.kubernetes.io/part-of: middleware
+spec:
+  selector:
+    app.kubernetes.io/name: redis-geo
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}

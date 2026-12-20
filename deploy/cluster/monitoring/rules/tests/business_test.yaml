@@ -483,7 +483,7 @@ tests:
         alertname: CDCLaggingTooLong
         exp_alerts: []
 
-  # p. payment 不报指标了，其余六个还在：只报 payment。e2e 命名空间里的 payment 还在报，不能顶替。
+  # p. payment 不报指标了，其余七个还在：只报 payment。e2e 命名空间里的 payment 还在报，不能顶替。
   - name: p_service_metrics_missing
     interval: 30s
     input_series:
@@ -496,6 +496,8 @@ tests:
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="orderindex"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="coupon"}'
+        values: '50x60'
+      - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="location"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"}'
         values: '50x60'

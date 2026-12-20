@@ -1,4 +1,4 @@
-# 共享实例：inventory、payment、商家索引的两个库、订单冷库、优惠券。一主一从，手工切换（docs/infra/mysql-switchover.md）。
+# 共享实例：inventory、payment、商家索引的两个库、订单冷库、优惠券、location（门店、配送范围、骑手、派单）。一主一从，手工切换（docs/infra/mysql-switchover.md）。
 # 2026-12-02 以前是单实例：那天它所在的节点断电 15 分钟，下单和支付停了 16 分钟，除了等没有别的办法（ADR-0057）。
 # 库名和本机 Makefile 的 up-core 建的一致。
 replicas: 2
@@ -21,6 +21,7 @@ databases:
   - coupon_db
   - coupon_db_0
   - coupon_db_1
+  - location_db
 cdc:
   enabled: false
 mysqld:

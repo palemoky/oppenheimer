@@ -27,6 +27,9 @@
 #   refund                               只有 recon-daily 带：订单的退款单对支付单退的钱、对券服务记的补贴。读的是退款表（按订单号有索引），
 #                                        不扫订单表；用 PAYMENT_DSN、COUPON_SHARD_DSNS（券服务记的补贴退回在分片库里）。
 #                                        有退款单的订单不归档，不用读冷库。
+#   dispatch、LOCATION_DSN               只有 recon-hourly 带：已支付的配送订单都有派单（设计文档 10b；订单那一侧按“带配送”过滤，现有的订单一行都不涉及）。
+#                                        不放在 recon-daily：order_delivery 不进冷库，全量跑时已归档的配送订单在订单一侧没有行，
+#                                        它们的派单会报成“只在右”。每小时这次的窗口只有 2 小时，里面的订单不会被归档。
 #   不加 -repair                         对账只报告。索引的自动修复会把差异盖住，Job 就不会失败，告警也就没有了。
 ---
 apiVersion: batch/v1
@@ -111,7 +114,8 @@ spec:
               imagePullPolicy: IfNotPresent
               # 镜像的 ENTRYPOINT 是 /app/entrypoint（指向 recon），这里只给参数。distroless 没有 shell。
               args:
-                - -pairs=payment,stock,replica,index
+                # dispatch 只在每小时这次带（见文件开头）。
+                - -pairs=payment,stock,replica,index,dispatch
                 - -since=2h
                 - -recheck=30s
                 - -timeout=25m
@@ -126,6 +130,8 @@ spec:
                 - {name: MYSQL_DSNS, value: "app:$(MYSQL_ORDER_0_PASSWORD)@tcp(mysql-order-0-primary.mysql.svc:3306)/order_db_0,app:$(MYSQL_ORDER_1_PASSWORD)@tcp(mysql-order-1-primary.mysql.svc:3306)/order_db_1"}
                 - {name: MYSQL_REPLICA_DSNS, value: "app:$(MYSQL_ORDER_0_PASSWORD)@tcp(mysql-order-0-replica.mysql.svc:3306)/order_db_0,app:$(MYSQL_ORDER_1_PASSWORD)@tcp(mysql-order-1-replica.mysql.svc:3306)/order_db_1"}
                 - {name: MERCHANT_INDEX_DSNS, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_1"}
+                # 派单的库：只有 dispatch 这一对读它。
+                - {name: LOCATION_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/location_db"}
                 - {name: PAYMENT_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/payment_db"}
                 - {name: INVENTORY_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/inventory_db"}
               resources:
