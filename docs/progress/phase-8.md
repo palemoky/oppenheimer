@@ -4,6 +4,20 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 12:10 UTC 写的（分片本机做完，开了 PR #42）
+
+**写于 2026-12-20 约 12:10 UTC。**阶段 10 的压测停了之后，**把分片的代码编译通过、测试改完、新测试写完，recon、脚本、集群的 values 都跟上了。没有动集群，没有提交。**上一段断点标的“约 12:30 UTC”是写错的时间（实际在这之前）。
+
+- **做了的**（分支 `phase-8b-sharding`，细节和勾选在[计划文件](plan/phase-8-coupon.md) 8b 第四项下面）：coupon 按 slot 路由和配额的全部代码、`migrate-shards`、新旧测试；recon 的三个比对和计数核对改成读全局库加分片库（Opus 子 Agent 做的，主会话读过 diff）；`Makefile`、`run-local.sh`、`e2e.sh`、`recon.sh` 建并传两个分片库；集群的 values（coupon 三份、`mysql-main` 的库清单、`recon-daily`、e2e 的库清单）改了**但没有下发**；runbook `coupon-expire.md`、`recon.md`。
+- **实现时和初稿不一样的七处**在[设计 8b（四）](design/8b-coupon-sharding.md)第 11 节。最要紧的一处：并发测试里初稿的领券会**死锁**（没有配额时事务回滚，撤掉了 `INSERT ... ON DUPLICATE KEY` 插入的行），领券改成了快慢两条路。
+- **跑过的**：全仓库 `make lint` 通过。`make test`（带 `-timeout=40m`）分两段跑完：第一段到 order 的 `readmark` 有一个用例连本机 Redis 超时（“阻塞项”里记过的那一类，单独重跑通过），`make test` 停在那里，后面的模块另外补跑通过。本机 `make e2e` 通过；用 e2e 留下的数据跑 `DB_PREFIX=e2e_ scripts/recon.sh -pairs coupon,refund`，差异 0。`make test-faults` 的结果见本节最后一条。
+- **没做的**：部署到集群（要停写一两分钟跑 `migrate-shards`，要先登记并问主人）；集群上的 e2e；压测。
+- **`pkg/` 和 order 被改了**（`pkg/sharding` 加 `CouponLayout`、新包 `pkg/sharding/shardmeta`，order 的 `store.EnsureShardMeta` 转调它）：和阶段 10 的会话有交集，合并时按并行线的约定第 ④ 条。
+- **两项定时的检查都还没到时间**，没有做：到期提醒（12-21 10:24 UTC 之后）、`recon-daily`（12-20 21:30 UTC 那次）。
+- **本机现在**：compose 起着（12:01 UTC 前后被整套重启过）；被打断的测试留下了一些 `test_*` 库没有清；（`make up-core` 建了 `coupon_db_0`、`coupon_db_1`，是空的，没有跑过迁移）；七个服务没有在跑；e2e 的库（`e2e_*`）留着。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+- `make test-faults`：第一次被本机 compose 的重启打断（12:01 UTC 前后，不算数），阶段 10 跑完后重跑，41 个包全过。之后把 `main`（PR #41，阶段 10 上集群）合了进来，三个文件有冲突（`mysql-main.yaml`、`recon/cronjob.yaml`、`e2e-lib.sh`，两边都留），合并后重跑了 `make lint`、`make rules-test` 和 pkg、coupon、recon 的测试，都过。
+
 ### 2026-12-20 写的，标的是“约 12:30 UTC”（分片的代码写了没编译）
 
 **写于 2026-12-20 约 12:30 UTC。**主人确认了分片设计的七件事（都按建议），并说阶段 10 的会话在压测。**写了 ADR-0070 和分片的大部分代码，但一行都没有编译、没有跑过测试**（k6 在跑时本机不构建、不跑测试）。没有动集群，没有提交。
