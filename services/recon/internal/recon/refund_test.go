@@ -39,7 +39,9 @@ func (x *refundFix) clear() {
 		}
 	}
 	x.f.exec(x.f.payment, "DELETE FROM refunds")
-	x.f.exec(x.c.db, "DELETE FROM coupon_refund")
+	for slot := range x.c.r.Slots() {
+		x.c.onSlot(slot, "DELETE FROM coupon_refund")
+	}
 	x.next = 0
 }
 
@@ -67,10 +69,10 @@ func (x *refundFix) paid(r *testRefund, status int) {
 	}
 }
 
-// recorded 在券库里记下这笔退款的补贴退回（一张券、一行）。
+// recorded 在券的分片库里（订单所在的 slot）记下这笔退款的补贴退回（一张券、一行）。
 func (x *refundFix) recorded(r *testRefund, couponID int64) {
 	x.f.t.Helper()
-	x.f.exec(x.c.db, "INSERT INTO coupon_refund (refund_id, user_coupon_id, sku_id, order_id, amount) VALUES (?, ?, ?, ?, 1)",
+	x.c.at(r.o.id, "INSERT INTO coupon_refund (refund_id, user_coupon_id, sku_id, order_id, amount) VALUES (?, ?, ?, ?, 1)",
 		r.id, couponID, r.o.items[0].sku, r.o.id)
 }
 
@@ -182,7 +184,7 @@ func TestRefund(t *testing.T) {
 		{name: "refund of an order with coupons not recorded by coupon", do: func(*fixture) map[string]want {
 			s := x.seed()
 			r := s.coupon[1]
-			f.exec(x.c.db, "DELETE FROM coupon_refund WHERE refund_id = ?", r.id)
+			x.c.at(r.o.id, "DELETE FROM coupon_refund WHERE refund_id = ?", r.id)
 			return one(ComparisonRefundCoupon, r.key(), OnlyLeft)
 		}},
 		{name: "coupon recorded a refund the order does not have", do: func(*fixture) map[string]want {

@@ -4,8 +4,11 @@ package recon
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 
 	"github.com/palemoky/oppenheimer/pkg/merkle"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 )
 
 // DB 是一个带名字的连接池，名字用于报告和日志。
@@ -74,6 +77,22 @@ type Topology struct {
 	Inventory     *DB
 	// Location 是 location 服务的库（派单在里面）。
 	Location *DB
-	// Coupon 是 coupon 服务的库。
+	// Coupon 是 coupon 服务的全局库（coupon_db：模板、批次、各 slot 的配额账）。
 	Coupon *DB
+	// CouponShards 是 coupon 服务的分片库（用户的券、锁定记录、退款分摊、配额），下标是库的序号，
+	// 个数和顺序与 coupon 服务的 MYSQL_SHARD_DSNS 一致（设计文档 8b（四）第 3 节）。
+	CouponShards []*DB
+}
+
+// couponRouter 返回券的分片布局。给了全局库就必须给分片库，个数要是合法的布局：
+// 少读一个库不会报错，只会悄悄少比一半的券。
+func couponRouter(topo Topology) (*sharding.Router, error) {
+	if len(topo.CouponShards) == 0 {
+		return nil, errors.New("recon: no coupon shard databases (COUPON_SHARD_DSNS)")
+	}
+	r, err := sharding.New(sharding.CouponLayout(len(topo.CouponShards)))
+	if err != nil {
+		return nil, fmt.Errorf("recon: coupon shard router: %w", err)
+	}
+	return r, nil
 }

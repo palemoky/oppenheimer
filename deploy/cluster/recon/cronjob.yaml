@@ -18,12 +18,15 @@
 #   ARCHIVE_DSN                          只有 recon-daily 设。每小时那次的窗口只有 2 小时，里面的订单不会被归档
 #                                        （归档只动旧的终态订单），不用读冷库；全量的要读，否则已归档订单的支付单、
 #                                        预占、索引在订单一侧找不到对应的行，全部报成差异。
-#   coupon、COUPON_DSN                   只有 recon-daily 带：订单对券、券的锁定记录对用户券、批次和每人的已领数。订单那一侧按“带券”过滤，
+#   coupon、COUPON_DSN、COUPON_SHARD_DSNS
+#                                        只有 recon-daily 带：订单对券、券的锁定记录对用户券（读分片库的各 slot 表），以及券的计数核对：
+#                                        批次的配额（全局库）、每个 slot 的配额和已领数、每人的已领数（分片库）。订单那一侧按“带券”过滤，
 #                                        没有索引，是每张订单表一次全表扫描：2026-12-20 量过，约 2650 万行一遍 20 秒，读的是主库。
 #                                        每天一次可以接受，每小时一次不划算，所以 recon-hourly 不带。带券的订单归档之后在冷库里，
 #                                        这一对也读 ARCHIVE_DSN。
 #   refund                               只有 recon-daily 带：订单的退款单对支付单退的钱、对券服务记的补贴。读的是退款表（按订单号有索引），
-#                                        不扫订单表；用 PAYMENT_DSN、COUPON_DSN。有退款单的订单不归档，不用读冷库。
+#                                        不扫订单表；用 PAYMENT_DSN、COUPON_SHARD_DSNS（券服务记的补贴退回在分片库里）。
+#                                        有退款单的订单不归档，不用读冷库。
 #   不加 -repair                         对账只报告。索引的自动修复会把差异盖住，Job 就不会失败，告警也就没有了。
 ---
 apiVersion: batch/v1
@@ -237,8 +240,11 @@ spec:
                 - {name: MERCHANT_INDEX_DSNS, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/merchant_index_db_1"}
                 # 冷库：全量对账的订单一侧要包含已归档的订单（见文件开头）。
                 - {name: ARCHIVE_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/order_archive_db"}
-                # 券的库：只有 coupon 这一对读它。
+                # 券的全局库（模板、批次、配额账）：只有 coupon 这一对的计数核对读它。
                 - {name: COUPON_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db"}
+                # 券的分片库（设计文档 8b（四））：第 i 个是 coupon_db_i，个数和顺序与 coupon 服务的 MYSQL_SHARD_DSNS 一致。
+                # coupon、refund 两对都读；给了 COUPON_DSN 而没给它，recon 报错退出（退出码 2），不悄悄少读。
+                - {name: COUPON_SHARD_DSNS, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_1"}
                 - {name: PAYMENT_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/payment_db"}
                 - {name: INVENTORY_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/inventory_db"}
               resources:
