@@ -199,7 +199,7 @@
       - CI（PR #38）：order 的测试 job 5 分 23 秒（加退款之前 4 分 16 秒）。
       - 没有验证的：没支付的订单来退（e2e 里有）；滚动途中新旧版本并存时的退款（gateway 最后上，那段时间没有入口）；整单退完时券已过期的情况在集群上没有走（单测里有）；退款的吞吐。
       - 留在库里的：88000003 一笔已支付、已退完的订单，两张退款单，`coupon_refund` 四行；它的三张券都可用（两张平台券 12-20 13:20 UTC 过期）。
-- [ ] 券过期处理：批量过期任务、到期提醒
+- [x] 券过期处理：批量过期任务、到期提醒（2026-12-20 部署到集群后做完；一条真的提醒发到 `coupon.events` 还没有见到，12-21 10:24 UTC 之后看）
   - 设计经主人确认（2026-12-20，[设计 8b（三）](../design/8b-coupon-expiry.md)第 8 节六件事都按建议），取舍在 [ADR-0069](../adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)。
   - [x] proto：`event.v1` 的 `CouponEvent`、`CouponsExpiringSoon`；`api/eventx` 的 `TopicCouponEvents`、`UserKey`、编解码（2026-12-20）
   - [x] 本机实现（2026-12-20，`phase-8b-expiry`，PR #39）
