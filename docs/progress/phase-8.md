@@ -4,6 +4,21 @@
 
 ## 按时间的断点
 
+### 2026-12-19 约 16:20 UTC 写的（8b 第一项的代码写完、部署之前）
+
+**写于 2026-12-19 约 16:20 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项（叠加与最优券）的代码全部写完，本机的测试和 e2e 通过；只剩“部署到集群”这一步，还没有动集群。**
+
+- **做完的五步**（细节、测试和与设计不一样的地方都在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面）：
+  - coupon：迁移 `00002`（模板加层和“只能单独用”，新表 `coupon_lock_item`）、多券的 `Lock`（按券号从小到大加锁，全锁或全不锁）、核销和释放按明细、只读的 `Quote`。
+  - inventory：`GetPrices`（直接读库，`stale` 恒为 `false`）。
+  - order：下单请求和 `order.submit` 带券号列表、哈希、`advance` 把列表交给 `Lock` 并核对每张券的优惠、订单表加 `coupons`（热库 `00007`、冷库 `00003`）、事件带全部券号。
+  - gateway：试算接口 `POST /api/v1/coupons/quote` 接上了；两张券的下单请求原样带给 order。
+  - recon：订单对券多比“券号:优惠”的列表，`coupon/held` 认得一笔订单两张券；e2e 加了四个两张券的用例。
+- **顺带修了 `pkg/mysqlx` 的迁移锁**：几个实例同时在空库上迁移会报 `missing zero version migration`（PR #36 的 CI 上 `pkg` 的 `TestMigrateConcurrentOnEmptyDB` 失败过一次）。锁现在包住整个 goose 的 `Up`。本机没有复现出原来的失败，原因是读源码定的，见计划文件。
+- **新旧版本并存时的三条**（部署时要用）：次序是 coupon、order、gateway；旧实例写的没有明细的锁定记录、`coupons` 为 `NULL` 的订单新版本都读得了；一张券的请求哈希和 8a 逐字节相同。
+- **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-19 约 15:15 UTC 写的（8b 第一项的纯计算和接口定义做完之后）
 
 **写于 2026-12-19 约 15:15 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项做完了两步：`rule` 的纯计算、proto 和 OpenAPI；gateway 修了一处并部署到了集群。都提交并推送了。**
