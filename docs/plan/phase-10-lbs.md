@@ -256,7 +256,7 @@
   - **准备一的进展（2026-12-20）**：主会话写了 `deploy/cluster/services/loadtest-rider/gateway.yaml` 和 `services.sh` 的开关 `LOADTEST_RIDER=1`（渲染对过：带上之后 `TRUSTED_PROXIES` 多一个地址、404 的规则没有了）、`scripts/cluster/location.sh`（`seed`、`check`、`counts`；后两个只读的在集群上跑过，不变量成立；`seed` 还没有跑过）。k6 的两个场景和看板是两个 Sonnet 子 Agent 写的，主会话验收后摘了提交（`86982dc` 和它前面一个）：
     - k6：`scripts/cluster/k6.sh` 认 `rider`、`nearby`，数据文件单独同步到发压机的 `~/oppenheimer-k6/data/`，路径和 sha256 记在 `conditions.txt`；`rider.js` 支持 `ORDER_RATE=0`；新场景 `test/k6/nearby.js`。请求名用的是 OpenAPI 的 operationId（`listNearbyStores`、`checkDelivery`）。主会话读过 `k6.sh` 的改动和 `nearby.js`；子 Agent 用 `k6 inspect` 查过选项合法。**没有发过一个请求**：汇总的输出、集群上的整条流程要到准备二的冒烟才验。
     - 看板 `deploy/cluster/monitoring/dashboards/location.json`（46 条表达式）：主会话把每一条拿到集群的 Prometheus 上跑过，没有报错；13 条现在没有数据（冲突、降级、近 5 分钟的骑手请求这类空闲时本来就没有的）。改了一处：在途派单数两个 Pod 报的都是库里的全量，求和会翻倍，改成取最大值。**还没有下发到集群，没有在 Grafana 里看过。**
-- [ ] 可选：批量匹配（看贪心的基线再定）。2026-12-20 的基线：1.2 万名骑手、每秒 40 单时占用冲突每秒 0.08 次，贪心几乎不撞车，建议不做；等主人定。
+- [x] 可选：批量匹配：**不做**（主人 2026-12-21 定）。依据是 2026-12-20 的基线：1.2 万名骑手、每秒 40 单时占用冲突每秒 0.08 次，贪心几乎不撞车。
 
 ## 验收标准
 
