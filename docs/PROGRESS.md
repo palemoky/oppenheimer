@@ -25,14 +25,14 @@
 
 - **代码和文档**：[设计 8b（四）](design/8b-coupon-sharding.md)（第 11 节是实现时和初稿不一样的七处）、ADR-0070、[计划文件](plan/phase-8-coupon.md) 8b 第四项（每个子项做了什么、部署的登记和结果）。主人同意后补了过期任务监控的洞：指标 `coupon.expire.db.runs`、告警 `CouponExpireShardIdle`。
 - **部署**（13:47 到 13:59 UTC）：`mysql-main` 多两个库；coupon 停写 32 秒跑 `migrate-shards`，换成 `51ffeb9-p4`；两个对账 CronJob 换成同一个 tag；告警规则下发了。手工跑的 `recon-daily` 差异 0；冒烟（领券、重放、核销、释放、旧券可见）都对。
-- **PR #42 的 CI**：第一次只有 `faults` 失败（order 的 `TestSweeperSlotTimeoutSkipsHungDB`，时限类的偶发，记在“阻塞项”）；之后又推了几个提交，最后一次的结果写这一节时还没出来，**下次先看**。
+- **PR #42 的 CI**：`ef96271` 上全部通过（14:14 UTC）。中间 `faults` 这个 job 失败过两次，两次是不同的用例，都是真实时间的短时限（记在“阻塞项”），第二次只重跑了这个 job 就过了。之后只推过改本文件的提交。
 - **本机**：`make lint`、`make test`、`make test-faults`、`make e2e`、`make rules-test` 都过过（合并 `main` 的 PR #41 之后重跑了 lint、rules-test 和 pkg、coupon、recon 的测试）。compose 起着，七个服务没有在跑；被打断的那轮测试留下了一些 `test_*` 库没有清。
 - **两项定时的检查还没到时间**：`recon-daily`（12-20 21:30 UTC，第一次用新镜像定时跑）、到期提醒（12-21 10:24 UTC 之后）。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. PR #42 合不合（CI 过了之后）。
+1. PR #42 合不合（CI 在 `ef96271` 上全过了）。
 2. 全局库里的七张 `moved_*` 旧表什么时候删（建议留到压测做完；删之前问主人）。
 3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
@@ -58,7 +58,7 @@
 
 ## 下一步
 
-1. 先看 PR #42 最后一次 CI 的结果。然后两项定时的检查：12-20 21:30 UTC 的 `recon-daily`（成没成功、用了多久；手工那次 5 分 03 秒）；**12-21 10:24 UTC 之后**看到期提醒有没有发出去：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。接着是 8b 的压测（抢券，`COUPON_GRANT_MAX` 取 1 当对照；动集群，登记后先问主人，和阶段 10 的会话错开）。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
+1. 两项定时的检查：12-20 21:30 UTC 的 `recon-daily`（成没成功、用了多久；手工那次 5 分 03 秒）；**12-21 10:24 UTC 之后**看到期提醒有没有发出去：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。接着是 8b 的压测（抢券，`COUPON_GRANT_MAX` 取 1 当对照；动集群，登记后先问主人，和阶段 10 的会话错开）。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
 2. 提交前跑 `make lint test` 和 `make test-faults`（本机都要带 `GOFLAGS='-timeout=40m'`；一个模块失败后面的就不跑了，要看日志里跑到了哪）；新加 runbook 要有固定的七节（`retrieval/chunk` 的测试会查）；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon（现在是三个库）还没有跑过。
 4. 8b 其余各项（分片、压测）动工前各自细化，分片做完了，剩压测。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
@@ -91,6 +91,8 @@
 ## 阻塞项与待确认
 
 - **order 的 `internal/service` 测试包本机带 `-race` 超过 `go test` 默认的 10 分钟上限**（2026-12-20 量的：`main` 上 704 秒，加了退款之后 820 秒；CI 上整个 order 的 job 加退款之前 4 分 16 秒，之后 5 分 23 秒）。本机 `make test` 到 order 会超时，要带 `GOFLAGS='-timeout=40m'`。超时的那次不会清理测试库，会再留下几十个 `test_*` 库。没有查出本机为什么比 CI 慢这么多。**旧测试库不是原因**：12-20 把 `mysql` 里的 `test_*` 库全删了之后重新量（约 07:00 UTC，机器上没有别的在跑），这个包仍然是 818 秒，整个模块 820 秒。Kafka 里的旧 topic 有没有关系没有查。下一步按用例看耗时（`go test -json` 或 `-v` 的每个用例的秒数）。退款的迁移让每个测试库从 256 张表变成 384 张。
+
+- **`pkg/ratelimit` 的 `TestBurstThenDeny/redis` 在 CI 的 `faults` job 上偶发失败过一次**（2026-12-20，PR #42 的 `ef96271`，只重跑这个 job 通过）：`RetryAfter = 317ms, want about 500ms`。Redis 那个变体的令牌桶按真实时钟走，前 5 次请求在 CI 上花了约 180 毫秒，第 6 次算出来的等待时间就少了这么多，测试只容 ±50 毫秒。那次没有改这个包。和下一条在同一个 job 里前后脚出现，像是那段时间 CI 的机器偏慢（没有证实）。再出现时把容差改成按实际流逝的时间算。
 
 - **order 的 `TestSweeperSlotTimeoutSkipsHungDB` 在 CI 的 `faults` job 上偶发失败过一次**（2026-12-20，PR #42 的 `b65e130`）：健康库上那一条关单语句自己超过了 100 毫秒的时限（`close expired order failed ... context deadline exceeded`），订单没被关掉。那次没有改扫描器，本机带标签通过。没有改，再出现时查（和下一条是同一类：真实时间的短时限）。
 
