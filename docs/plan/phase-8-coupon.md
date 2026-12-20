@@ -167,14 +167,14 @@
       - 用新的 recon 镜像一次性只读地跑订单对券（从 `recon-daily` 的模板起的 Job，加 `COUPON_DSN`，`-pairs=coupon -settle=1m`，跑完删了）：`coupon`、`coupon/held` 两边各 2 行、根相同，批次和已领数差异 0。**量到的耗时**：订单那一侧的第一遍用了 20 秒（25 条语句）。两个订单库的订单表合计约 2650 万行、6.4 GB（`information_schema` 的估计值），这一侧按“带券”过滤没有索引，是每张表一次全表扫描；`coupon/held` 那一遍 5 毫秒。`recon-daily` 带上券的代价就是每天多这 20 秒的全表扫描（在主库上）。
       - 没有验证的：滚动途中新旧版本并存时的带券订单（那一分多钟里没有带券的请求）；带券下单和试算的吞吐；有一张券被别的订单占着的情况在集群上没有走（e2e 里有）。
       - 留在库里的：模板 3、批次 3；88000002 一笔已支付的订单（SKU 1002 又卖出 1 件）、两张已核销的券；88000003 三笔失败或取消的订单，三张券都可用。
-- [ ] 部分退款时的券与金额分摊（要先定退款的入口，动工前另写设计）
+- [x] 部分退款时的券与金额分摊（2026-12-20 部署到集群后做完，PR #38）
   - 设计草稿写了（2026-12-20，[设计 8b（二）](../design/8b-coupon-refund.md)），主人 12-20 确认第 10 节的八件事都按建议，取舍在 [ADR-0068](../adr/0068-refund-as-entity-cumulative-proration.md)。
   - 写的时候用脚本核对过的（脚本没有入库）：“累计应退减已退”在随机的退款和失败次序下不多退、退完一分不差（20 万组）；设计第 4 节里两个反例的数。
   - [x] 本机实现（2026-12-20，`phase-8b-refund`，没有提交）：`pkg/prorate`；order 的受理和消费 `refund_completed`（迁移 `00008`）；payment 消费 `refund_requested`（迁移 `00004`）；coupon 消费 `refunded`、整单退完时退券（迁移 `00003`）；gateway 两个接口；recon 的 `refund` 对和 `coupon` 对认 `RETURNED`；`scripts/expand.sh`。和初稿不一样的地方在设计第 12 节。
     - 验证：`make lint` 0 问题；各模块 `make test` 通过（order 要带 `GOFLAGS='-timeout=40m'`，`internal/service` 包本机 820 秒，`main` 上是 704 秒）；`make e2e` 通过，含 `TestRefundInTwoStepsReturnsEverything`（两张券的订单 5197 分分两次退，1732 加 3465，退完两张券回到可用、订单和支付单状态不变、库存不退）和 `TestRefundRefusals`；`make test-faults` 通过（第一次 `readmark` 的 `TestStampConcurrent` 失败，那个包没有改过，单独重跑 10 次都过，其余模块重跑通过）。
     - 测试抓到的：0 分的退款走条件更新时 MySQL 报影响 0 行，被当成了“超过收的钱”（改成不走那条语句）。自查发现的：`refunded` 先于 `paid` 到券服务时会进死信（改成先补核销）。
     - 没有做的：对账里 order 库内的三条不变式、“整单退完时补贴等于优惠”、`refund` 差异的修复（设计第 8 节）；主从对账（`replica`）没有带两张退款表；集群上的 e2e。
-  - [ ] 部署到集群（三个库的迁移，五个镜像，`recon-daily` 加 `refund`）
+  - [x] 部署到集群（三个库的迁移，五个镜像，`recon-daily` 加 `refund`）（2026-12-20 05:32 到 05:36 UTC，主人同意后做的）
     - **登记**（2026-12-20，主人 12-20 说“部署到集群”，次序是之前报给主人的 coupon、payment、order、gateway）。服务的清单没有改动：新的 `RequestRefund`、`ListRefunds` 走 gateway 到 order 已有的默认路由，访问控制按服务不按方法；三个消费者订阅的 topic 都没有变。
     - **次序**（每一步做完核对再做下一步）：
       1. 动之前只读地看（已看）：`coupon_db` 迁移到 2、`payment_db` 到 3；`payments` 约 573 万行，加 `refunded_amount` 写明了 `ALGORITHM=INSTANT`；两个订单库各 4 个槽，`00008` 只建表（每个库 8 张）；`coupon_db` 的 `00003` 建一张表、改两处列注释，`coupon_lock` 只有 13 行。集群上现在的镜像（`b08e397-p4`、`289bbed-p4`）都是本分支的祖先。
@@ -185,6 +185,20 @@
       6. `recon-daily` 的 `-pairs` 加 `refund`，两个 CronJob 换成新的 recon 镜像（`make recon-cron`）；用新镜像一次性只读地跑 `-pairs=refund,coupon`（从 `recon-daily` 的模板起的 Job，跑完删掉）。
     - **回退**：镜像各自退回现在的 tag，次序反过来（gateway → order → payment → coupon）。新加的表和列留着：旧版本的语句写明了列名。回退之前先让已受理的退款走完（`refunds_N` 里没有处理中的）；旧的 coupon 不认识 `RETURNED`（4），整单退完的订单在旧版本的对账里会报差异，所以 recon 的镜像不往回退。
     - **这次不做**：`recon-changes`、`recon-stock`、`recon-totals` 换镜像；退款的压测和故障注入。
+    - **结果**：
+      - 镜像 `27a2035-p4`（`27a2035` 就是登记这一段的那个提交）。四个服务的渲染结果和线上的 release 比过，只差镜像 tag。
+      - coupon 05:32:02 滚动，`00003` 在 05:32:07 应用；payment 05:32:35，`00004` 在 05:32:41 应用（`payments` 573 万行，加列是瞬间的事）；order 05:33:04，两个订单库的迁移到 8、各多 8 张退款表；gateway 05:33:37。版本、新表、新列在主库和从库上都在。每个服务的滚动约 20 秒。
+      - 滚动期间和之后探针每分钟 60 次下单都成功（05:25 到 05:36 的 12 分钟都是 60 成功、0 失败）；四个服务新 Pod 的日志里没有错误，警告只有启动时原来就有的三条；告警只有 Watchdog（05:36 UTC）。
+      - 从入口冒烟（用户 88000003，SKU 1002 三件，店铺券 1000 加平台券 2000，订单 `922361296070705155`，应付 35700）：
+        - 退 4 件答 409 `REFUND_QUANTITY_EXCEEDED`；别的用户来退答 404。
+        - 先退 1 件：受理时答 202、金额 11900、`processing`，同一个幂等键再提交答同一张；3 秒后是 `succeeded`，支付单的 `refunded_amount` 是 11900、状态仍是 `succeeded`，两张券仍是 `redeemed`。
+        - 再退 2 件：金额 23800，合计 35700 等于收的钱；订单仍是 `paid`；两张券回到 `available`，`coupon_lock` 的状态是 4。再退 1 件答 409（剩 0 件）。
+        - `coupon_refund` 四行：平台券 666 加 1334 等于 2000，店铺券 333 加 667 等于 1000。库存没有退（SKU 1002 卖出从 2 变成 5）。
+      - `make recon-cron`：两个 CronJob 换成 `27a2035-p4`，`recon-daily` 的 `-pairs` 多了 `refund`。用新镜像一次性只读地跑 `-pairs=refund,coupon -settle=1m`（从 `recon-daily` 的模板起的 Job，跑了两次，第一次的截止时间比冒烟的订单早 20 秒、没有比到它；两个 Job 都删了）：`refund` 两边各 2 行、`refund/paid` 各 1 行、`refund/coupon` 各 2 行、`coupon` 各 3 行、`coupon/held` 各 2 行，根都相同，差异 0。
+      - **量到的耗时**：`refund/paid` 的第一遍 3.9 到 4.2 秒，其余两个比对几毫秒。慢的是支付单那一侧：按 `refunded_amount > 0` 过滤没有索引，是 `payments`（573 万行）一次全表扫描，读的是主库。每天一次可以接受；这一点设计里没有预见到。
+      - CI（PR #38）：order 的测试 job 5 分 23 秒（加退款之前 4 分 16 秒）。
+      - 没有验证的：没支付的订单来退（e2e 里有）；滚动途中新旧版本并存时的退款（gateway 最后上，那段时间没有入口）；整单退完时券已过期的情况在集群上没有走（单测里有）；退款的吞吐。
+      - 留在库里的：88000003 一笔已支付、已退完的订单，两张退款单，`coupon_refund` 四行；它的三张券都可用（两张平台券 12-20 13:20 UTC 过期）。
 - [ ] 券过期处理：批量过期任务、到期提醒
 - [ ] 用户券表的分片方案
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）

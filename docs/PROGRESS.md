@@ -13,31 +13,31 @@
 
 | | |
 |---|---|
-| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）做完，12-20 部署到了集群并验证过；第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）本机写完、没有提交、没有部署**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-refund`（2026-12-20 从 `main` 开的，没有推送）；PR #37 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
+| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过；第二项在 PR #38，没有合并**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
+| 分支 | `phase-8b-refund`（2026-12-20 从 `main` 开的，推送了，PR #38）；PR #37 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（过期处理、分片、压测）；退款的提交和部署。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（过期处理、分片、压测）。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-20 约 02:15 UTC。**主人 12-20 确认了退款设计的八件事（都按建议），**8b 第二项（退款分摊）的代码在本机写完了，全部在 `phase-8b-refund` 的工作区里，没有提交、没有推送，集群没有动。**
+**写于 2026-12-20 约 05:45 UTC。**主人说了“提交、推送、开 PR”“部署到集群”“旧测试库清一下”，三件都做了。**8b 第二项（退款分摊）提交并推送了（`phase-8b-refund`，PR #38，没有合并），部署到了集群并从入口验证过。**
 
-- **做了什么**（[设计 8b（二）](design/8b-coupon-refund.md)，[ADR-0068](adr/0068-refund-as-entity-cumulative-proration.md)）：`pkg/prorate`（累计应退减已退）；order 受理退款（`RequestRefund`、`ListRefunds`，每个 slot 两张表）并消费 `refund_completed`；payment 消费 `refund_requested`（带上限的条件更新）；coupon 消费 `refunded`（记每张券退回的补贴，整单退完时退券）；gateway 两个接口；recon 新的一对 `refund`、`coupon` 对认 `RETURNED`；`scripts/expand.sh` 的表清单。
-- **验证**：`make lint` 0 问题；各模块 `make test` 通过；`make e2e` 通过（含两个退款用例）；`make test-faults` 通过（`readmark` 的 `TestStampConcurrent` 偶发失败一次，没有改过那个包，重跑 10 次都过）。**order 的 `internal/service` 包本机要 820 秒，要带 `GOFLAGS='-timeout=40m'` 才跑得完**（见“阻塞项”第一条）。
-- **和设计初稿不一样的三处和初稿漏掉的两处**在设计第 12 节，计划变更记了（归档不带退款表、条件更新不要求 `notified`、0 分的退款不走条件更新；`coupon/held` 两侧都要改、`refunded` 先于 `paid` 到时先补核销）。对账没有做的几条在设计第 8 节。
-- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里有 217 个更早的测试留下的 `test_*` 库（没有连接，没有删）。
+- **提交**：`cd6a4ba`（代码）、`2652997`（文档）、`27a2035`（`recon-daily` 加 `refund`、部署的登记），之后一个记部署结果的文档提交。CI 除 `faults` 还在跑之外都通过（写这一段时）；order 的测试 job 5 分 23 秒（之前 4 分 16 秒）。
+- **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第二项最后一个子项下面）：镜像 `27a2035-p4`，按 coupon、payment、order、gateway 一次滚动一个（05:32 到 05:34 UTC）。三个库的迁移在主从上都在。滚动期间探针没有失败，告警只有 Watchdog。
+- **冒烟**：两张券的订单（35700 分）分两次退（11900 加 23800），支付单的 `refunded_amount` 等于收的钱，补贴 666 加 1334、333 加 667，两张券退回，订单和支付单状态不变，库存不退。新的 recon 镜像只读地跑 `refund`、`coupon` 两对，差异 0。
+- **对账**：两个 CronJob 换成 `27a2035-p4`，`recon-daily` 多一对 `refund`。**`refund/paid` 在支付单那一侧是一次全表扫描（573 万行约 4 秒）**，设计里没有预见到。
+- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里 217 个旧的 `test_*` 库删了（加上之前删的 46 个，现在一个不剩）。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **退款的代码要不要提交、推送、开 PR**（工作区里 56 个文件，主人没有说要提交）。
-2. **退款要不要部署到集群**：三个库的迁移（`coupon_db` 的 `00003`、`payment_db` 的 `00004`、两个订单库的 `00008`）加四个服务和 recon 的新镜像，次序初步是 coupon、payment、order、gateway（消费新事件的先上），之后 `recon-daily` 的 `-pairs` 加 `refund`。动之前要在计划里登记具体做法再问。
-3. 本机 `mysql` 里 217 个旧的 `test_*` 库要不要清（`make down-volumes && make up` 会连别的数据一起清）。
-4. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+1. **PR #38 要不要合并**（CI 的 `faults` 写这一段时还在跑，先看结果）。
+2. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-20：退款提交、推送、开 PR（#38）；部署到集群；本机旧的测试库清掉。
 - 12-20：退款设计第 10 节的八件事都按建议（ADR-0068）。
 - 12-20：券服务不在时领券答 503 `UNAVAILABLE` 不改（gateway 对所有下游一致）；合并 PR #37；8b 接下来做退款分摊，先写设计。
 - 12-20：熔断器打开时那条消息多等一次退避（分区停 3.6 秒）不改；没配 `COUPON_ADDR` 时带券的订单保持受理时拒绝；`recon-daily` 带上券（做了）；领券的 Redis 预筛留到 8b 压测之后。
@@ -59,7 +59,7 @@
 
 ## 下一步
 
-1. 问主人“等主人定的”第 1、2 条。12-20 21:30 UTC 的 `recon-daily` 是带券之后第一次定时跑，看一眼成没成功。
+1. 看 PR #38 的 `faults` 过没过，问主人合不合并。12-20 21:30 UTC 的 `recon-daily` 是带券和退款之后第一次定时跑，看一眼成没成功、用了多久。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节（对账的几条不变式、差异的修复、主从对账带上退款表）。
 2. 提交前跑 `make lint test` 和 `make test-faults`；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 4. 8b 其余各项（过期处理、分片、压测）动工前各自细化。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
@@ -68,16 +68,16 @@
 
 ## 集群现在
 
-**告警、镜像和 coupon、inventory、order、gateway 的 Pod、券和订单表的新列是 2026-12-20 00:02 UTC 看的；节点、其余 Pod、故障对象是 12-19 05:00 UTC（留出集结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
+**告警、镜像和 coupon、payment、order、gateway 的 Pod、三个库的迁移是 2026-12-20 05:36 UTC 看的；inventory 的 Pod 是 12-20 00:02 UTC 看的；节点、其余 Pod、故障对象是 12-19 05:00 UTC（留出集结束之后）看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
-- **在响的告警**：只剩 Watchdog（12-20 00:02 UTC）。告警规则和看板 12-19 14:18 UTC 下发过，带 coupon。
-- **镜像**：coupon、inventory、order、gateway `b08e397-p4`（12-19 23:56 到 23:58 UTC 部署；退回用 gateway `ba71933-p4`、order 和 coupon `ee89a38-p4`、inventory `289bbed-p4`，次序 gateway、order、inventory、coupon），payment、orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `b08e397-p4`（12-20 00:19 UTC，`recon-daily` 多一对 `coupon`），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **在响的告警**：只剩 Watchdog（12-20 05:36 UTC）。告警规则和看板 12-19 14:18 UTC 下发过，带 coupon。
+- **镜像**：coupon、payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `27a2035-p4`（12-20 05:35 UTC，`recon-daily` 多 `coupon`、`refund` 两对），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
 - **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **券**：`mysql-main` 上多了 `coupon_db`（备份带上了它）；网格里多了 `coupon` 的路由、两条并发上限和访问控制 `coupon-callers`。库里有冒烟留下的模板 1、批次 1（满 100 减 20，总量 10，12-20 过期）和用户 88000001 的两张券、三笔订单，用户 88000002、88000003 各两张可用的券（验证熔断器时领的）和各一笔 14:01 UTC 下了又取消的订单；12-20 又多了模板 3、批次 3（商家 1 的店铺券，满 100 减 10，总量 100）、88000002 一笔两张券的已支付订单、88000003 三笔失败或取消的订单和三张可用的券；SKU 1002 一共卖出 2 件。`coupon_db` 的迁移到 `00002`，订单表和冷库多了 `coupons` 列。回退：gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
+- **券**：`mysql-main` 上多了 `coupon_db`（备份带上了它）；网格里多了 `coupon` 的路由、两条并发上限和访问控制 `coupon-callers`。库里有冒烟留下的模板 1、批次 1（满 100 减 20，总量 10，12-20 过期）和用户 88000001 的两张券、三笔订单，用户 88000002、88000003 各两张可用的券（验证熔断器时领的）和各一笔 14:01 UTC 下了又取消的订单；12-20 又多了模板 3、批次 3（商家 1 的店铺券，满 100 减 10，总量 100）、88000002 一笔两张券的已支付订单、88000003 三笔失败或取消的订单和三张可用的券；12-20 05:34 UTC 退款的冒烟又多了 88000003 一笔已支付、已退完的订单（两张退款单），它的三张券都可用；SKU 1002 一共卖出 5 件。`coupon_db` 的迁移到 `00003`、`payment_db` 到 `00004`、两个订单库到 `00008`（退款的表和 `payments.refunded_amount`），订单表和冷库多了 `coupons` 列。回退：gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
 - **SKU 下次从 14326 起**（14286 到 14325 是留出集用的，13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的，14266 到 14285 是验证 `s006` 用的）。gateway 两个副本的重启次数是 2 和 1（12-18 验证 `s006` 时被 OOM 杀的，计划内）。
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 00:04 UTC 恢复，当时有 1694 个块（平时约 120，积压的压缩和过期清理在消化）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
@@ -90,7 +90,7 @@
 
 ## 阻塞项与待确认
 
-- **order 的 `internal/service` 测试包本机带 `-race` 超过 `go test` 默认的 10 分钟上限**（2026-12-20 量的：`main` 上 704 秒，加了退款之后 820 秒；CI 上 12-20 整个 order 的 job 是 4 分 16 秒，是加退款之前的）。本机 `make test` 到 order 会超时，要带 `GOFLAGS='-timeout=40m'`。超时的那次不会清理测试库，会再留下几十个 `test_*` 库。没有查出本机为什么比 CI 慢这么多；`mysql` 里积着的旧测试库和 Kafka 里的旧 topic 可能有关，**没有证实**。先试 `make down-volumes && make up` 之后再量一次；还慢就按用例看耗时。退款的迁移让每个测试库从 256 张表变成 384 张，CI 上这个 job 会不会明显变慢要推上去才知道。
+- **order 的 `internal/service` 测试包本机带 `-race` 超过 `go test` 默认的 10 分钟上限**（2026-12-20 量的：`main` 上 704 秒，加了退款之后 820 秒；CI 上整个 order 的 job 加退款之前 4 分 16 秒，之后 5 分 23 秒）。本机 `make test` 到 order 会超时，要带 `GOFLAGS='-timeout=40m'`。超时的那次不会清理测试库，会再留下几十个 `test_*` 库。没有查出本机为什么比 CI 慢这么多；`mysql` 里积着的旧测试库和 Kafka 里的旧 topic 可能有关，**没有证实**。旧测试库 12-20 都删了，**删完之后还没有再量**；还慢就按用例看耗时。退款的迁移让每个测试库从 256 张表变成 384 张。
 
 - **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。
 

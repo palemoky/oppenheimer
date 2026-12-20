@@ -4,6 +4,16 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 02:15 UTC 写的（退款分摊本机写完、没有提交）
+
+**写于 2026-12-20 约 02:15 UTC。**主人 12-20 确认了退款设计的八件事（都按建议），**8b 第二项（退款分摊）的代码在本机写完了，全部在 `phase-8b-refund` 的工作区里，没有提交、没有推送，集群没有动。**
+
+- **做了什么**（[设计 8b（二）](../design/8b-coupon-refund.md)，[ADR-0068](../adr/0068-refund-as-entity-cumulative-proration.md)）：`pkg/prorate`（累计应退减已退）；order 受理退款（`RequestRefund`、`ListRefunds`，每个 slot 两张表）并消费 `refund_completed`；payment 消费 `refund_requested`（带上限的条件更新）；coupon 消费 `refunded`（记每张券退回的补贴，整单退完时退券）；gateway 两个接口；recon 新的一对 `refund`、`coupon` 对认 `RETURNED`；`scripts/expand.sh` 的表清单。
+- **验证**：`make lint` 0 问题；各模块 `make test` 通过；`make e2e` 通过（含两个退款用例）；`make test-faults` 通过（`readmark` 的 `TestStampConcurrent` 偶发失败一次，没有改过那个包，重跑 10 次都过）。**order 的 `internal/service` 包本机要 820 秒，要带 `GOFLAGS='-timeout=40m'` 才跑得完**（见“阻塞项”第一条）。
+- **和设计初稿不一样的三处和初稿漏掉的两处**在设计第 12 节，计划变更记了（归档不带退款表、条件更新不要求 `notified`、0 分的退款不走条件更新；`coupon/held` 两侧都要改、`refunded` 先于 `paid` 到时先补核销）。对账没有做的几条在设计第 8 节。
+- **本机现在**：compose 起着；七个服务没有在跑。`mysql` 里有 217 个更早的测试留下的 `test_*` 库（没有连接，没有删）。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-20 约 01:00 UTC 写的（退款分摊的设计草稿写完、等确认）
 
 **写于 2026-12-20 约 01:00 UTC。**PR #37 合并了（`main` 在 `cfcbfb3`），之后从 `main` 开了 `phase-8b-refund`（没有提交、没有推送）。**8b 第二项（退款分摊）的设计草稿写完了，等主人确认；代码一行没写，集群没有动。**
