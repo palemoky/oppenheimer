@@ -8,7 +8,7 @@
 
 ## 这条告警在说什么
 
-`recon` 是比对几份应当一致的数据的工具：订单主库对从库、订单对商家索引、订单对支付单、订单对库存预占（热库加冷库）。集群里有两个 CronJob（命名空间 `oppenheimer`，清单 `deploy/cluster/recon/cronjob.yaml`，`make recon-cron`）：`recon-hourly`（每小时第 7 分钟，比最近 2 小时前到 30 分钟前的订单）和 `recon-daily`（UTC 21:30，全量，读冷库；2026-12-20 起多比一对订单对券，读 `coupon_db`，订单那一侧是全表扫描，约 2650 万行 20 秒）。退出码 0 无差异、1 有复查后仍存在的差异、2 运行出错（连不上库、超时）。两种失败分开处理（2026-11-23 改，原来是 `backoffLimit: 0`、都不重试、告警分不开）：`backoffLimit: 2` 加 `podFailurePolicy`，退出码 1 走 `FailJob`，不重试，Job 立刻失败，失败原因是 `PodFailurePolicy`；其余的（退出码 2、被杀、panic）重试 2 次，间隔 10 秒、20 秒，耗尽后失败原因是 `BackoffLimitExceeded`。退出码 1 不重试，是因为重跑一次也许就“好了”（在途的状态变了），差异会被盖住；对账只读，别的失败重跑没有副作用。
+`recon` 是比对几份应当一致的数据的工具：订单主库对从库、订单对商家索引、订单对支付单、订单对库存预占（热库加冷库）。集群里有两个 CronJob（命名空间 `oppenheimer`，清单 `deploy/cluster/recon/cronjob.yaml`，`make recon-cron`）：`recon-hourly`（每小时第 7 分钟，比最近 2 小时前到 30 分钟前的订单）和 `recon-daily`（UTC 21:30，全量，读冷库；2026-12-20 起多比一对订单对券，订单那一侧是全表扫描，约 2650 万行 20 秒；券那一侧在用户券分片之后读全局库 `coupon_db` 和两个分片库 `coupon_db_0`、`coupon_db_1`，见下面“常见的原因”里券的那一条）。退出码 0 无差异、1 有复查后仍存在的差异、2 运行出错（连不上库、超时）。两种失败分开处理（2026-11-23 改，原来是 `backoffLimit: 0`、都不重试、告警分不开）：`backoffLimit: 2` 加 `podFailurePolicy`，退出码 1 走 `FailJob`，不重试，Job 立刻失败，失败原因是 `PodFailurePolicy`；其余的（退出码 2、被杀、panic）重试 2 次，间隔 10 秒、20 秒，耗尽后失败原因是 `BackoffLimitExceeded`。退出码 1 不重试，是因为重跑一次也许就“好了”（在途的状态变了），差异会被盖住；对账只读，别的失败重跑没有副作用。
 
 - **`ReconFoundDifferences`**（critical）：只在“有确认的差异”（退出码 1）时响。某个 CronJob 最近一次这种失败的 Job 的开始时间，晚于它上次成功的时间（`kube_cronjob_status_last_successful_time`），持续 1 分钟。规则按 kube-state-metrics 的 `kube_job_status_failed{reason=...}` 分：Job 失败了（`kube_job_failed{condition="true"}`），并且原因不是 `BackoffLimitExceeded`、`DeadlineExceeded`、`Evicted` 的，归这一条。所以认不出原因的失败也一律按“有差异”报（宁可错报成重的）。不直接看失败的 Job 在不在：失败的 Job 会保留 5 个，那样人不删就一直响，下一次对上了也不恢复。
 - **`ReconRunFailed`**（warning）：没跑成：退出码 2（连不上库、超时）重试 2 次仍然失败，也包括撞上 Job 的时限（`DeadlineExceeded`）、被驱逐（`Evicted`）。即最近一次失败的原因是这三种之一，之后还没有成功过，持续 1 分钟。这一次对账没有结论，不代表有差异。重试途中（失败的 Pod 数已经大于 0，但 Job 还没失败）什么都不响。一直跑不成由 `ReconNotRunning`（2.5 小时）接着报。
@@ -38,8 +38,9 @@
 - **还没追上，不是数据坏了。** 积压没清、从库落后、CDC 落后时的差异，等追平再跑一遍（设计 8 第 2 点）。处理：先处理 [consumer-blocked.md](consumer-blocked.md)、[cdc.md](cdc.md) 的告警，再复跑。
 - **商家索引的差异。** 这是唯一可以自动修复的一对（ADR-0022 决定 7）。CDC 落后或停过时会有差异（推断，没有遇到过）。看 [cdc.md](cdc.md)。
 - **已受理的订单没落库被回收**（round-1 第 6 节的 608 个，`verify` 第 15 条）：账是对的、用户看到订单消失。看 [order-backlog.md](order-backlog.md)。
+- **券的计数对不上**（`== coupon counts` 那一段，设计文档 8b（四）的 4.3、第 6 节）。每条带 `slot=`（按整个批次的没有）。`slot_quota_behind`：全局库 `coupon_batch_slot` 给这个 slot 的配额比分片库 `batch_quota_N` 里的多，是分配配额的两步之间崩溃留下的，少发不超发；`recon` 已经隔 2 秒重读确认过，不是在途的分配。处理：这个 slot 下一次要配额时会自己补上；要立刻补，就是把分配的第二步再做一遍（把分片库的 `quota` 设成全局的数，幂等，取大的）。`slot_quota_ahead`、`batch_allocated`、`batch_overallocated`、`slot_claimed`、`slot_oversold`、`batch_oversold`、`user_*`、`batch_missing` 都不该出现，只报告不修，先查是不是有人手工改了库、或者 `COUPON_SHARD_DSNS` 的顺序配错了（分片库的身份在各库的 `shard_meta` 里）。
 - **库存预占对不上。** 认领之后消息进死信的占用不会自动归还（1b 记录的已知缺口），看 [consumer-dead-letter.md](consumer-dead-letter.md)。
-- **`ReconRunFailed`：退出码 2，连不上库或超时。** 它读四个 MySQL 实例（两个订单主库不只是从库）；库挂了、`recon` 的 Pod 起不来、时限（55 分钟）撞上、Pod 被驱逐。Job 已经重试过 2 次，所以不是“某个库连不上半分钟”，要看是哪个库一直连不上。处理：看 `describe job` 里的事件和日志，修好之后手工复跑一次（见下）。
+- **`ReconRunFailed`：退出码 2，连不上库或超时。** 它读四个 MySQL 实例（两个订单主库不只是从库；`recon-daily` 读的券的全局库和两个分片库都在 `mysql-main` 上）；库挂了、`recon` 的 Pod 起不来、时限（55 分钟）撞上、Pod 被驱逐。Job 已经重试过 2 次，所以不是“某个库连不上半分钟”，要看是哪个库一直连不上。处理：看 `describe job` 里的事件和日志，修好之后手工复跑一次（见下）。
 - **`ReconNotRunning`：CronJob 被暂停后忘了恢复。** `scripts/cluster/services.sh recon-cron-suspend` 之后要 `recon-cron-resume`；规则对暂停的不报，所以这条响的时候多半不是暂停。再看 Job 是不是调度不上、拉不到镜像（`describe job`）。镜像 tag 是装的时候定的，`make deploy` 之后要再 `make recon-cron`，否则一直跑旧的（设计 8 第 3 点）。
 - **`ReconDailySlow`：订单量涨了。** 全量耗时线性增长；拐点比事先估的远得多（1 亿单约 13 分钟，线性外推没有实测）。处理：按阶段计划 3e 换成按场景的对账；短期不用动。只看最近的一次：下一次跑快了就恢复（2026-11-23 改的，原来取所有保留的 Job 里最长的）。
 - **增量对账的盲区。** 两个 CronJob 只比创建时间在窗口里的订单，看不到很久以前的订单后来被改错（设计 8 第 1 点）；这类差异只有 daily 的全量能发现。

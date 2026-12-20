@@ -182,7 +182,7 @@ func TestRemindRound(t *testing.T) {
 func TestRemindSkipsExpiredCoupons(t *testing.T) {
 	e := newRemindEnv(t)
 	e.claimN(t, 7, fixed20, 2)
-	e.claimN(t, 8, fixed20, 2)
+	e.claimN(t, 15, fixed20, 2) // 和用户 7 在同一个 slot：下面“一轮只做一批”的上限是每个 slot 各算各的
 	e.setNow(afterExpiry)
 
 	e.svc.eventTopic = ""

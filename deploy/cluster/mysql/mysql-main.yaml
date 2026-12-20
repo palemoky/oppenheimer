@@ -19,6 +19,8 @@ databases:
   - merchant_index_db_1
   - order_archive_db
   - coupon_db
+  - coupon_db_0
+  - coupon_db_1
   - location_db
 cdc:
   enabled: false

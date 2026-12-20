@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 type SweepConfig struct {
 	// BatchSize 是一批的大小，默认 500：过期任务一个事务里处理的张数，提醒一次扫描看的行数。
 	BatchSize int
-	// MaxBatches 是一轮最多做几批，默认 200（一轮最多十万张）。同一秒到期的券很多时分几轮做完。
+	// MaxBatches 是一轮里每个 slot 最多做几批，默认 200（一个 slot 一轮最多十万张）。同一秒到期的券很多时分几轮做完。
 	MaxBatches int
 	// Pause 是两批之间停多久，默认 20 毫秒：给主从复制和在线事务留空。
 	Pause time.Duration
@@ -59,13 +60,18 @@ type ExpireResult struct {
 	Skipped bool
 }
 
-// ExpireRound 跑一轮过期任务。同一时刻只有一个实例在做（拿不到互斥锁的那一轮直接返回 Skipped）。
+// ExpireRound 跑一轮过期任务：分片库一个一个做，每个库里 slot 一个一个做。
+// 每个库同一时刻只有一个实例在做（所有库的互斥锁都拿不到的那一轮返回 Skipped）。
 //
 // 一批分两步。第一步不加锁，按 (status, valid_until) 的索引找候选。第二步在一个事务里把候选的券号排成从小到大、
 // 走主键加锁，在锁下面重新核对“仍然标着 AVAILABLE、已过有效期”，只改还符合的。
 // 加锁的次序和 Lock 一样（券号从小到大），过期任务和下单不会死锁；重新核对保证一张券只过期一次、只有一条流水，
 // 即使互斥锁丢了、两个实例同时在跑。
 func (s *Service) ExpireRound(ctx context.Context, cfg SweepConfig) (ExpireResult, error) {
+	// 每个库的序列从第一轮起就在（加 0）：告警看的是“这个库的次数不涨”，一次都没做成的库也要有这条序列。
+	for db := range s.store.DBs() {
+		expireDBRuns.Add(ctx, 0, dbOpts[db])
+	}
 	res, err := s.expireRound(ctx, cfg.withDefaults())
 	switch {
 	case err != nil:
@@ -80,45 +86,84 @@ func (s *Service) ExpireRound(ctx context.Context, cfg SweepConfig) (ExpireResul
 }
 
 func (s *Service) expireRound(ctx context.Context, cfg SweepConfig) (ExpireResult, error) {
-	var res ExpireResult
-
-	release, err := s.store.LockExpirer(ctx)
-	if errors.Is(err, store.ErrExpirerRunning) {
-		res.Skipped = true
-		return res, nil
-	}
-	if err != nil {
-		return res, err
-	}
-	defer release()
-
 	// 整轮用同一个“现在”：和 Lock 一样是服务自己的时钟。到期的券 Lock 自己也会拒绝，
 	// 所以任务和 Lock 谁先提交，这张券的结局都一样。
 	now := s.now()
+	res := ExpireResult{Skipped: true}
+	listed := false
+	var errs []error
+	// 分片库一个一个做，各取各的互斥锁：一个库出错或者被别的实例占着，不耽误另一个库。
+	for db := range s.store.DBs() {
+		ran, l, err := s.expireDB(ctx, cfg, db, now, &res)
+		if ran {
+			res.Skipped = false
+		}
+		listed = listed || l
+		if err != nil {
+			errs = append(errs, fmt.Errorf("shard db %d: %w", db, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if listed {
+		// 延迟取各 slot 里最大的那个，不加 slot 的标签。一个 slot 都没查成时不更新（“一直出错”另有告警）。
+		expireLag.Record(ctx, int64(res.Lag/time.Second))
+	}
+	return res, errors.Join(errs...)
+}
+
+// expireDB 做一个分片库上的所有 slot。ran 为 false 表示别的实例正拿着这个库的互斥锁（或者没取到锁）；
+// listed 为 true 表示至少有一个 slot 找候选的查询成功了。
+func (s *Service) expireDB(ctx context.Context, cfg SweepConfig, db int, now time.Time, res *ExpireResult) (ran, listed bool, err error) {
+	lctx, cancel := context.WithTimeout(ctx, cfg.BatchTimeout)
+	release, err := s.store.LockExpirer(lctx, db)
+	cancel()
+	if errors.Is(err, store.ErrExpirerRunning) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
+
+	for _, slot := range s.store.Router().SlotsOf(db) {
+		l, err := s.expireSlot(ctx, cfg, slot, now, res)
+		listed = listed || l
+		if err != nil {
+			return true, listed, fmt.Errorf("slot %d: %w", slot, err)
+		}
+	}
+	expireDBRuns.Add(ctx, 1, dbOpts[db])
+	return true, listed, nil
+}
+
+// expireSlot 在一个 slot 上一批一批做，最多 MaxBatches 批。
+func (s *Service) expireSlot(ctx context.Context, cfg SweepConfig, slot int, now time.Time, res *ExpireResult) (listed bool, err error) {
 	for i := range cfg.MaxBatches {
-		b, err := s.expireBatch(ctx, cfg, now)
+		b, err := s.expireBatch(ctx, cfg, slot, now)
 		if i == 0 && b.listed {
-			res.Lag = b.lag
-			expireLag.Record(ctx, int64(b.lag/time.Second))
+			listed = true
+			res.Lag = max(res.Lag, b.lag)
 		}
 		if err != nil {
-			return res, err
+			return listed, err
 		}
 		res.Expired += b.expired
 		couponsExpired.Add(ctx, int64(b.expired))
 		if b.seen < cfg.BatchSize {
-			return res, nil
+			return listed, nil
 		}
 		if cfg.Pause > 0 {
 			select {
 			case <-ctx.Done():
-				return res, ctx.Err()
+				return listed, ctx.Err()
 			case <-time.After(cfg.Pause):
 			}
 		}
 	}
 	res.More = true
-	return res, nil
+	return listed, nil
 }
 
 // batchResult 是一批的结果。
@@ -132,12 +177,12 @@ type batchResult struct {
 	expired int
 }
 
-// expireBatch 做一批：找候选，再在一个事务里按券号加锁、核对、更新。
-func (s *Service) expireBatch(ctx context.Context, cfg SweepConfig, now time.Time) (batchResult, error) {
+// expireBatch 在一个 slot 上做一批：找候选，再在一个事务里按券号加锁、核对、更新。
+func (s *Service) expireBatch(ctx context.Context, cfg SweepConfig, slot int, now time.Time) (batchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.BatchTimeout)
 	defer cancel()
 
-	cands, err := s.store.ListExpiryCandidates(ctx, now, cfg.BatchSize)
+	cands, err := s.store.ListExpiryCandidates(ctx, slot, now, cfg.BatchSize)
 	if err != nil {
 		return batchResult{}, err
 	}
@@ -157,7 +202,7 @@ func (s *Service) expireBatch(ctx context.Context, cfg SweepConfig, now time.Tim
 		if attempt > 1 {
 			s.logger.WarnContext(ctx, "expire batch deadlocked, retrying", "attempt", attempt)
 		}
-		return s.store.InTx(ctx, func(tx *store.Tx) error {
+		return s.store.InSlotTx(ctx, slot, func(tx *store.Tx) error {
 			still, err := tx.ExpirableForUpdate(ctx, ids, now)
 			if err != nil {
 				return err

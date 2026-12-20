@@ -56,7 +56,7 @@ func TestExpireRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: 101}); err != nil {
+	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: o(101)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestExpireRound(t *testing.T) {
 	e.wantCoupon(t, 7, redeemed, store.CouponRedeemed, 101)
 
 	// 订单取消，锁着的券回到可用：它已经过了有效期，下一轮被收走。
-	if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: 102}); err != nil {
+	if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(102)}); err != nil {
 		t.Fatal(err)
 	}
 	e.wantCoupon(t, 7, released, store.CouponAvailable, 0)
@@ -99,7 +99,7 @@ func TestExpireDoesNotChangeAnswers(t *testing.T) {
 	e.setNow(afterExpiry)
 
 	answers := func() (lockReason string, listed couponv1.UserCouponStatus) {
-		_, err := e.svc.Lock(t.Context(), lockReq(time.Now().UnixNano(), 7, c))
+		_, err := e.svc.Lock(t.Context(), lockReq(time.Now().UnixNano()%1_000_000+1, 7, c))
 		resp, lerr := e.svc.ListUserCoupons(t.Context(), &couponv1.ListUserCouponsRequest{UserId: 7, PageSize: 10})
 		if lerr != nil || len(resp.GetCoupons()) != 1 {
 			t.Fatalf("list: %v, %d coupons", lerr, len(resp.GetCoupons()))
@@ -141,15 +141,22 @@ func TestExpireRoundSkipsWhenAnotherHoldsTheLock(t *testing.T) {
 	c := e.claimN(t, 7, fixed20, 1)[0]
 	e.setNow(afterExpiry)
 
-	release, err := e.store.LockExpirer(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	// 每个分片库各有一把锁，都被占着这一轮才算跳过。
+	var releases []func()
+	for db := range e.store.DBs() {
+		release, err := e.store.LockExpirer(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
 	}
 	if res := e.expire(t, fastExpire); !res.Skipped || res.Expired != 0 {
 		t.Fatalf("%+v, want skipped", res)
 	}
 	e.wantCoupon(t, 7, c, store.CouponAvailable, 0)
-	release()
+	// 只放开用户 7 所在的那个库：那个库照常做，另一个库被占着不算错。
+	releases[e.store.DBOf(e.store.SlotOfUser(7))]()
+	defer releases[1-e.store.DBOf(e.store.SlotOfUser(7))]()
 	if res := e.expire(t, fastExpire); res.Skipped || res.Expired != 1 {
 		t.Fatalf("after release: %+v, want 1 expired", res)
 	}
@@ -174,7 +181,7 @@ func TestExpireConcurrentBatchesWithoutTheLock(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for {
-				b, err := e.svc.expireBatch(t.Context(), cfg, afterExpiry)
+				b, err := e.svc.expireBatch(t.Context(), cfg, e.store.SlotOfUser(7), afterExpiry)
 				if err != nil {
 					t.Errorf("expire batch: %v", err)
 					return
@@ -234,7 +241,7 @@ func TestExpireRacesLockOnCrossedPairs(t *testing.T) {
 		}
 		wg.Go(func() {
 			<-start
-			if _, err := e.svc.expireBatch(t.Context(), cfg, afterExpiry); err != nil {
+			if _, err := e.svc.expireBatch(t.Context(), cfg, e.store.SlotOfUser(7), afterExpiry); err != nil {
 				t.Errorf("round %d: expire batch: %v", i, err)
 			}
 		})
@@ -267,7 +274,7 @@ func TestExpireRacesRelease(t *testing.T) {
 		start := make(chan struct{})
 		wg.Go(func() {
 			<-start
-			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: order}); err != nil {
+			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(order)}); err != nil {
 				t.Errorf("round %d: release: %v", i, err)
 			}
 		})

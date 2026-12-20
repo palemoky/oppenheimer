@@ -4,6 +4,55 @@
 
 ## 按时间的断点
 
+### 2026-12-20 约 12:10 UTC 写的（分片本机做完，开了 PR #42）
+
+**写于 2026-12-20 约 12:10 UTC。**阶段 10 的压测停了之后，**把分片的代码编译通过、测试改完、新测试写完，recon、脚本、集群的 values 都跟上了。没有动集群，没有提交。**上一段断点标的“约 12:30 UTC”是写错的时间（实际在这之前）。
+
+- **做了的**（分支 `phase-8b-sharding`，细节和勾选在[计划文件](plan/phase-8-coupon.md) 8b 第四项下面）：coupon 按 slot 路由和配额的全部代码、`migrate-shards`、新旧测试；recon 的三个比对和计数核对改成读全局库加分片库（Opus 子 Agent 做的，主会话读过 diff）；`Makefile`、`run-local.sh`、`e2e.sh`、`recon.sh` 建并传两个分片库；集群的 values（coupon 三份、`mysql-main` 的库清单、`recon-daily`、e2e 的库清单）改了**但没有下发**；runbook `coupon-expire.md`、`recon.md`。
+- **实现时和初稿不一样的七处**在[设计 8b（四）](design/8b-coupon-sharding.md)第 11 节。最要紧的一处：并发测试里初稿的领券会**死锁**（没有配额时事务回滚，撤掉了 `INSERT ... ON DUPLICATE KEY` 插入的行），领券改成了快慢两条路。
+- **跑过的**：全仓库 `make lint` 通过。`make test`（带 `-timeout=40m`）分两段跑完：第一段到 order 的 `readmark` 有一个用例连本机 Redis 超时（“阻塞项”里记过的那一类，单独重跑通过），`make test` 停在那里，后面的模块另外补跑通过。本机 `make e2e` 通过；用 e2e 留下的数据跑 `DB_PREFIX=e2e_ scripts/recon.sh -pairs coupon,refund`，差异 0。`make test-faults` 的结果见本节最后一条。
+- **没做的**：部署到集群（要停写一两分钟跑 `migrate-shards`，要先登记并问主人）；集群上的 e2e；压测。
+- **`pkg/` 和 order 被改了**（`pkg/sharding` 加 `CouponLayout`、新包 `pkg/sharding/shardmeta`，order 的 `store.EnsureShardMeta` 转调它）：和阶段 10 的会话有交集，合并时按并行线的约定第 ④ 条。
+- **两项定时的检查都还没到时间**，没有做：到期提醒（12-21 10:24 UTC 之后）、`recon-daily`（12-20 21:30 UTC 那次）。
+- **本机现在**：compose 起着（12:01 UTC 前后被整套重启过）；被打断的测试留下了一些 `test_*` 库没有清；（`make up-core` 建了 `coupon_db_0`、`coupon_db_1`，是空的，没有跑过迁移）；七个服务没有在跑；e2e 的库（`e2e_*`）留着。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+- `make test-faults`：第一次被本机 compose 的重启打断（12:01 UTC 前后，不算数），阶段 10 跑完后重跑，41 个包全过。之后把 `main`（PR #41，阶段 10 上集群）合了进来，三个文件有冲突（`mysql-main.yaml`、`recon/cronjob.yaml`、`e2e-lib.sh`，两边都留），合并后重跑了 `make lint`、`make rules-test` 和 pkg、coupon、recon 的测试，都过。
+
+### 2026-12-20 写的，标的是“约 12:30 UTC”（分片的代码写了没编译）
+
+**写于 2026-12-20 约 12:30 UTC。**主人确认了分片设计的七件事（都按建议），并说阶段 10 的会话在压测。**写了 ADR-0070 和分片的大部分代码，但一行都没有编译、没有跑过测试**（k6 在跑时本机不构建、不跑测试）。没有动集群，没有提交。
+
+- **文档**：[设计 8b（四）](design/8b-coupon-sharding.md)（已确认）、[ADR-0070](adr/0070-coupon-sharding-batch-quota-per-slot.md)。
+- **写了的代码**（分支 `phase-8b-sharding`，都没提交；细节在[计划文件](plan/phase-8-coupon.md) 8b 第四项下面）：`pkg/sharding`（`CouponLayout`）、新包 `pkg/sharding/shardmeta`（order 改成转调它）；coupon 的迁移 `00005`、`00006` 和 `migrations_shard/`；`internal/store` 按 slot 路由加配额的两步；`internal/service` 的领券、过期、提醒、锁券、退款、试算的调用点；`cmd/coupon` 的 `dbs.go`（开三个库、迁移、核对 `shard_meta`）、`migrate.go`（`migrate-shards`）、`main.go`、`admin.go`。只跑过 `gofmt`。
+- **没有动的**：coupon 的所有测试（现在一定编不过：`store.New` 的签名变了）、recon、脚本、chart、runbook。
+- **`pkg/` 和 order 被改了**（`shardmeta`）：和阶段 10 的会话有交集，合并时按并行线的约定第 ④ 条。
+- **两项定时的检查都还没到时间**，没有做：到期提醒（12-21 10:24 UTC 之后）、`recon-daily`（12-20 21:30 UTC 那次）。
+- **本机现在**：compose 起着；七个服务没有在跑；这次没有跑测试。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 10:50 UTC 写的（分片设计初稿）
+
+**写于 2026-12-20 约 10:50 UTC。**新会话从 `main` 开了分支 `phase-8b-sharding`，**写了 8b 第四项（用户券表分片）的设计初稿，等主人确认；没有改代码，没有动集群，没有提交。**
+
+- **设计**：[设计 8b（四）](design/8b-coupon-sharding.md)。8 个 slot、2 个分片库加 1 个全局库；只有领券跨库，建议把批次的库存按 slot 分配额（领券仍是本地事务，不超发靠四条单库的不等式）；已有数据停写搬一次。**要主人定的七件事在第 10 节。**
+- **ADR 还没有写**（等主人定了再写，编号先看 `docs/adr/` 里最大的，另一个会话可能也在加）。计划文件 8b 第四项下面加了子项，都没有勾。
+- **两项定时的检查都还没到时间**，没有做：到期提醒（12-21 10:24 UTC 之后）、`recon-daily`（12-20 21:30 UTC 那次）。
+- **工作区**：`phase-8b-sharding` 上有没提交的四个文件（设计、计划、本文件和 `progress/phase-8.md`），都是文档。
+- **本机现在**：compose 起着；七个服务没有在跑；这次没有跑测试。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-20 约 10:00 UTC 写的（PR #39 合并、过期处理部署到集群）
+
+**写于 2026-12-20 约 10:00 UTC。**主人说了“合并 PR”“过期处理部署到集群”“本机的 17 个 `test_*` 库删掉”，三件都做了。**PR #39 合并了（CI 39 项全过）；8b 第三项（券过期处理）部署到了集群并验证过。**
+
+- **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第三项最后一个子项下面）：只换 coupon，镜像 `c358108-p4`，09:21 UTC 滚动；迁移 `00004` 主从都在；topic `coupon.events` 建好；告警规则和看板下发了，新指标的名字和规则一致。滚动期间探针没有失败，告警只有 Watchdog。
+- **冒烟**：两分钟后到期的券到期 17 秒后被落成 `EXPIRED`，有流水，“我的券”里是 `expired`；手工 `/app/coupon expire` 跑得通。
+- **没有验证的**：一条真的提醒发到 `coupon.events`。库里留了一张 49 小时有效的券（用户 88000003，`remind_at` 是 12-21 10:23:38 UTC），那之后的一轮应该发出一条。
+- **部署的记录在 PR #40**（只有文档，CI 39 项全过），主人 12-20 同意合并；合并之后工作区回到干净的 `main`，两个新会话从那里各开分支。`ROADMAP.md` 的阶段 8、阶段 10 两行改成了现在的状态。
+- **PR #39 的 CI**：`faults` 用了 10 分 45 秒（上一个 PR 6 分 43 秒），没有查原因；其余持平或更快。
+- **本机现在**：compose 起着；七个服务没有在跑；三个 MySQL 实例上都没有 `test_*` 库。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
 ### 2026-12-20 约 08:40 UTC 写的（过期处理提交、开 PR #39）
 
 **写于 2026-12-20 约 08:40 UTC。**主人说了“可以”（提交、推送、开 PR）。**8b 第三项（券过期处理）提交并推送了（`phase-8b-expiry`，PR #39，没有合并），集群没有动。**
@@ -161,6 +210,9 @@
 
 从 `docs/PROGRESS.md` 的“主人已经定了的”原样搬来的。
 
+- 12-20：券服务不在时领券答 503 `UNAVAILABLE` 不改（gateway 对所有下游一致）；合并 PR #37；8b 接下来做退款分摊，先写设计。
+- 12-20：熔断器打开时那条消息多等一次退避（分区停 3.6 秒）不改；没配 `COUPON_ADDR` 时带券的订单保持受理时拒绝；`recon-daily` 带上券（做了）；领券的 Redis 预筛留到 8b 压测之后。
+- 12-20：8b 第一项按 coupon、inventory、order、gateway 的次序部署到集群。
 - 12-19：PR #36 等 8b 第一项全部做完再合并。
 - 12-19：8b 第一项的设计第 10 节八件事都按建议（ADR-0067）；没配下游的开关不报成“被人关掉”（改 gateway，不改告警）。
 - 12-19：合并 PR #35；coupon 的看板和告警提交并下发；`BreakerOpen` 对 `coupon` 只看“打开”，runbook 里写明。

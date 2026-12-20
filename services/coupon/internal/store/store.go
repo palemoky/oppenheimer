@@ -1,5 +1,10 @@
 // Package store 是 coupon 服务的 SQL 访问层。
 //
+// 库分两种（设计文档 8b（四），ADR-0070）：全局库放模板、批次和各 slot 的配额账；分片库按用户分片，
+// 每个 slot 一组表（用户的券、领取计数、本 slot 的配额、锁定记录、退款分摊、流水）。
+// 券号、订单号都带用户的基因，所以按用户、按券号、按订单号算出的是同一个 slot。
+// 事务绑定在一个 slot 上（InSlotTx）：一个事务只用一个分片库的一条连接，写不出跨库的事务。
+//
 // 每个方法对应一条或一组语句，只负责把结果翻译成 Go 值，不做业务判断；
 // 状态机、加锁顺序和错误码都由 service 层决定。
 package store
@@ -15,6 +20,7 @@ import (
 
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/outbox"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
 )
 
@@ -86,10 +92,11 @@ type Template struct {
 
 // Batch 是 coupon_batch 的一行。
 type Batch struct {
-	ID           int64
-	TemplateID   int64
-	Total        int64
-	Claimed      int64
+	ID         int64
+	TemplateID int64
+	Total      int64
+	// Allocated 是已经分给各 slot 的总数。缓存里的不可信，只有 GrantQuota 在行锁下面读的才是准的。
+	Allocated    int64
 	PerUserLimit int32
 	ClaimFrom    time.Time
 	ClaimUntil   time.Time
@@ -141,20 +148,79 @@ type Lock struct {
 	RequestHash []byte
 }
 
-// Store 持有连接池，提供事务入口和事务外的查询。
+// tables 是一个 slot 的一组表名。
+type tables struct {
+	userCoupon string
+	userClaim  string
+	quota      string
+	lock       string
+	lockItem   string
+	refund     string
+	flow       string
+}
+
+// Store 持有全局库和各分片库的连接池，提供事务入口和事务外的查询。
 type Store struct {
-	db *sql.DB
+	global *sql.DB
+	shards []*sql.DB
+	router *sharding.Router
+	tables []tables // 下标是 slot
 }
 
-// New 返回使用 db 的 Store。
-func New(db *sql.DB) *Store {
-	return &Store{db: db}
+// New 返回 Store。global 是全局库；shards[i] 是 i 号分片库，个数决定布局（sharding.CouponLayout）。
+// 调用方在开始读写之前要用 shardmeta.Ensure 核对各分片库的身份。
+func New(global *sql.DB, shards []*sql.DB) (*Store, error) {
+	router, err := sharding.New(sharding.CouponLayout(len(shards)))
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	s := &Store{global: global, shards: shards, router: router, tables: make([]tables, router.Slots())}
+	for slot := range s.tables {
+		s.tables[slot] = tables{
+			userCoupon: sharding.Table("user_coupon", slot),
+			userClaim:  sharding.Table("user_batch_claim", slot),
+			quota:      sharding.Table("batch_quota", slot),
+			lock:       sharding.Table("coupon_lock", slot),
+			lockItem:   sharding.Table("coupon_lock_item", slot),
+			refund:     sharding.Table("coupon_refund", slot),
+			flow:       sharding.Table("coupon_flow", slot),
+		}
+	}
+	return s, nil
 }
 
-// InTx 在一个事务里执行 fn。
-func (s *Store) InTx(ctx context.Context, fn func(*Tx) error) error {
-	return mysqlx.InTx(ctx, s.db, func(tx *sql.Tx) error {
-		return fn(&Tx{tx: tx})
+// Router 返回分片布局。
+func (s *Store) Router() *sharding.Router { return s.router }
+
+// Slots 返回 slot 总数。
+func (s *Store) Slots() int { return s.router.Slots() }
+
+// DBs 返回分片库的个数。
+func (s *Store) DBs() int { return len(s.shards) }
+
+// SlotOfUser 返回一个用户的数据所在的 slot。
+func (s *Store) SlotOfUser(userID int64) int { return s.router.ForUser(userID) }
+
+// SlotOfOrder 返回一笔订单对券的占用所在的 slot：订单号带用户的基因，和这个用户的券在同一个 slot。
+func (s *Store) SlotOfOrder(orderID int64) int { return s.router.ForOrder(orderID) }
+
+// DBOf 返回 slot 所在的分片库的序号。
+func (s *Store) DBOf(slot int) int { return s.router.DB(slot) }
+
+// shard 返回 slot 所在的库和它的表名。
+func (s *Store) shard(slot int) (*sql.DB, *tables) {
+	return s.shards[s.router.DB(slot)], &s.tables[slot]
+}
+
+func (s *Store) byUser(userID int64) (*sql.DB, *tables) { return s.shard(s.router.ForUser(userID)) }
+
+func (s *Store) byOrder(orderID int64) (*sql.DB, *tables) { return s.shard(s.router.ForOrder(orderID)) }
+
+// InSlotTx 在 slot 所在的库的一个事务里执行 fn。事务只能读写这个 slot 的表。
+func (s *Store) InSlotTx(ctx context.Context, slot int, fn func(*Tx) error) error {
+	db, tb := s.shard(slot)
+	return mysqlx.InTx(ctx, db, func(tx *sql.Tx) error {
+		return fn(&Tx{tx: tx, slot: slot, tb: tb, router: s.router})
 	})
 }
 
@@ -177,7 +243,7 @@ func (s *Store) CreateTemplate(ctx context.Context, t Template) (int64, error) {
 	if t.ValidDays == 0 {
 		from, until = t.ValidFrom, t.ValidUntil
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.global.ExecContext(ctx, `
 		INSERT INTO coupon_template
 		       (title, kind, currency, threshold, face_value, pay_rate_bps, max_discount, scope, merchant_id, sku_ids,
 		        valid_from, valid_until, valid_days, layer, exclusive)
@@ -200,7 +266,7 @@ func (s *Store) GetTemplate(ctx context.Context, id int64) (t Template, found bo
 		skus        sql.Null[string]
 		from, until sql.Null[time.Time]
 	)
-	err = s.db.QueryRowContext(ctx, `
+	err = s.global.QueryRowContext(ctx, `
 		SELECT template_id, title, kind, currency, threshold, face_value, pay_rate_bps, max_discount, scope, merchant_id,
 		       sku_ids, valid_from, valid_until, valid_days, layer, exclusive
 		  FROM coupon_template WHERE template_id = ?`, id,
@@ -223,7 +289,7 @@ func (s *Store) GetTemplate(ctx context.Context, id int64) (t Template, found bo
 
 // CreateBatch 插入一个批次，返回它的 ID。
 func (s *Store) CreateBatch(ctx context.Context, b Batch) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.global.ExecContext(ctx, `
 		INSERT INTO coupon_batch (template_id, total, per_user_limit, claim_from, claim_until) VALUES (?, ?, ?, ?, ?)`,
 		b.TemplateID, b.Total, b.PerUserLimit, b.ClaimFrom, b.ClaimUntil)
 	if err != nil {
@@ -238,10 +304,10 @@ func (s *Store) CreateBatch(ctx context.Context, b Batch) (int64, error) {
 
 // GetBatch 读一个批次。不存在时 found 为 false。
 func (s *Store) GetBatch(ctx context.Context, id int64) (b Batch, found bool, err error) {
-	err = s.db.QueryRowContext(ctx, `
-		SELECT batch_id, template_id, total, claimed, per_user_limit, claim_from, claim_until
+	err = s.global.QueryRowContext(ctx, `
+		SELECT batch_id, template_id, total, allocated, per_user_limit, claim_from, claim_until
 		  FROM coupon_batch WHERE batch_id = ?`, id,
-	).Scan(&b.ID, &b.TemplateID, &b.Total, &b.Claimed, &b.PerUserLimit, &b.ClaimFrom, &b.ClaimUntil)
+	).Scan(&b.ID, &b.TemplateID, &b.Total, &b.Allocated, &b.PerUserLimit, &b.ClaimFrom, &b.ClaimUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Batch{}, false, nil
 	}
@@ -251,11 +317,25 @@ func (s *Store) GetBatch(ctx context.Context, id int64) (b Batch, found bool, er
 	return b, true, nil
 }
 
-// CountBatchCoupons 数一个批次在 user_coupon 里的行数。给测试和对账核对 coupon_batch.claimed 用。
+// CountBatchCoupons 数一个批次在所有 slot 里的券的张数。给测试核对用，是明确豁免的全分片扫描。
 func (s *Store) CountBatchCoupons(ctx context.Context, batchID int64) (int64, error) {
+	var total int64
+	for slot := range s.tables {
+		n, err := s.CountSlotCoupons(ctx, slot, batchID)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// CountSlotCoupons 数一个批次在一个 slot 里的券的张数。
+func (s *Store) CountSlotCoupons(ctx context.Context, slot int, batchID int64) (int64, error) {
+	db, tb := s.shard(slot)
 	var n int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_coupon WHERE batch_id = ?`, batchID).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count coupons of batch %d: %w", batchID, err)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tb.userCoupon+` WHERE batch_id = ?`, batchID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count coupons of batch %d in slot %d: %w", batchID, slot, err)
 	}
 	return n, nil
 }
@@ -271,12 +351,13 @@ func scanUserCoupon(row interface{ Scan(...any) error }) (UserCoupon, error) {
 
 // GetUserCouponByClaimKey 按领取时的幂等键读一张券。不存在时 found 为 false。
 func (s *Store) GetUserCouponByClaimKey(ctx context.Context, userID int64, key string) (UserCoupon, bool, error) {
-	return userCouponByClaimKey(ctx, s.db, userID, key)
+	db, tb := s.byUser(userID)
+	return userCouponByClaimKey(ctx, db, tb, userID, key)
 }
 
-func userCouponByClaimKey(ctx context.Context, q querier, userID int64, key string) (UserCoupon, bool, error) {
+func userCouponByClaimKey(ctx context.Context, q querier, tb *tables, userID int64, key string) (UserCoupon, bool, error) {
 	c, err := scanUserCoupon(q.QueryRowContext(ctx,
-		`SELECT `+userCouponColumns+` FROM user_coupon WHERE user_id = ? AND claim_key = ?`, userID, key))
+		`SELECT `+userCouponColumns+` FROM `+tb.userCoupon+` WHERE user_id = ? AND claim_key = ?`, userID, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserCoupon{}, false, nil
 	}
@@ -288,8 +369,9 @@ func userCouponByClaimKey(ctx context.Context, q querier, userID int64, key stri
 
 // GetUserCoupon 读一个用户的一张券。不存在，或者不属于这个用户时 found 为 false。
 func (s *Store) GetUserCoupon(ctx context.Context, userID, userCouponID int64) (UserCoupon, bool, error) {
-	c, err := scanUserCoupon(s.db.QueryRowContext(ctx,
-		`SELECT `+userCouponColumns+` FROM user_coupon WHERE user_coupon_id = ? AND user_id = ?`, userCouponID, userID))
+	db, tb := s.byUser(userID)
+	c, err := scanUserCoupon(db.QueryRowContext(ctx,
+		`SELECT `+userCouponColumns+` FROM `+tb.userCoupon+` WHERE user_coupon_id = ? AND user_id = ?`, userCouponID, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserCoupon{}, false, nil
 	}
@@ -305,7 +387,9 @@ func (s *Store) GetUserCoupon(ctx context.Context, userID, userCouponID int64) (
 // 筛选按“现在对用户来说的状态”：还标着 AVAILABLE、但在 now 已经过了有效期的券算 EXPIRED
 // （批量改状态的任务跑之前就是这样），所以筛可用的不会带上它们，筛过期的会带上。
 func (s *Store) ListUserCoupons(ctx context.Context, userID int64, status CouponStatus, before int64, limit int, now time.Time) ([]UserCoupon, error) {
-	query := `SELECT ` + userCouponColumns + ` FROM user_coupon WHERE user_id = ?`
+	db, tb := s.byUser(userID)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	query := `SELECT ` + userCouponColumns + ` FROM ` + tb.userCoupon + ` WHERE user_id = ?`
 	args := []any{userID}
 	if before > 0 {
 		query += ` AND user_coupon_id < ?`
@@ -325,7 +409,7 @@ func (s *Store) ListUserCoupons(ctx context.Context, userID int64, status Coupon
 	}
 	query += ` ORDER BY user_coupon_id DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list coupons of user %d: %w", userID, err)
 	}
@@ -350,8 +434,10 @@ func (s *Store) ListUserCoupons(ctx context.Context, userID int64, status Coupon
 // 走 (user_id, user_coupon_id) 的索引读出这个用户的全部券再过滤、排序：用过的券多的用户会多读一些行。
 // 要不要加 (user_id, status, valid_until) 的索引放到分片那一项一起定（设计文档 8b（一）第 6 节）。
 func (s *Store) ListUsableCoupons(ctx context.Context, userID int64, now time.Time, limit int) ([]UserCoupon, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userCouponColumns+`
-		  FROM user_coupon
+	db, tb := s.byUser(userID)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	rows, err := db.QueryContext(ctx, `SELECT `+userCouponColumns+`
+		  FROM `+tb.userCoupon+`
 		 WHERE user_id = ? AND status = ? AND valid_from <= ? AND valid_until > ?
 		 ORDER BY valid_until, user_coupon_id LIMIT ?`, userID, CouponAvailable, now, now, limit)
 	if err != nil {
@@ -374,7 +460,8 @@ func (s *Store) ListUsableCoupons(ctx context.Context, userID int64, now time.Ti
 
 // GetLockItems 读一笔订单锁的券（不加锁），按计算的先后。
 func (s *Store) GetLockItems(ctx context.Context, orderID int64) ([]LockItem, error) {
-	return lockItemsOf(ctx, s.db, orderID)
+	db, tb := s.byOrder(orderID)
+	return lockItemsOf(ctx, db, tb, orderID)
 }
 
 // rowsQuerier 是 *sql.DB 和 *sql.Tx 都有的多行查询方法。
@@ -382,9 +469,9 @@ type rowsQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func lockItemsOf(ctx context.Context, q rowsQuerier, orderID int64) ([]LockItem, error) {
+func lockItemsOf(ctx context.Context, q rowsQuerier, tb *tables, orderID int64) ([]LockItem, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT user_coupon_id, discount, line_discounts FROM coupon_lock_item WHERE order_id = ? ORDER BY seq`, orderID)
+		`SELECT user_coupon_id, discount, line_discounts FROM `+tb.lockItem+` WHERE order_id = ? ORDER BY seq`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("select coupon lock items of order %d: %w", orderID, err)
 	}
@@ -413,10 +500,11 @@ func lockItemsOf(ctx context.Context, q rowsQuerier, orderID int64) ([]LockItem,
 
 // GetLock 读一笔订单的锁定记录（不加锁）。不存在时 found 为 false。
 func (s *Store) GetLock(ctx context.Context, orderID int64) (Lock, bool, error) {
-	return lockOf(ctx, s.db, orderID, "")
+	db, tb := s.byOrder(orderID)
+	return lockOf(ctx, db, tb, orderID, "")
 }
 
-func lockOf(ctx context.Context, q querier, orderID int64, lockClause string) (Lock, bool, error) {
+func lockOf(ctx context.Context, q querier, tb *tables, orderID int64, lockClause string) (Lock, bool, error) {
 	var (
 		l     Lock
 		lines sql.Null[string]
@@ -424,7 +512,7 @@ func lockOf(ctx context.Context, q querier, orderID int64, lockClause string) (L
 	// lockClause 只来自本包里的固定字面量，不含外部输入。
 	err := q.QueryRowContext(ctx, `
 		SELECT order_id, user_id, user_coupon_id, status, discount, currency, line_discounts, request_hash
-		  FROM coupon_lock WHERE order_id = ? `+lockClause, orderID, //nolint:gosec // 见上
+		  FROM `+tb.lock+` WHERE order_id = ? `+lockClause, orderID, //nolint:gosec // 见上
 	).Scan(&l.OrderID, &l.UserID, &l.UserCouponID, &l.Status, &l.Discount, &l.Currency, &lines, &l.RequestHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Lock{}, false, nil
@@ -440,9 +528,32 @@ func lockOf(ctx context.Context, q querier, orderID int64, lockClause string) (L
 	return l, true, nil
 }
 
-// Tx 是事务内的操作集合。
+// Tx 是事务内的操作集合，绑定在一个 slot 上：它的方法只读写这个 slot 的表。
+// 传进来的用户、订单不属于这个 slot 时，写入的方法返回错误（写进去之后按用户、按订单号会找到两个不同的地方），
+// 读的方法自然读不到。这是“不允许跨分片事务”在代码里的体现。
 type Tx struct {
-	tx *sql.Tx
+	tx     *sql.Tx
+	slot   int
+	tb     *tables
+	router *sharding.Router
+}
+
+// Slot 返回事务所在的 slot。
+func (t *Tx) Slot() int { return t.slot }
+
+func (t *Tx) checkUser(userID int64) error {
+	if got := t.router.ForUser(userID); got != t.slot {
+		return fmt.Errorf("store: user %d belongs to slot %d, transaction is on slot %d", userID, got, t.slot)
+	}
+	return nil
+}
+
+// checkID 核对一个带基因的号（券号、订单号）属于这个 slot。
+func (t *Tx) checkID(what string, id int64) error {
+	if got := t.router.ForOrder(id); got != t.slot {
+		return fmt.Errorf("store: %s %d belongs to slot %d, transaction is on slot %d", what, id, got, t.slot)
+	}
+	return nil
 }
 
 // LockUserClaim 保证这个用户在这个批次里有一行计数，并对它加排他锁。
@@ -451,8 +562,12 @@ type Tx struct {
 // 用 ON DUPLICATE KEY UPDATE 而不是 INSERT IGNORE：后者撞上唯一键时只加共享锁，
 // 两个并发事务都拿着共享锁再去更新这一行就会死锁。
 func (t *Tx) LockUserClaim(ctx context.Context, userID, batchID int64) error {
+	if err := t.checkUser(userID); err != nil {
+		return err
+	}
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 	_, err := t.tx.ExecContext(ctx, `
-		INSERT INTO user_batch_claim (user_id, batch_id, claimed) VALUES (?, ?, 0)
+		INSERT INTO `+t.tb.userClaim+` (user_id, batch_id, claimed) VALUES (?, ?, 0)
 		ON DUPLICATE KEY UPDATE claimed = claimed`, userID, batchID)
 	if err != nil {
 		return fmt.Errorf("lock claim count of user %d in batch %d: %w", userID, batchID, err)
@@ -462,30 +577,39 @@ func (t *Tx) LockUserClaim(ctx context.Context, userID, batchID int64) error {
 
 // UserCouponByClaimKey 在事务里按幂等键读一张券。
 func (t *Tx) UserCouponByClaimKey(ctx context.Context, userID int64, key string) (UserCoupon, bool, error) {
-	return userCouponByClaimKey(ctx, t.tx, userID, key)
+	return userCouponByClaimKey(ctx, t.tx, t.tb, userID, key)
 }
 
 // IncUserClaim 把这个用户在这个批次里的已领数加一，前提是还没到 limit。到了上限时 ok 为 false。
 // 调用前要先 LockUserClaim（保证行存在）。
 func (t *Tx) IncUserClaim(ctx context.Context, userID, batchID int64, limit int32) (ok bool, err error) {
 	return t.updateOne(ctx, fmt.Sprintf("increase claim count of user %d in batch %d", userID, batchID), `
-		UPDATE user_batch_claim SET claimed = claimed + 1 WHERE user_id = ? AND batch_id = ? AND claimed < ?`,
+		UPDATE `+t.tb.userClaim+` SET claimed = claimed + 1 WHERE user_id = ? AND batch_id = ? AND claimed < ?`,
 		userID, batchID, limit)
 }
 
-// IncBatchClaimed 把批次的已领数加一，前提是还没领完。领完了时 ok 为 false。
+// IncSlotClaimed 把这个 slot 在这个批次里的已领数加一，前提是没超过分到的配额。
+// 配额用完了，或者这个 slot 还没分到过配额（没有这一行）时 ok 为 false。
 //
-// 防超发就靠这一条的条件：两个事务不可能都看到同一个“还剩一张”，后到的那个在行锁上等，
-// 等到之后条件已经不成立，影响 0 行。
-func (t *Tx) IncBatchClaimed(ctx context.Context, batchID int64) (ok bool, err error) {
-	return t.updateOne(ctx, fmt.Sprintf("increase claimed of batch %d", batchID),
-		`UPDATE coupon_batch SET claimed = claimed + 1 WHERE batch_id = ? AND claimed < total`, batchID)
+// 防超发靠这一条的条件和另外三条关系连起来（设计文档 8b（四）的 4.3）：两个事务不可能都看到同一个“还剩一张”，
+// 后到的那个在行锁上等，等到之后条件已经不成立，影响 0 行。
+func (t *Tx) IncSlotClaimed(ctx context.Context, batchID int64) (ok bool, err error) {
+	return t.updateOne(ctx, fmt.Sprintf("increase claimed of batch %d in slot %d", batchID, t.slot),
+		`UPDATE `+t.tb.quota+` SET claimed = claimed + 1 WHERE batch_id = ? AND claimed < quota`, batchID)
 }
 
 // InsertUserCoupon 插入一张券。撞上领取的幂等键（同一用户、同一个键已经领过）时 inserted 为 false。
+// 券号的基因和用户对不上时返回错误：这样的券写进去之后，按用户和按券号会找到两个不同的 slot。
 func (t *Tx) InsertUserCoupon(ctx context.Context, c UserCoupon) (inserted bool, err error) {
+	if err := t.checkUser(c.UserID); err != nil {
+		return false, err
+	}
+	if err := t.checkID("coupon", c.ID); err != nil {
+		return false, err
+	}
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 	_, err = t.tx.ExecContext(ctx, `
-		INSERT INTO user_coupon (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key, created_at, remind_at)
+		INSERT INTO `+t.tb.userCoupon+` (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key, created_at, remind_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.UserID, c.BatchID, c.TemplateID, c.Status, c.ValidFrom, c.ValidUntil, c.ClaimKey, c.ClaimedAt,
 		sql.Null[time.Time]{V: c.RemindAt, Valid: !c.RemindAt.IsZero()})
@@ -501,7 +625,8 @@ func (t *Tx) InsertUserCoupon(ctx context.Context, c UserCoupon) (inserted bool,
 // InsertFlow 追加一条流水。
 func (t *Tx) InsertFlow(ctx context.Context, userCouponID, userID int64, action FlowAction, orderID int64, at time.Time) error {
 	_, err := t.tx.ExecContext(ctx,
-		`INSERT INTO coupon_flow (user_coupon_id, user_id, action, order_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+		`INSERT INTO `+t.tb.flow+` (user_coupon_id, user_id, action, order_id, created_at) VALUES (?, ?, ?, ?, ?)`,
 		userCouponID, userID, action, orderID, at)
 	if err != nil {
 		return fmt.Errorf("insert flow of coupon %d: %w", userCouponID, err)
@@ -514,12 +639,16 @@ func (t *Tx) InsertFlow(ctx context.Context, userCouponID, userID int64, action 
 // Lock、Redeem、Release 都先拿这一行的锁，再去动 user_coupon：加锁的次序固定，三者之间不会死锁。
 // 用 ON DUPLICATE KEY UPDATE 的理由同 LockUserClaim。
 func (t *Tx) InsertLockOrLock(ctx context.Context, l Lock) (inserted bool, err error) {
+	if err := t.checkID("order", l.OrderID); err != nil {
+		return false, err
+	}
 	var hash any // NULL
 	if len(l.RequestHash) > 0 {
 		hash = l.RequestHash
 	}
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 	res, err := t.tx.ExecContext(ctx, `
-		INSERT INTO coupon_lock (order_id, user_id, user_coupon_id, status, request_hash) VALUES (?, ?, ?, ?, ?)
+		INSERT INTO `+t.tb.lock+` (order_id, user_id, user_coupon_id, status, request_hash) VALUES (?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE status = status`, l.OrderID, l.UserID, l.UserCouponID, l.Status, hash)
 	if err != nil {
 		return false, fmt.Errorf("insert coupon lock of order %d: %w", l.OrderID, err)
@@ -534,7 +663,7 @@ func (t *Tx) InsertLockOrLock(ctx context.Context, l Lock) (inserted bool, err e
 
 // LockForUpdate 以排他锁读一笔订单的锁定记录。不存在时 found 为 false。
 func (t *Tx) LockForUpdate(ctx context.Context, orderID int64) (Lock, bool, error) {
-	return lockOf(ctx, t.tx, orderID, "FOR UPDATE")
+	return lockOf(ctx, t.tx, t.tb, orderID, "FOR UPDATE")
 }
 
 // SetLockResult 把算出的优惠写进刚插入的锁定记录。
@@ -544,7 +673,7 @@ func (t *Tx) SetLockResult(ctx context.Context, orderID, discount int64, currenc
 		return fmt.Errorf("encode line discounts: %w", err)
 	}
 	ok, err := t.updateOne(ctx, fmt.Sprintf("set result of coupon lock %d", orderID), `
-		UPDATE coupon_lock SET discount = ?, currency = ?, line_discounts = ? WHERE order_id = ? AND status = ?`,
+		UPDATE `+t.tb.lock+` SET discount = ?, currency = ?, line_discounts = ? WHERE order_id = ? AND status = ?`,
 		discount, currency, string(b), orderID, LockLocked)
 	if err != nil {
 		return err
@@ -558,7 +687,7 @@ func (t *Tx) SetLockResult(ctx context.Context, orderID, discount int64, currenc
 // LockItems 在事务里读一笔订单锁的券，按计算的先后。调用方已经持有这笔订单的锁定记录的排他锁，
 // 明细只在那把锁下面写，所以这里不用再加锁。
 func (t *Tx) LockItems(ctx context.Context, orderID int64) ([]LockItem, error) {
-	return lockItemsOf(ctx, t.tx, orderID)
+	return lockItemsOf(ctx, t.tx, t.tb, orderID)
 }
 
 // InsertLockItem 记下一笔订单锁的一张券。seq 是计算的先后，从 0 起。
@@ -567,8 +696,9 @@ func (t *Tx) InsertLockItem(ctx context.Context, orderID int64, seq int, it Lock
 	if err != nil {
 		return fmt.Errorf("encode line discounts: %w", err)
 	}
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 	_, err = t.tx.ExecContext(ctx, `
-		INSERT INTO coupon_lock_item (order_id, user_coupon_id, seq, discount, line_discounts) VALUES (?, ?, ?, ?, ?)`,
+		INSERT INTO `+t.tb.lockItem+` (order_id, user_coupon_id, seq, discount, line_discounts) VALUES (?, ?, ?, ?, ?)`,
 		orderID, it.UserCouponID, seq, it.Discount, string(b))
 	if err != nil {
 		return fmt.Errorf("insert coupon lock item %d of order %d: %w", it.UserCouponID, orderID, err)
@@ -579,13 +709,13 @@ func (t *Tx) InsertLockItem(ctx context.Context, orderID int64, seq int, it Lock
 // TransitionLock 把锁定记录从 from 改到 to。记录不在 from 时 ok 为 false。
 func (t *Tx) TransitionLock(ctx context.Context, orderID int64, from, to LockStatus) (ok bool, err error) {
 	return t.updateOne(ctx, fmt.Sprintf("move coupon lock %d from %s to %s", orderID, from, to),
-		`UPDATE coupon_lock SET status = ? WHERE order_id = ? AND status = ?`, to, orderID, from)
+		`UPDATE `+t.tb.lock+` SET status = ? WHERE order_id = ? AND status = ?`, to, orderID, from)
 }
 
 // UserCouponForUpdate 以排他锁读一个用户的一张券。不存在，或者不属于这个用户时 found 为 false。
 func (t *Tx) UserCouponForUpdate(ctx context.Context, userID, userCouponID int64) (UserCoupon, bool, error) {
 	c, err := scanUserCoupon(t.tx.QueryRowContext(ctx,
-		`SELECT `+userCouponColumns+` FROM user_coupon WHERE user_coupon_id = ? AND user_id = ? FOR UPDATE`, userCouponID, userID))
+		`SELECT `+userCouponColumns+` FROM `+t.tb.userCoupon+` WHERE user_coupon_id = ? AND user_id = ? FOR UPDATE`, userCouponID, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserCoupon{}, false, nil
 	}
@@ -601,7 +731,7 @@ func (t *Tx) UserCouponForUpdate(ctx context.Context, userID, userCouponID int64
 // 条件里带订单号：释放和核销只能由占着这张券的那笔订单做，别的订单的迟到的事件改不了它。
 func (t *Tx) TransitionCoupon(ctx context.Context, userCouponID int64, from, to CouponStatus, fromOrder, toOrder int64) (ok bool, err error) {
 	return t.updateOne(ctx, fmt.Sprintf("move coupon %d from %d to %d", userCouponID, from, to), `
-		UPDATE user_coupon SET status = ?, order_id = ?, version = version + 1
+		UPDATE `+t.tb.userCoupon+` SET status = ?, order_id = ?, version = version + 1
 		 WHERE user_coupon_id = ? AND status = ? AND order_id = ?`, to, toOrder, userCouponID, from, fromOrder)
 }
 
@@ -636,8 +766,10 @@ type ShareKey struct {
 
 // ListRefundShares 读一笔订单记下的全部补贴退回（不加锁），给测试和排查用。
 func (s *Store) ListRefundShares(ctx context.Context, orderID int64) ([]RefundShare, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT refund_id, user_coupon_id, sku_id, amount FROM coupon_refund WHERE order_id = ? ORDER BY refund_id, user_coupon_id, sku_id`, orderID)
+	db, tb := s.byOrder(orderID)
+	rows, err := db.QueryContext(ctx,
+		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+		`SELECT refund_id, user_coupon_id, sku_id, amount FROM `+tb.refund+` WHERE order_id = ? ORDER BY refund_id, user_coupon_id, sku_id`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("select coupon refunds of order %d: %w", orderID, err)
 	}
@@ -660,7 +792,7 @@ func (s *Store) ListRefundShares(ctx context.Context, orderID int64) ([]RefundSh
 // coupon_refund 只在那把锁下面写，所以读到“没有”之后到提交之前不会冒出来。
 func (t *Tx) RefundRecorded(ctx context.Context, refundID int64) (bool, error) {
 	var one int
-	err := t.tx.QueryRowContext(ctx, `SELECT 1 FROM coupon_refund WHERE refund_id = ? LIMIT 1`, refundID).Scan(&one)
+	err := t.tx.QueryRowContext(ctx, `SELECT 1 FROM `+t.tb.refund+` WHERE refund_id = ? LIMIT 1`, refundID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -673,7 +805,8 @@ func (t *Tx) RefundRecorded(ctx context.Context, refundID int64) (bool, error) {
 // RefundedShares 返回这笔订单每张券在每一行上已经记下的补贴退回之和。调用方已经持有锁定记录的排他锁。
 func (t *Tx) RefundedShares(ctx context.Context, orderID int64) (map[ShareKey]int64, error) {
 	rows, err := t.tx.QueryContext(ctx,
-		`SELECT user_coupon_id, sku_id, SUM(amount) FROM coupon_refund WHERE order_id = ? GROUP BY user_coupon_id, sku_id`, orderID)
+		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+		`SELECT user_coupon_id, sku_id, SUM(amount) FROM `+t.tb.refund+` WHERE order_id = ? GROUP BY user_coupon_id, sku_id`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("sum coupon refunds of order %d: %w", orderID, err)
 	}
@@ -698,7 +831,8 @@ func (t *Tx) RefundedShares(ctx context.Context, orderID int64) (map[ShareKey]in
 // InsertRefundShare 记下一笔退款里一张券在一行上退回的补贴。
 func (t *Tx) InsertRefundShare(ctx context.Context, orderID int64, r RefundShare, at time.Time) error {
 	_, err := t.tx.ExecContext(ctx,
-		`INSERT INTO coupon_refund (refund_id, user_coupon_id, sku_id, order_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+		`INSERT INTO `+t.tb.refund+` (refund_id, user_coupon_id, sku_id, order_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		r.RefundID, r.UserCouponID, r.SKUID, orderID, r.Amount, at)
 	if err != nil {
 		return fmt.Errorf("insert coupon refund %d of coupon %d on sku %d: %w", r.RefundID, r.UserCouponID, r.SKUID, err)
@@ -722,9 +856,10 @@ var ErrExpirerRunning = errors.New("store: another expirer is running")
 //
 // 用的是 MySQL 的 GET_LOCK（和订单的归档任务同一个做法）：锁属于会话，这里占住一条连接直到 release；
 // 进程崩溃时连接断开，锁自动释放。锁名带库名，同一个实例上的几套环境互不影响。
+// 每个分片库各有一把：两个实例可以各做一个库。
 // 这把锁只是省得两个实例做同样的事，过期的正确性不靠它：每一批都在行锁下面重新核对条件。
-func (s *Store) LockExpirer(ctx context.Context) (release func(), err error) {
-	conn, err := s.db.Conn(ctx)
+func (s *Store) LockExpirer(ctx context.Context, db int) (release func(), err error) {
+	conn, err := s.shards[db].Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("expirer lock: %w", err)
 	}
@@ -746,13 +881,15 @@ func (s *Store) LockExpirer(ctx context.Context) (release func(), err error) {
 	}, nil
 }
 
-// ListExpiryCandidates 不加锁地找出在 now 已经过了有效期、还标着 AVAILABLE 的券，按到期时间从早到晚，最多 limit 张。
+// ListExpiryCandidates 不加锁地在一个 slot 里找出在 now 已经过了有效期、还标着 AVAILABLE 的券，按到期时间从早到晚，最多 limit 张。
 //
 // 读到的只是候选：到真正去改的时候它可能已经被别的实例处理了。改之前要在行锁下面重新核对（Tx.ExpirableForUpdate）。
 // 固定走 (status, valid_until) 的索引：条件正好是它的前缀范围，读的行数就是候选的张数。
-func (s *Store) ListExpiryCandidates(ctx context.Context, now time.Time, limit int) ([]ExpiryCandidate, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT user_coupon_id, user_id, valid_until FROM user_coupon FORCE INDEX (idx_user_coupon_expiry)
+func (s *Store) ListExpiryCandidates(ctx context.Context, slot int, now time.Time, limit int) ([]ExpiryCandidate, error) {
+	db, tb := s.shard(slot)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	rows, err := db.QueryContext(ctx, `
+		SELECT user_coupon_id, user_id, valid_until FROM `+tb.userCoupon+` FORCE INDEX (idx_user_coupon_expiry)
 		 WHERE status = ? AND valid_until <= ?
 		 ORDER BY valid_until, user_coupon_id LIMIT ?`, CouponAvailable, now, limit)
 	if err != nil {
@@ -789,7 +926,7 @@ func (t *Tx) ExpirableForUpdate(ctx context.Context, ids []int64, now time.Time)
 	// 拼进语句的只有问号，个数是券的张数；值都走参数。
 	//nolint:gosec // 拼进去的只有问号
 	query := `
-		SELECT user_coupon_id, user_id, valid_until FROM user_coupon
+		SELECT user_coupon_id, user_id, valid_until FROM ` + t.tb.userCoupon + `
 		 WHERE user_coupon_id IN (` + placeholders(len(ids)) + `) AND status = ? AND valid_until <= ?
 		 ORDER BY user_coupon_id FOR UPDATE`
 	rows, err := t.tx.QueryContext(ctx, query, args...)
@@ -827,7 +964,7 @@ func (t *Tx) ExpireCoupons(ctx context.Context, coupons []ExpiryCandidate, at ti
 	// 拼进语句的只有问号（下面的流水也是），值都走参数。
 	//nolint:gosec // 拼进去的只有问号
 	update := `
-		UPDATE user_coupon SET status = ?, remind_at = NULL, version = version + 1
+		UPDATE ` + t.tb.userCoupon + ` SET status = ?, remind_at = NULL, version = version + 1
 		 WHERE user_coupon_id IN (` + placeholders(len(coupons)) + `) AND status = ?`
 	res, err := t.tx.ExecContext(ctx, update, args...)
 	if err != nil {
@@ -846,7 +983,7 @@ func (t *Tx) ExpireCoupons(ctx context.Context, coupons []ExpiryCandidate, at ti
 		flow = append(flow, c.ID, c.UserID, FlowExpire, at)
 	}
 	//nolint:gosec // 拼进去的只有问号
-	insert := `INSERT INTO coupon_flow (user_coupon_id, user_id, action, created_at) VALUES ` +
+	insert := `INSERT INTO ` + t.tb.flow + ` (user_coupon_id, user_id, action, created_at) VALUES ` +
 		strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?),", len(coupons)), ",")
 	if _, err := t.tx.ExecContext(ctx, insert, flow...); err != nil {
 		return fmt.Errorf("insert expire flows: %w", err)
@@ -868,11 +1005,13 @@ type DueReminder struct {
 	ValidUntil time.Time
 }
 
-// ListRemindUsers 不加锁地找出在 now 有券该提醒的用户，按最早的提醒时间从早到晚，去掉重复。
+// ListRemindUsers 不加锁地在一个 slot 里找出在 now 有券该提醒的用户，按最早的提醒时间从早到晚，去掉重复。
 // 最多看 limit 行；seen 是看到的行数（不足 limit 说明没有更多了）。只读 (remind_at, user_id) 的索引。
-func (s *Store) ListRemindUsers(ctx context.Context, now time.Time, limit int) (users []int64, seen int, err error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT user_id FROM user_coupon FORCE INDEX (idx_user_coupon_remind)
+func (s *Store) ListRemindUsers(ctx context.Context, slot int, now time.Time, limit int) (users []int64, seen int, err error) {
+	db, tb := s.shard(slot)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	rows, err := db.QueryContext(ctx, `
+		SELECT user_id FROM `+tb.userCoupon+` FORCE INDEX (idx_user_coupon_remind)
 		 WHERE remind_at <= ? ORDER BY remind_at LIMIT ?`, now, limit)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list users to remind: %w", err)
@@ -899,8 +1038,10 @@ func (s *Store) ListRemindUsers(ctx context.Context, now time.Time, limit int) (
 // ListDueReminders 不加锁地读一个用户在 now 到了提醒时间的券的券号，从小到大。
 // 读到的只是候选，处理之前要在行锁下面重新核对（Tx.DueRemindersForUpdate）。
 func (s *Store) ListDueReminders(ctx context.Context, userID int64, now time.Time) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT user_coupon_id FROM user_coupon
+	db, tb := s.byUser(userID)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	rows, err := db.QueryContext(ctx, `
+		SELECT user_coupon_id FROM `+tb.userCoupon+`
 		 WHERE user_id = ? AND remind_at <= ? ORDER BY user_coupon_id`, userID, now)
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders of user %d: %w", userID, err)
@@ -933,7 +1074,7 @@ func (t *Tx) DueRemindersForUpdate(ctx context.Context, userID int64, ids []int6
 	args = append(args, userID, now)
 	//nolint:gosec // 拼进去的只有问号
 	query := `
-		SELECT user_coupon_id, status, valid_until FROM user_coupon
+		SELECT user_coupon_id, status, valid_until FROM ` + t.tb.userCoupon + `
 		 WHERE user_coupon_id IN (` + placeholders(len(ids)) + `) AND user_id = ? AND remind_at <= ?
 		 ORDER BY user_coupon_id FOR UPDATE`
 	rows, err := t.tx.QueryContext(ctx, query, args...)
@@ -966,7 +1107,7 @@ func (t *Tx) ClearReminders(ctx context.Context, due []DueReminder) error {
 		args[i] = d.ID
 	}
 	//nolint:gosec // 拼进去的只有问号
-	update := `UPDATE user_coupon SET remind_at = NULL WHERE user_coupon_id IN (` + placeholders(len(due)) + `) AND remind_at IS NOT NULL`
+	update := `UPDATE ` + t.tb.userCoupon + ` SET remind_at = NULL WHERE user_coupon_id IN (` + placeholders(len(due)) + `) AND remind_at IS NOT NULL`
 	res, err := t.tx.ExecContext(ctx, update, args...)
 	if err != nil {
 		return fmt.Errorf("clear reminders: %w", err)
@@ -984,4 +1125,136 @@ func (t *Tx) ClearReminders(ctx context.Context, due []DueReminder) error {
 // AddOutbox 在这个事务里写一条待发布的消息（pkg/outbox）。
 func (t *Tx) AddOutbox(ctx context.Context, msg outbox.Message) error {
 	return outbox.Add(ctx, t.tx, msg)
+}
+
+// ---------- 配额（设计文档 8b（四）第 4 节，ADR-0070） ----------
+
+// Grant 是 GrantQuota 的结果。
+type Grant struct {
+	// Granted 是这一次新分给这个 slot 的张数，全局已经分完时是 0。
+	Granted int64
+	// Quota 是这个 slot 现在的累计配额（全局库里记的）。要把它带到分片库去（RaiseQuota）。
+	Quota int64
+	// Remaining 是分完这一份之后全局还没分出去的张数。
+	Remaining int64
+}
+
+// GrantSize 算一份配额给多少：剩余的 1/(2 × slot 数)，不超过 limit，不少于 1，也不超过剩余；剩余是 0 时给 0。
+//
+// 越到后面越小：小批次（或者大批次的尾声）一张一张给，没有哪个 slot 占着配额不用。
+// limit 为 1 时每张券都要一份，相当于没有配额（压测时的对照）。
+func GrantSize(remaining int64, slots int, limit int64) int64 {
+	if remaining <= 0 {
+		return 0
+	}
+	n := max(remaining/int64(2*slots), 1)
+	return min(n, max(limit, 1), remaining)
+}
+
+// GrantQuota 从批次里给 slot 分一份配额（最多 limit 张），在全局库的一个事务里：
+// 锁住批次行，allocated 加上这一份，这个 slot 的累计配额加上这一份。批次不存在时 found 为 false。
+//
+// 全局已经分完时什么都不改，但仍然返回这个 slot 的累计配额：上一次分配在“全局提交之后、带到分片库之前”崩溃的话，
+// 调用方照样拿着它去 RaiseQuota，把少的那一份补上。
+func (s *Store) GrantQuota(ctx context.Context, batchID int64, slot int, limit int64) (g Grant, found bool, err error) {
+	if slot < 0 || slot >= s.router.Slots() {
+		return Grant{}, false, fmt.Errorf("grant quota: slot %d out of range", slot)
+	}
+	err = mysqlx.InTx(ctx, s.global, func(tx *sql.Tx) error {
+		g, found = Grant{}, false // 事务可能重来
+		var total, allocated int64
+		err := tx.QueryRowContext(ctx, `SELECT total, allocated FROM coupon_batch WHERE batch_id = ? FOR UPDATE`, batchID).
+			Scan(&total, &allocated)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock coupon batch %d: %w", batchID, err)
+		}
+		found = true
+		n := GrantSize(total-allocated, s.router.Slots(), limit)
+		if n > 0 {
+			// 条件再写一遍：上面是在行锁下面读的，这里不会不成立；写上是为了哪天有人改了上面的读法时它还挡得住。
+			res, err := tx.ExecContext(ctx,
+				`UPDATE coupon_batch SET allocated = allocated + ? WHERE batch_id = ? AND allocated + ? <= total`, n, batchID, n)
+			if err != nil {
+				return fmt.Errorf("allocate %d of coupon batch %d: %w", n, batchID, err)
+			}
+			changed, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("allocate of coupon batch %d: rows affected: %w", batchID, err)
+			}
+			if changed != 1 {
+				return fmt.Errorf("allocate %d of coupon batch %d: batch changed under its row lock", n, batchID)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO coupon_batch_slot (batch_id, slot, quota) VALUES (?, ?, ?)
+				ON DUPLICATE KEY UPDATE quota = quota + ?`, batchID, slot, n, n); err != nil {
+				return fmt.Errorf("grant %d of coupon batch %d to slot %d: %w", n, batchID, slot, err)
+			}
+		}
+		var quota int64
+		err = tx.QueryRowContext(ctx, `SELECT quota FROM coupon_batch_slot WHERE batch_id = ? AND slot = ?`, batchID, slot).Scan(&quota)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("select quota of coupon batch %d in slot %d: %w", batchID, slot, err)
+		}
+		g = Grant{Granted: n, Quota: quota, Remaining: total - allocated - n}
+		return nil
+	})
+	if err != nil {
+		return Grant{}, false, err
+	}
+	return g, found, nil
+}
+
+// RaiseQuota 把 slot 在这个批次里的配额提到 quota（全局库里记的累计值），已经不小于它时不变。
+// 返回这个 slot 现在还能领几张（quota 减 claimed）。
+//
+// 带的是累计值、取大的：做几次都是同一个结果，旧的值晚到也改不小它。所以它不需要和 GrantQuota 在一个事务里，
+// 两步之间崩溃只是这个 slot 暂时少一份配额，下一次 GrantQuota 之后补上。
+func (s *Store) RaiseQuota(ctx context.Context, slot int, batchID, quota int64) (left int64, err error) {
+	db, tb := s.shard(slot)
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO `+tb.quota+` (batch_id, quota) VALUES (?, ?)
+		ON DUPLICATE KEY UPDATE quota = GREATEST(quota, ?)`, batchID, quota, quota); err != nil {
+		return 0, fmt.Errorf("raise quota of batch %d in slot %d: %w", batchID, slot, err)
+	}
+	q, found, err := s.GetSlotQuota(ctx, slot, batchID)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("raise quota of batch %d in slot %d: row is missing after upsert", batchID, slot)
+	}
+	return q.Quota - q.Claimed, nil
+}
+
+// SlotQuota 是 batch_quota_N 的一行。
+type SlotQuota struct {
+	Quota   int64
+	Claimed int64
+}
+
+// GetSlotQuota 读一个 slot 在一个批次里的配额和已领数（不加锁）。还没分到过时 found 为 false。
+func (s *Store) GetSlotQuota(ctx context.Context, slot int, batchID int64) (q SlotQuota, found bool, err error) {
+	db, tb := s.shard(slot)
+	err = db.QueryRowContext(ctx, `SELECT quota, claimed FROM `+tb.quota+` WHERE batch_id = ?`, batchID).Scan(&q.Quota, &q.Claimed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SlotQuota{}, false, nil
+	}
+	if err != nil {
+		return SlotQuota{}, false, fmt.Errorf("select quota of batch %d in slot %d: %w", batchID, slot, err)
+	}
+	return q, true, nil
+}
+
+// GlobalSlotQuota 读全局库里记的一个 slot 在一个批次里的累计配额，没有分过时是 0。给测试和对账用。
+func (s *Store) GlobalSlotQuota(ctx context.Context, batchID int64, slot int) (int64, error) {
+	var quota int64
+	err := s.global.QueryRowContext(ctx, `SELECT quota FROM coupon_batch_slot WHERE batch_id = ? AND slot = ?`, batchID, slot).Scan(&quota)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("select quota of coupon batch %d in slot %d: %w", batchID, slot, err)
+	}
+	return quota, nil
 }

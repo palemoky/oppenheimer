@@ -14,7 +14,7 @@
 
 E2E_MYSQL_NS="mysql"
 # 共享实例上的 e2e 库（本机 scripts/e2e.sh 在单实例 mysql 上建的那几个）。
-E2E_MAIN_DBS="e2e_inventory_db e2e_payment_db e2e_merchant_index_db_0 e2e_merchant_index_db_1 e2e_order_archive_db e2e_coupon_db e2e_location_db"
+E2E_MAIN_DBS="e2e_inventory_db e2e_payment_db e2e_merchant_index_db_0 e2e_merchant_index_db_1 e2e_order_archive_db e2e_coupon_db e2e_coupon_db_0 e2e_coupon_db_1 e2e_location_db"
 # 订单分片：release 序号 i 上是 e2e_order_db_i。
 E2E_ORDER_SHARDS="0 1"
 

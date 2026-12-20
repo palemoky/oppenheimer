@@ -46,7 +46,7 @@ func (s *Service) Quote(ctx context.Context, req *couponv1.QuoteRequest) (*coupo
 func (s *Service) quote(ctx context.Context, userID int64, order rule.Order, selected []int64) (*couponv1.QuoteResponse, error) {
 	now := s.now()
 	var usable []store.UserCoupon
-	err := s.dbCall(ctx, func(ctx context.Context) (err error) {
+	err := s.shardCall(ctx, s.store.SlotOfUser(userID), func(ctx context.Context) (err error) {
 		// 多取一张，用来判断是不是没有看全。
 		usable, err = s.store.ListUsableCoupons(ctx, userID, now, rule.MaxCandidates+1)
 		return err
@@ -113,7 +113,7 @@ func (s *Service) quoteSelected(ctx context.Context, userID int64, ids []int64, 
 			c     store.UserCoupon
 			found bool
 		)
-		err := s.dbCall(ctx, func(ctx context.Context) (err error) {
+		err := s.shardCall(ctx, s.store.SlotOfUser(userID), func(ctx context.Context) (err error) {
 			c, found, err = s.store.GetUserCoupon(ctx, userID, id)
 			return err
 		})

@@ -238,7 +238,56 @@
       - 没有验证的：一条真的提醒从 `outbox` 发到 `coupon.events`（要等 12-21 10:24 UTC 之后那一轮）；`skipped` 的轮；两条新告警真的响；滚动途中新旧版本并存时的领券（那 20 秒里没有领券的请求）。
       - 留在库里的：模板 5、7 和批次 5、7；88000003 多两张券（一张 `EXPIRED`，一张可用、12-22 10:23 UTC 到期）。
 - [ ] 用户券表的分片方案
+  - 设计初稿 2026-12-20 写了（[设计 8b（四）](../design/8b-coupon-sharding.md)），主人 12-20 确认第 10 节的七件事都按建议，取舍在 [ADR-0070](../adr/0070-coupon-sharding-batch-quota-per-slot.md)。
+  - 代码 2026-12-20 在 `phase-8b-sharding` 上写完、测试通过，没有提交。实现时和初稿不一样的七处在设计文档第 11 节。
+  - [x] `pkg/`：`sharding.CouponLayout`；`shard_meta` 的核对提到 `pkg/sharding/shardmeta`，order 的 `store.EnsureShardMeta` 改成转调它（2026-12-20）
+  - [x] 迁移：全局库 `00005`（`allocated`、`coupon_batch_slot`）、`00006`（`allocated` 的 CHECK，单独一个版本：加 CHECK 做不到 `INSTANT`）；分片库的模板迁移 `migrations_shard/00001_init.sql`（2026-12-20）
+  - [x] `store` 按 slot 路由（`InSlotTx`，`Tx` 绑定 slot）；领券的配额（`IncSlotClaimed`、`GrantQuota`、`RaiseQuota`、`service.refill`）；过期、提醒逐库取锁、逐 slot 扫；每个分片库一个 outbox 中继（`coupon-0`、`coupon-1`）；每个库一个熔断器；`MYSQL_SHARD_DSNS`、`COUPON_GRANT_MAX`（2026-12-20）
+    - 第一次跑并发测试时出了两个问题，领券因此改成快慢两条路（见设计文档第 11 节第 1 条）：同一个用户并发首次领券**死锁**（事务因为没有配额回滚，撤掉了 `INSERT ... ON DUPLICATE KEY` 插入的计数行，等着的几个事务同时拿到间隙锁再各自插入）；一份配额只有一张时要到配额的请求回头发现已经被别人领走。现在不知道有没有配额的请求先按（批次, slot）排队，一次一个去“要配额、做事务”，最多 5 次，之后答 503（`COUPON_UNAVAILABLE`），客户端带同一个幂等键重试。
+    - `Lock` 多一条校验：订单号和用户不在一个 slot 的请求答 `INVALID_ARGUMENT`。
+    - 过期任务的互斥锁现在每个分片库一把（到期提醒共用）。只有一个库的锁被卡住的连接占着时，每一轮仍然记 `ok`、延迟只取做了的那个库，`CouponExpireFailing` 和 `CouponExpireStalled` 都不响。**补上了**（2026-12-20，主人同意）：指标 `coupon.expire.db.runs`（标签 `db`，每轮先加 0 让序列一直在）、告警 `CouponExpireShardIdle`（某个库 10 分钟没有做完过一遍，而整体有 `ok`；整体不行时不重复响）、规则测试 c8 到 c10、runbook。
+    - 新指标 `coupon.quota.grants`（全局那一行被改的次数）。
+  - [x] `coupon migrate-shards [-truncate]`（`cmd/coupon/migrate.go`，2026-12-20）：分片库各一个事务里插入并读回来比摘要，提交后写全局的配额账，最后一条 `RENAME TABLE`。
+  - [x] 现有的测试改成新的 `store.New(global, shards)`、订单号带用户基因；新测试（`internal/service/shard_test.go`、`cmd/coupon/migrate_test.go`，2026-12-20）
+    - 测试的环境是全局库加两个分片库，另有一个只放 `UNION ALL` 视图的库给断言读；`batchClaimed` 每次都核对四条关系，所以原有的领券测试也都在核对。
+    - 新的：400 个用户抢 100 张（`GRANT_MAX` 取 1 和 500，正好 100 张、`allocated` 等于总量）；要配额的两步之间崩溃后同一个 slot 上再领时补上；`RaiseQuota` 重复、乱序；两个 `Service` 实例抢同一个 slot；行落在按用户算出的 slot；`Tx` 拒绝别的 slot 的用户、券号、订单号。
+    - 搬迁：每张表的行原样到了该在的 slot（含 JSON 列和带 0 字节的二进制列）、配额账和张数一致、旧表改了名、再跑一次什么都不做；目标不空时拒绝、`-truncate` 后重跑；旧 outbox 有没发的消息时拒绝；旧的 `claimed` 和张数对不上时照搬并报出来。
+    - 本机 `make e2e` 通过（真的服务连三个库走领券、下单、退款、过期）。
+  - [x] recon 的券的几对；脚本、集群的 values、runbook（2026-12-20，recon 是 Opus 子 Agent 做的，主会话读过 diff；values 只改了文件，**没有下发**）
+    - recon：`COUPON_DSN` 仍是全局库，新增 `COUPON_SHARD_DSNS`；`coupon`、`coupon/held`、`refund/coupon` 三个比对的券那一侧读各 slot 的表（锁定记录用 `LEFT JOIN LATERAL` 连本 slot 的明细）；计数核对重写成设计第 6 节的几条（全局 `allocated` 对 slot 配额之和、分片配额对全局配额、`claimed` 对张数、每人已领数、指向不存在的批次、总张数不超过总量）。“分片落后于全局”先读分片后读全局，隔 2 秒重读还落后才报。连上分片库后用 `shardmeta.Check`（只读）核对身份，DSN 顺序配反直接报错。
+    - recon 里没有做的：计数的差异都只报告、不修；“分片落后”的手工补法写在 `runbook/recon.md`。每人限领是在核对开始时读进来的，之后才建的批次这一轮不核对限领。
+    - 脚本：`make up-core` 建 `coupon_db_0`、`coupon_db_1`；`run-local.sh`、`e2e.sh`、`recon.sh` 传分片库的 DSN；e2e 调 coupon 子命令时带 `MYSQL_SHARD_DSNS`。
+    - 集群：`deploy/cluster/services/coupon.yaml`（及 e2e、loadtest-empty 两份）加 `MYSQL_SHARD_DSNS`；`mysql-main.yaml` 的库清单加两个库（建库、授权、备份都读这份清单）；`recon-daily` 加 `COUPON_SHARD_DSNS`；`e2e-lib.sh` 的库清单。
+    - 验证：全仓库 `make lint`、`make test`（分两段，见 PROGRESS）、本机 `make e2e`；用 e2e 留下的数据跑 recon 的 `coupon`、`refund` 两对和计数核对，差异 0。
+  - [x] 部署到集群（2026-12-20 13:47 到 13:59 UTC；停写 32 秒；主人 12-20 说“可以部署到集群”）
+    - **登记**（2026-12-20）。动 coupon 一个服务、`mysql-main` 的 release（只加两个库）、两个对账 CronJob、告警规则。阶段 10 的会话已经跑完，不在动集群。
+    - **动之前只读地看过的**（13:55 UTC 前后）：三个节点 Ready；coupon 是 `c358108-p4`、2/2，没有自动伸缩；`coupon_db` 迁移到 4，`user_coupon` 10 行、`user_batch_claim` 7、`coupon_lock` 14、`coupon_lock_item` 12、`coupon_refund` 4、`coupon_flow` 41，`outbox` 是空的；四个批次的 `claimed` 和券的张数一致（6、2、1、1）；券号、带用户的锁定记录的订单号的基因都和用户一致。`mysql-main` 新 values 渲染出来和线上的 release 只差库清单（备份的 CronJob 和建库的 hook），StatefulSet 不变，不会重启。
+    - **次序**（每一步做完核对再做下一步）：
+      1. 构建并推送 coupon、recon 的镜像（分支 `phase-8b-sharding` 的提交，带 `GO_TAGS=faults`，和现在一样不挂启动开关的 Secret）。
+      2. `helm upgrade mysql-main`（只这一个 release，不跑 `middleware.sh mysql`：它会把三个 release 都过一遍）。hook 建 `coupon_db_0`、`coupon_db_1` 并给 `app` 授权。核对两个库在、`app` 有权限、主从复制正常。
+      3. `kubectl -n oppenheimer scale deploy/coupon --replicas=0`，等 Pod 都没了。**停写从这里开始**：领券和“我的券”答 503，带券的订单明确失败，核销、释放、退款的事件留在 Kafka 里。探针的订单不带券，不受影响。
+      4. 跑一次性的 Job（`deploy/cluster/coupon/migrate-shards-job.yaml`，新镜像）：新版本的迁移、搬数据、核对、旧表改名。看它打印的 JSON：行数要等于上面看到的，四个批次是 6、2、1、1，没有 `claimed_mismatch`。
+      5. `render` 和线上的 release 比（应该只差镜像 tag 和 `MYSQL_SHARD_DSNS`），`IMAGE_TAG=<新 tag> scripts/cluster/services.sh deploy coupon`。**停写到两个新 Pod 就绪为止。**
+      6. 核对：两个 Pod 的日志没有错误；两个分片库的 `shard_meta`；全局库的旧表都是 `moved_*`；从库上也一样；`coupon.events` 的中继在两个分片库上各有一个；告警只有 Watchdog。
+      7. `RECON_IMAGE_TAG=<新 tag> scripts/cluster/services.sh recon-cron`（旧的 recon 读的是已经改名的表，今晚 21:30 UTC 的 `recon-daily` 之前必须换）；手工跑一次 `recon-daily`，差异应该是 0。
+      8. 下发告警规则（`monitoring.sh rules`），在 Prometheus 里核对 `coupon_expire_db_runs_total{db}` 的名字。
+      9. 冒烟：88000003 领一张新批次的券（看它落在 slot 3、`coupon_db_1`，全局的 `allocated` 和 slot 配额跟着变）；“我的券”里旧的券都在；用一张旧券下单、支付（核销）；再下一单取消（释放）。
+    - **回退**：第 4 步改名之前，把 coupon 缩回 2 个副本（旧镜像）即可，新建的库和表留着。改名之后、新版本没写过数据时：把七张表从 `moved_*` 改回去，起旧版本。新版本写过数据之后不退，往前修。
+    - **这次不做**：集群上的 e2e、压测（下一项）；`recon-changes` 等三个常驻的 recon Deployment 不换（不读券）。
+    - **结果**：
+      - 镜像 `51ffeb9-p4`（coupon、recon）。`mysql-main` 的 release 到 revision 40，两个 Pod 没有重启；`coupon_db_0`、`coupon_db_1` 建好，`app` 有全部权限，从库同步。
+      - **停写 13:51:12 到 13:51:44 UTC（32 秒）**：缩到 0；Job `coupon-migrate-shards` 8 秒跑完，打印的行数和动之前看到的一样（`user_batch_claim` 7、`user_coupon` 10、`coupon_lock` 14、`coupon_lock_item` 12、`coupon_refund` 4、`coupon_flow` 41），四个批次 6、2、1、1，没有 `claimed_mismatch`；新版本 13:51:44 两个 Pod 就绪。渲染结果和旧 release 只差镜像 tag 和 `MYSQL_SHARD_DSNS`。
+      - 核对：`shard_meta` 是（0, 2, 8, `0,2,4,6`）和（1, 2, 8, `1,3,5,7`）；全局库迁移到 6，七张旧表都是 `moved_*`（含 `moved_outbox`），从库上也是；全局的 `allocated` 是 6、2、1、1，slot 配额之和与它相等；两个 Pod 的日志没有警告和错误；告警只有 Watchdog。
+      - 对账：两个 CronJob 换成 `51ffeb9-p4`；手工跑一次 `recon-daily`（`recon-check-1797774726`），11 个比对加券的计数核对，**差异 0**，用时 5 分 03 秒（12-19 那次 4 分 20 秒）。
+      - 告警规则下发了。新指标在 Prometheus 里的名字和规则里写的一样：`coupon_expire_db_runs_total{db="0"|"1"}`（两个库都在涨）、`coupon_quota_grants_total`。过期任务 5 分钟里 10 轮都是 `ok`。
+      - 冒烟（模板 9、批次 9：减 1 元，总量 20，每人 2 张）：
+        - 88000003（slot 3，`coupon_db_1`）和 88000004（slot 4，`coupon_db_0`）各领一张：全局 `allocated` 变成 2，slot 3、4 各拿到一份（一份 1 张：20/16 取整后不小于 1），分片里 `quota` 1、`claimed` 1；同一个幂等键重放拿回同一张。
+        - “我的券”：88000001、88000002、88000003 搬过来的旧券都在，状态和订单号没变。
+        - 88000003 用新券下单并支付（订单 `922486764241420291`）：券变成 `redeemed`、记着这笔订单。88000004 用新券下单后取消（订单 `922486764420726788`）：券回到 `available`。
+      - 没有验证的：`CouponExpireShardIdle` 真的响；配额用完、领完时的行为（集群上没有并发领券）；集群上的 e2e；一条真的提醒（12-21 10:24 UTC 之后，现在会写进 `coupon_db_1.outbox`）。
+      - 留在库里的：模板 9、批次 9；88000003 多一张已核销的券和一笔已支付的订单，88000004 一张可用的券和一笔取消的订单；SKU 1002 又卖出 1 件。全局库里的七张 `moved_*` 表没有删（主人 12-20 定的：等下一项的压测做完再删）。完成的 Job `coupon-migrate-shards` 一天后自己删掉。
 - [ ] 压测与故障实验：抢券场景、核销过程中注入故障（**动集群，登记后先问主人**）
+  - 做完之后删 `coupon_db` 里的七张 `moved_*` 旧表（主人 2026-12-20 定的；删之前登记）。
 - [ ] 视压测结果做领券第二版（以 Redis 为准、异步落库），和第一版以及库存闸门的做法比
 
 ## 验收标准

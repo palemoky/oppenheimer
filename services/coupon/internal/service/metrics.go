@@ -1,11 +1,14 @@
 package service
 
 import (
+	"strconv"
+
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
 )
 
 // 券的业务指标。不按用户、批次、券号打标签：它们放在日志和 span 上。
@@ -37,6 +40,12 @@ var (
 	// 任务坏了要看 coupon.expire.rounds 的 error。
 	expireLag = otelx.Gauge(meter, "coupon.expire.lag",
 		"过期任务每一轮开始时，最早该过期而还没过期的券已经超期多少秒；没有这样的券时是 0")
+	// 一轮的结果（上面那个）看不出“两个库里只有一个在做”：另一个库的互斥锁被卡住的连接占着时每一轮仍然是 ok。
+	// 所以每个库做完一遍单独记一次。标签 db 是分片库的序号，个数是部署时定的（现在 2 个，最多 8 个）。
+	expireDBRuns = otelx.Counter(meter, "coupon.expire.db.runs",
+		"过期任务在一个分片库上做完一遍的次数（拿到这个库的互斥锁、每个 slot 都没有出错），按库的序号分")
+	quotaGrants = otelx.Counter(meter, "coupon.quota.grants",
+		"从全局库的批次里给一个 slot 分出一份配额的次数（全局那一行被改的次数）")
 	remindersSent = otelx.Counter(meter, "coupon.reminders",
 		"写进本地消息表的到期提醒的条数（一个用户一条）")
 	couponsReminded = otelx.Counter(meter, "coupon.reminded",
@@ -75,6 +84,15 @@ func rejectionOpt(reason string) metric.AddOption {
 	}
 	return rejectReasons["other"]
 }
+
+// 分片库序号的标签，预先建好。库数不超过 slot 数（sharding.CouponSlots）。
+var dbOpts = func() []metric.AddOption {
+	opts := make([]metric.AddOption, sharding.CouponSlots)
+	for i := range opts {
+		opts[i] = metric.WithAttributes(attribute.String("db", strconv.Itoa(i)))
+	}
+	return opts
+}()
 
 // 过期任务一轮的结果，标签预先建好。
 var (

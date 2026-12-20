@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json/v2"
 	"os"
 	"slices"
@@ -110,16 +111,32 @@ func TestParseBatch(t *testing.T) {
 	}
 }
 
+// emptyDatabases 建三个全新的空库（一个全局库、两个分片库），返回指向它们的配置和连接池。
+func emptyDatabases(t *testing.T) (config, *sql.DB, []*sql.DB) {
+	t.Helper()
+	dsn := func(name string) string {
+		parsed, err := mysql.ParseDSN(os.Getenv(testdb.DSNEnv))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed.DBName = name
+		return parsed.FormatDSN()
+	}
+	global, name := testdb.Empty(t)
+	cfg := config{mysqlDSN: dsn(name)}
+	var shards []*sql.DB
+	for range 2 {
+		db, name := testdb.Empty(t)
+		shards = append(shards, db)
+		cfg.shardDSNs = append(cfg.shardDSNs, dsn(name))
+	}
+	return cfg, global, shards
+}
+
 // 两个子命令对着真的库走一遍：建模板，再用它建批次；批次指向不存在的模板时拒绝。
 func TestAdminCommands(t *testing.T) {
-	// 一个全新的空库；子命令自己连它、自己跑迁移。
-	db, name := testdb.Empty(t)
-	parsed, err := mysql.ParseDSN(os.Getenv(testdb.DSNEnv))
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed.DBName = name
-	cfg := config{mysqlDSN: parsed.FormatDSN()}
+	// 全新的空库：一个全局库、两个分片库。子命令自己连它们、自己跑迁移。
+	cfg, db, shards := emptyDatabases(t)
 
 	run := func(args string) (map[string]int64, error) {
 		var out bytes.Buffer
@@ -140,29 +157,34 @@ func TestAdminCommands(t *testing.T) {
 	if err != nil || batch["batch_id"] <= 0 {
 		t.Fatalf("batch: %v, %v", batch, err)
 	}
-	st := store.New(db)
+	st, err := store.New(db, shards)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, found, err := st.GetTemplate(t.Context(), tmpl["template_id"])
 	if err != nil || !found || got.Title != "满100减20" || got.Rule.FaceValue != 2000 || got.ValidDays != 30 {
 		t.Errorf("stored template: %+v, found %v, err %v", got, found, err)
 	}
 	b, found, err := st.GetBatch(t.Context(), batch["batch_id"])
-	if err != nil || !found || b.Total != 500 || b.PerUserLimit != 2 || b.Claimed != 0 {
+	if err != nil || !found || b.Total != 500 || b.PerUserLimit != 2 || b.Allocated != 0 {
 		t.Errorf("stored batch: %+v, found %v, err %v", b, found, err)
 	}
 
 	// expire：库里放两张券，一张昨天到期、一张明天到期，都标着可用。只有前一张被收走。
+	// 用户 7 在 slot 7 上，slot 7 在 1 号分片库里；券号的基因和用户一样。
+	coupons := []int64{9000<<8 | 7, 9001<<8 | 7}
 	for i, until := range []string{"NOW(6) - INTERVAL 1 DAY", "NOW(6) + INTERVAL 1 DAY"} {
-		testdb.MustExec(t, db, `INSERT INTO user_coupon (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key)
-			VALUES (?, 7, 1, 1, 1, NOW(6) - INTERVAL 2 DAY, `+until+`, ?)`, 9000+i, "k"+strconv.Itoa(i))
+		testdb.MustExec(t, shards[1], `INSERT INTO user_coupon_7 (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key)
+			VALUES (?, 7, 1, 1, 1, NOW(6) - INTERVAL 2 DAY, `+until+`, ?)`, coupons[i], "k"+strconv.Itoa(i))
 	}
 	expired, err := run("expire")
 	if err != nil || expired["expired"] != 1 {
 		t.Fatalf("expire: %v, %v", expired, err)
 	}
-	if c, found, err := st.GetUserCoupon(t.Context(), 7, 9000); err != nil || !found || c.Status != store.CouponExpired {
+	if c, found, err := st.GetUserCoupon(t.Context(), 7, coupons[0]); err != nil || !found || c.Status != store.CouponExpired {
 		t.Errorf("coupon 9000 after expire: %+v, found %v, err %v", c, found, err)
 	}
-	if c, found, err := st.GetUserCoupon(t.Context(), 7, 9001); err != nil || !found || c.Status != store.CouponAvailable {
+	if c, found, err := st.GetUserCoupon(t.Context(), 7, coupons[1]); err != nil || !found || c.Status != store.CouponAvailable {
 		t.Errorf("coupon 9001 after expire: %+v, found %v, err %v", c, found, err)
 	}
 	if again, err := run("expire"); err != nil || again["expired"] != 0 {

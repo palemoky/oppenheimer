@@ -220,8 +220,9 @@ up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪
 		"CREATE DATABASE IF NOT EXISTS inventory_db; CREATE DATABASE IF NOT EXISTS payment_db; \
 		 CREATE DATABASE IF NOT EXISTS merchant_index_db_0; CREATE DATABASE IF NOT EXISTS merchant_index_db_1; \
 		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db; \
-		 CREATE DATABASE IF NOT EXISTS coupon_db;" 2>/dev/null
-	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db coupon_db"
+		 CREATE DATABASE IF NOT EXISTS coupon_db; \
+		 CREATE DATABASE IF NOT EXISTS coupon_db_0; CREATE DATABASE IF NOT EXISTS coupon_db_1;" 2>/dev/null
+	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db coupon_db coupon_db_0 coupon_db_1"
 	@# Postgres 没有 CREATE DATABASE IF NOT EXISTS：查不到才生成建库语句，交给 \gexec 执行。
 	@for db in retrieval_db location_db; do \
 		echo "SELECT 'CREATE DATABASE $$db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$db')\gexec" | \

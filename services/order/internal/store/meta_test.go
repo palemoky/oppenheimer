@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/palemoky/oppenheimer/pkg/sharding"
+	"github.com/palemoky/oppenheimer/pkg/sharding/shardmeta"
 	"github.com/palemoky/oppenheimer/pkg/testdb"
 	"github.com/palemoky/oppenheimer/services/order"
 	"github.com/palemoky/oppenheimer/services/order/internal/store"
@@ -44,6 +45,28 @@ func TestEnsureShardMetaInitializesAndAccepts(t *testing.T) {
 	}
 	if idx != 1 || count != 2 || slotCount != 8 || slots != "1,3,5,7" {
 		t.Errorf("shard_meta of db 1 = (%d, %d, %d, %q)", idx, count, slotCount, slots)
+	}
+}
+
+// 只读的核对（对账用）：空库是错误，而且不写入；写过身份之后通过；顺序反了报不一致。
+func TestShardMetaCheckIsReadOnly(t *testing.T) {
+	t.Parallel()
+	dbs, router := newShardDBs(t, 2)
+	if err := shardmeta.Check(t.Context(), dbs, router); err == nil || errors.Is(err, shardmeta.ErrMismatch) {
+		t.Fatalf("empty databases: err = %v, want an error that is not a mismatch", err)
+	}
+	var n int
+	if err := dbs[0].QueryRowContext(t.Context(), `SELECT COUNT(*) FROM shard_meta`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("Check wrote to shard_meta: %d rows, err %v", n, err)
+	}
+	if err := store.EnsureShardMeta(t.Context(), dbs, router); err != nil {
+		t.Fatal(err)
+	}
+	if err := shardmeta.Check(t.Context(), dbs, router); err != nil {
+		t.Fatal(err)
+	}
+	if err := shardmeta.Check(t.Context(), []*sql.DB{dbs[1], dbs[0]}, router); !errors.Is(err, shardmeta.ErrMismatch) {
+		t.Fatalf("swapped: err = %v, want ErrMismatch", err)
 	}
 }
 

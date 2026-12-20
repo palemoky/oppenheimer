@@ -621,6 +621,23 @@ spec:
             summary: "{{ $labels.service_name }} 的过期任务 10 分钟里没有一轮成功（一共跑了 {{ $value | printf \"%.0f\" }} 轮）"
             description: "过期任务没有在正常干活：连续出错、互斥锁一直被占着（每一轮都是 skipped）、或者开关 coupon_expire 被关掉。不影响下单和用券（券能不能用是读的时候按有效期判断的），只是库里的状态落后。看 coupon 日志里的 coupon-expirer。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-expire.md
+        # 分片之后过期任务逐个分片库做，互斥锁每个库一把（到期提醒用的是同一把）。只有一个库的锁被卡住的连接占着时，
+        # 另一个库照常做：每一轮仍然是 ok，lag 只取做了的那个库，上面两条都不响。这一条按库看：某个库 10 分钟里
+        # 没有任何实例做完过一遍，而同时过期任务整体是有 ok 的（整体不行是 CouponExpireFailing 的事，不重复响）。
+        # 每个库的序列从第一轮起就在（代码里每轮加 0），所以一次都没做成的库也看得到。
+        - alert: CouponExpireShardIdle
+          expr: |
+            sum by (service_name, db) (increase(coupon_expire_db_runs_total{k8s_namespace_name="oppenheimer"}[10m])) == 0
+            and on (service_name)
+            sum by (service_name) (increase(coupon_expire_rounds_total{k8s_namespace_name="oppenheimer",result="ok"}[10m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "{{ $labels.service_name }} 的过期任务 10 分钟里没有在分片库 {{ $labels.db }} 上做完过一遍，别的库在正常做"
+            description: "这个分片库的互斥锁多半被一个卡住的连接占着（过期任务和到期提醒共用这把锁）。不影响下单和用券（券能不能用是读的时候按有效期判断的），但这个库里到期的券不会被标成已过期，这个库的用户也收不到到期提醒。在这个库上查 IS_USED_LOCK('coupon-expirer:<库名>')。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-expire.md
         # 支付单从创建到出结果的时间。模拟的支付渠道是秒级的；p99 到 60 秒说明处理支付单的进程跟不上（round-1）。
         # 支付的时限是 15 分钟，到了时限订单会被关掉。
         - alert: PaymentResultSlow

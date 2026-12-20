@@ -30,7 +30,7 @@ const (
 	PairRefund = "refund"
 	// ComparisonRefundPaid 是 PairRefund 的第二个比对：支付单上的已退金额和它成功的退款之和（支付库内）。
 	ComparisonRefundPaid = "refund/paid"
-	// ComparisonRefundCoupon 是 PairRefund 的第三个比对：带券订单的成功的退款单在券服务里都记了补贴退回。给了券库才有。
+	// ComparisonRefundCoupon 是 PairRefund 的第三个比对：带券订单的成功的退款单在券服务里都记了补贴退回。给了券的分片库才有。
 	ComparisonRefundCoupon = "refund/coupon"
 )
 
@@ -414,17 +414,25 @@ func (b *builder) dispatch() (Pair, error) {
 //   - RETURNED 的锁定记录不再要求券在这笔订单名下：没过期的券已经回到 AVAILABLE（可能又被别的订单用了），
 //     过期的留在 REDEEMED、仍然记着这笔订单。所以第二个比对两侧都不含它：左侧不取 RETURNED 的锁定记录，
 //     右侧不取“所属订单的锁定记录是 RETURNED”的用户券。
+//
+// 用户券分片之后（设计文档 8b（四）第 6 节），券那一侧是各分片库里每个 slot 的一组表（coupon_lock_N、
+// coupon_lock_item_N、user_coupon_N），和订单侧一样各表的摘要相加。订单号、券号带用户的基因，同一笔订单的这几张表
+// 在同一个 slot、同一个库里，所以上面的连接和子查询都只在一个 slot 里，不跨库。全局库在这两个比对里不读，
+// 只有计数核对（CheckCouponCounts）读它。
 func (b *builder) coupon() (Pair, error) {
-	c := b.topo.Coupon
-	if c == nil {
+	if b.topo.Coupon == nil {
 		return Pair{}, errors.New("recon: pair coupon needs the coupon database")
+	}
+	cr, err := couponRouter(b.topo)
+	if err != nil {
+		return Pair{}, fmt.Errorf("recon: pair coupon: %w", err)
 	}
 	id := []merkle.Column{intCol("order_id")}
 	// 1 占着（未支付），2 已核销。
 	state := func(expr string) merkle.Column { return merkle.Column{Name: "state", Expr: expr} }
 	coupons := func(expr string) merkle.Column { return merkle.Column{Name: "coupons", Expr: expr, Kind: merkle.Bytes} }
-	held := fmt.Sprintf("status IN (%d, %d)", couponLockLocked, couponLockRedeemed)
-	heldOrReturned := fmt.Sprintf("status IN (%d, %d, %d)", couponLockLocked, couponLockRedeemed, couponLockReturned)
+	held := fmt.Sprintf("l.status IN (%d, %d)", couponLockLocked, couponLockRedeemed)
+	heldOrReturned := fmt.Sprintf("l.status IN (%d, %d, %d)", couponLockLocked, couponLockRedeemed, couponLockReturned)
 
 	where := and("user_coupon_id > 0", fmt.Sprintf("status IN (%d, %d)", orderPendingPayment, orderPaid), notSeeded)
 	orders := Side{
@@ -441,16 +449,25 @@ func (b *builder) coupon() (Pair, error) {
 			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", orderPaid)),
 		},
 	}
-	lockTable := Table{DB: c, Label: c.Name + ".coupon_lock", From: "coupon_lock", RangeIndexed: true} // 主键
+	// 锁定记录每个 slot 一张表，同一笔订单的明细在同一个 slot 的明细表里。一侧的列对各表是同一个表达式，
+	// 不能写引用表名的相关子查询，所以每张表的 FROM 用 LATERAL 连上本 slot 的明细聚合（每行一次，和相关子查询一样），
+	// 列只引用别名：l 是锁定记录，li.agg 是明细聚合出来的串（没有明细时是 NULL）。锁定记录按主键取范围（RangeIndexed）。
+	lockTables := func(agg, where string) []Table {
+		return b.couponTables(cr, "coupon_lock", true, func(slot int) (string, string) {
+			return fmt.Sprintf(`%s l LEFT JOIN LATERAL (SELECT %s AS agg FROM %s i WHERE i.order_id = l.order_id) li ON TRUE`,
+				sharding.Table("coupon_lock", slot), agg, sharding.Table("coupon_lock_item", slot)), where
+		})
+	}
 	locks := Side{
-		Name: "coupon locks not released", Key: "order_id", ID: id,
-		Tables: []Table{withWhere(lockTable, and(heldOrReturned, notSeeded))},
+		Name: "coupon locks not released", Key: "l.order_id", ID: []merkle.Column{{Name: "order_id", Expr: "l.order_id"}},
+		Tables: lockTables(`GROUP_CONCAT(CONCAT(i.user_coupon_id, ':', i.discount) ORDER BY i.user_coupon_id SEPARATOR ',')`,
+			and(heldOrReturned, "l."+notSeeded)),
 		Cols: []merkle.Column{
-			intCol("user_id"),
-			coupons(`COALESCE((SELECT GROUP_CONCAT(CONCAT(i.user_coupon_id, ':', i.discount) ORDER BY i.user_coupon_id SEPARATOR ',')
-				FROM coupon_lock_item i WHERE i.order_id = coupon_lock.order_id), CONCAT(user_coupon_id, ':', discount))`),
-			intCol("discount"), bytesCol("currency"),
-			state(fmt.Sprintf("CASE status WHEN %d THEN 1 ELSE 2 END", couponLockLocked)),
+			{Name: "user_id", Expr: "l.user_id"},
+			coupons(`COALESCE(li.agg, CONCAT(l.user_coupon_id, ':', l.discount))`),
+			{Name: "discount", Expr: "l.discount"},
+			{Name: "currency", Expr: "l.currency", Kind: merkle.Bytes},
+			state(fmt.Sprintf("CASE l.status WHEN %d THEN 1 ELSE 2 END", couponLockLocked)),
 		},
 	}
 
@@ -459,35 +476,48 @@ func (b *builder) coupon() (Pair, error) {
 		return merkle.Column{Name: "coupon_ids", Expr: expr, Kind: merkle.Bytes}
 	}
 	lockSide := Side{
-		Name: "coupon locks not released", Key: "order_id", ID: id,
-		Tables: []Table{withWhere(lockTable, held)},
+		Name: "coupon locks not released", Key: "l.order_id", ID: []merkle.Column{{Name: "order_id", Expr: "l.order_id"}},
+		Tables: lockTables(`GROUP_CONCAT(i.user_coupon_id ORDER BY i.user_coupon_id SEPARATOR ',')`, held),
 		Cols: []merkle.Column{
-			intCol("user_id"),
-			ids(`COALESCE((SELECT GROUP_CONCAT(i.user_coupon_id ORDER BY i.user_coupon_id SEPARATOR ',')
-				FROM coupon_lock_item i WHERE i.order_id = coupon_lock.order_id), CONCAT(user_coupon_id))`),
-			state(fmt.Sprintf("CASE status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
+			{Name: "user_id", Expr: "l.user_id"},
+			ids(`COALESCE(li.agg, CONCAT(l.user_coupon_id))`),
+			state(fmt.Sprintf("CASE l.status WHEN %d THEN 2 ELSE 1 END", couponLockRedeemed)),
 		},
 	}
+	// 一个 slot 的用户券按订单号聚合，“所属订单的锁定记录是 RETURNED”在同一个 slot 的锁定记录表里查。
 	userCoupons := Side{
 		Name: "coupons locked or redeemed", Key: "order_id", ID: id,
-		Tables: []Table{{
-			DB: c, Label: c.Name + ".user_coupon",
-			From: fmt.Sprintf(`(SELECT order_id, MIN(user_id) AS user_id,
-				       GROUP_CONCAT(user_coupon_id ORDER BY user_coupon_id SEPARATOR ',') AS coupon_ids,
-				       CASE WHEN MIN(status) <> MAX(status) OR MIN(user_id) <> MAX(user_id) THEN 0
-				            WHEN MIN(status) = %d THEN 2 ELSE 1 END AS state
-				  FROM user_coupon
-				 WHERE status IN (%d, %d)
-				   AND NOT EXISTS (SELECT 1 FROM coupon_lock l WHERE l.order_id = user_coupon.order_id AND l.status = %d)
-				 GROUP BY order_id) held_coupons`,
-				userCouponRedeemed, userCouponLocked, userCouponRedeemed, couponLockReturned),
-		}},
+		Tables: b.couponTables(cr, "user_coupon", false, func(slot int) (string, string) {
+			return fmt.Sprintf(`(SELECT u.order_id, MIN(u.user_id) AS user_id,
+				       GROUP_CONCAT(u.user_coupon_id ORDER BY u.user_coupon_id SEPARATOR ',') AS coupon_ids,
+				       CASE WHEN MIN(u.status) <> MAX(u.status) OR MIN(u.user_id) <> MAX(u.user_id) THEN 0
+				            WHEN MIN(u.status) = %d THEN 2 ELSE 1 END AS state
+				  FROM %s u
+				 WHERE u.status IN (%d, %d)
+				   AND NOT EXISTS (SELECT 1 FROM %s l WHERE l.order_id = u.order_id AND l.status = %d)
+				 GROUP BY u.order_id) held_coupons`,
+				userCouponRedeemed, sharding.Table("user_coupon", slot), userCouponLocked, userCouponRedeemed,
+				sharding.Table("coupon_lock", slot), couponLockReturned), ""
+		}),
 		Cols: []merkle.Column{intCol("user_id"), ids("coupon_ids"), state("state")},
 	}
 	return Pair{Name: PairCoupon, Comparisons: []Comparison{
 		{Name: PairCoupon, Left: orders, Right: &locks, Repairable: true},
 		{Name: ComparisonCouponHeld, Left: lockSide, Right: &userCoupons},
 	}}, nil
+}
+
+// couponTables 对券的分片库的每个 slot 调用一次 mk，返回各 slot 的表（和 hot 对订单库做的一样）。base 是报告里用的表名前缀。
+// 同一笔订单的锁定记录、明细、用户券、退款分摊都在同一个 slot 的表里，所以 mk 里的连接、子查询不跨库。
+func (b *builder) couponTables(r *sharding.Router, base string, rangeIndexed bool, mk func(slot int) (from, where string)) []Table {
+	var out []Table
+	for i, db := range b.topo.CouponShards {
+		for _, slot := range r.SlotsOf(i) {
+			from, where := mk(slot)
+			out = append(out, Table{DB: db, Label: db.Name + "." + sharding.Table(base, slot), From: from, Where: where, RangeIndexed: rangeIndexed})
+		}
+	}
+	return out
 }
 
 // refund：退款在三个服务里各记了一笔，靠事件传递，没有事务保证（设计文档 8b（二）第 8 节，ADR-0068）。
@@ -508,7 +538,7 @@ func (b *builder) coupon() (Pair, error) {
 // 这两处在一个事务里改，正常不会不一致；比它是因为用户看到的是支付单上那个数，第一个比对看的是退款记录。
 // 0 分的退款不动已退金额，两侧都把“一共退了 0”投影成没有这一行。
 //
-// 第三个比对（refund/coupon，给了券库才有）：带券的订单里成功的退款单，在券服务里都记了补贴退回，
+// 第三个比对（refund/coupon，给了券的分片库才有，读的是各 slot 的 coupon_refund_N）：带券的订单里成功的退款单，在券服务里都记了补贴退回，
 // 涉及的行数相同。“只在左”是 refunded 事件丢了或者进了死信。券服务每张券退回多少不在这里比：
 // 订单库里没有每张券在每一行上减了多少，那是券服务自己的数（它的测试守着“退完时一分不差”）。
 func (b *builder) refund() (Pair, error) {
@@ -559,7 +589,12 @@ func (b *builder) refund() (Pair, error) {
 		{Name: ComparisonRefundPaid, Left: payments, Right: &sums},
 	}}
 
-	if c := b.topo.Coupon; c != nil {
+	if b.topo.Coupon != nil || len(b.topo.CouponShards) > 0 {
+		// 这一个比对只读分片库；给了全局库而没给分片库时报错，不悄悄少一个比对。
+		cr, err := couponRouter(b.topo)
+		if err != nil {
+			return Pair{}, fmt.Errorf("recon: pair refund: %w", err)
+		}
 		cid := []merkle.Column{{Name: "order_id", Expr: "r.order_id"}, {Name: "refund_id", Expr: "r.refund_id"}}
 		lines := func(expr string) merkle.Column { return merkle.Column{Name: "lines", Expr: expr} }
 		// 行数要数明细表，每个 slot 的表名不同，所以写成按退款单聚合好的派生表。订单号上的范围条件由 MySQL 下推到
@@ -577,18 +612,13 @@ func (b *builder) refund() (Pair, error) {
 		}
 		recorded := Side{
 			Name: "refunds recorded by coupon", Key: "r.order_id", ID: cid,
-			Tables: []Table{{
-				DB: c, Label: c.Name + ".coupon_refund",
-				From: `(SELECT order_id, refund_id, COUNT(DISTINCT sku_id) AS line_count FROM coupon_refund GROUP BY order_id, refund_id) r`,
-			}},
+			Tables: b.couponTables(cr, "coupon_refund", false, func(slot int) (string, string) {
+				return fmt.Sprintf(`(SELECT order_id, refund_id, COUNT(DISTINCT sku_id) AS line_count FROM %s GROUP BY order_id, refund_id) r`,
+					sharding.Table("coupon_refund", slot)), ""
+			}),
 			Cols: []merkle.Column{lines("r.line_count")},
 		}
 		pair.Comparisons = append(pair.Comparisons, Comparison{Name: ComparisonRefundCoupon, Left: withCoupons, Right: &recorded})
 	}
 	return pair, nil
-}
-
-func withWhere(t Table, where string) Table {
-	t.Where = where
-	return t
 }

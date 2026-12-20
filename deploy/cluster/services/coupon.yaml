@@ -18,4 +18,8 @@ secretEnv:
 expandEnv:
   - name: MYSQL_DSN
     value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db"
+  # 分片库（设计文档 8b（四），ADR-0070）：第 i 个是 coupon_db_i，个数决定布局，启动时对着每个库的 shard_meta 核对。
+  # 现在三个库都在 mysql-main 上；搬到各自的实例时只改这里的地址。
+  - name: MYSQL_SHARD_DSNS
+    value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_0,app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/coupon_db_1"
   # 不设 WORKER_ID：节点号启动时从自己的库里租（ADR-0028），每个副本各一个。

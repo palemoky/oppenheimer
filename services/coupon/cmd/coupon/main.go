@@ -27,13 +27,10 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/logx"
-	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/outbox"
 	"github.com/palemoky/oppenheimer/pkg/worker"
-	coupon "github.com/palemoky/oppenheimer/services/coupon"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/service"
-	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
 
 const serviceName = "coupon"
@@ -50,9 +47,13 @@ const kafkaSetupTimeout = 30 * time.Second
 const defaultEventConcurrency = 8
 
 type config struct {
-	httpAddr     string
-	grpcAddr     string
-	mysqlDSN     string
+	httpAddr string
+	grpcAddr string
+	// mysqlDSN 是全局库（模板、批次、配额账）；shardDSNs 是分片库，第 i 个是 coupon_db_i，个数决定布局。
+	mysqlDSN  string
+	shardDSNs []string
+	// grantLimit 是一份配额最多多少张（COUPON_GRANT_MAX，默认 500）。1 相当于没有配额：每张券都改一次全局库的批次行。
+	grantLimit   int64
 	kafkaBrokers []string
 	kafkaPrefix  string
 	// workerID 是券号的节点号；idgen.Leased 表示从 coupon 自己的库里租一个。
@@ -67,9 +68,12 @@ type config struct {
 
 func loadConfig() (config, error) {
 	cfg := config{
-		httpAddr:         cmp.Or(os.Getenv("HTTP_ADDR"), ":8088"),
-		grpcAddr:         cmp.Or(os.Getenv("GRPC_ADDR"), ":9088"),
-		mysqlDSN:         cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db"),
+		httpAddr: cmp.Or(os.Getenv("HTTP_ADDR"), ":8088"),
+		grpcAddr: cmp.Or(os.Getenv("GRPC_ADDR"), ":9088"),
+		mysqlDSN: cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db"),
+		shardDSNs: splitList(cmp.Or(os.Getenv("MYSQL_SHARD_DSNS"),
+			"root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_0,root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_1")),
+		grantLimit:       service.DefaultGrantLimit,
 		kafkaBrokers:     splitList(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092")),
 		kafkaPrefix:      os.Getenv("KAFKA_PREFIX"),
 		workerID:         idgen.Leased,
@@ -94,6 +98,13 @@ func loadConfig() (config, error) {
 			return config{}, fmt.Errorf("ORDER_EVENTS_CONCURRENCY: want a positive integer, got %q", v)
 		}
 		cfg.eventConcurrency = n
+	}
+	if v := os.Getenv("COUPON_GRANT_MAX"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return config{}, fmt.Errorf("COUPON_GRANT_MAX: want a positive integer, got %q", v)
+		}
+		cfg.grantLimit = n
 	}
 	if v := os.Getenv("EXPIRE_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -152,18 +163,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	}
 	defer otelx.Shutdown(ctx, shutdownTelemetry, logger)
 
-	db, err := mysqlx.Open(ctx, mysqlx.Config{DSN: cfg.mysqlDSN})
+	dbs, err := openDatabases(ctx, cfg)
 	if err != nil {
-		return fmt.Errorf("open mysql: %w", err)
+		return err
 	}
 	// 在 app.RunWith 返回、所有组件停止之后再关，在途请求还要用连接池。
-	defer db.Close()
-	if err := mysqlx.Migrate(ctx, db, coupon.Migrations, coupon.MigrationsDir); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
+	defer dbs.Close()
 
-	// 券号的节点号。租约表在 coupon 自己的库里。
-	ids, idLease, err := idgen.Open(ctx, cfg.workerID, db, logger)
+	// 券号的节点号。租约表在 coupon 的全局库里。
+	ids, idLease, err := idgen.Open(ctx, cfg.workerID, dbs.global, logger)
 	if err != nil {
 		return fmt.Errorf("open id generator: %w", err)
 	}
@@ -184,13 +192,21 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		return err
 	}
 	defer producer.Close()
-	relay, err := outbox.NewRelay(outbox.RelayConfig{Name: serviceName, DB: db, Sender: producer, Logger: logger})
-	if err != nil {
-		return fmt.Errorf("create outbox relay: %w", err)
+	// 每个分片库一张 outbox、一个中继。名字必须不同：event-id 是“中继名:行号”，行号是各库自己的自增列，
+	// 两个库都会有 1 号行，名字相同的话两条不同的事件 id 相同，按 event-id 去重的下游会丢掉一条（设计文档 1c 的 2.4）。
+	relays := make([]*outbox.Relay, len(dbs.shards))
+	for i, db := range dbs.shards {
+		relays[i], err = outbox.NewRelay(outbox.RelayConfig{
+			Name: serviceName + "-" + strconv.Itoa(i), DB: db, Sender: producer, Logger: logger,
+		})
+		if err != nil {
+			return fmt.Errorf("create outbox relay #%d: %w", i, err)
+		}
 	}
 
-	svc := service.New(store.New(db), ids, logger,
-		service.WithReminders(eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), relay.Kick))
+	svc := service.New(dbs.store, ids, logger,
+		service.WithGrantLimit(cfg.grantLimit),
+		service.WithReminders(eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), func(db int) { relays[db].Kick() }))
 
 	consumer, err := newOrderEventConsumer(ctx, logger, cfg, svc)
 	if err != nil {
@@ -234,7 +250,11 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	// 再 gRPC、HTTP、本地消息表的中继（后台任务停了之后再发一轮，把刚写的提醒带走），
 	// 再 gRPC、HTTP，最后是节点号的租约（发号的组件都停了才让出）和调试端口。
 	// MySQL 的连接在所有组件都停了之后才关（见上面的 defer）。
-	components := []app.Component{relay, httpServer, grpcServer, consumer, expirer}
+	components := make([]app.Component, 0, len(relays)+5)
+	for _, r := range relays {
+		components = append(components, r)
+	}
+	components = append(components, httpServer, grpcServer, consumer, expirer)
 	if idLease != nil {
 		components = append([]app.Component{idLease}, components...)
 	}

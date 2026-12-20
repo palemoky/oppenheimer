@@ -9,8 +9,11 @@
 //	PAYMENT_DSN          payment、refund 必填
 //	INVENTORY_DSN        stock 必填
 //	LOCATION_DSN         dispatch 必填（location 的库；这一对不在默认的几对里，要带 -since 或 -from 跑，见 recon.PairDispatch）
-//	COUPON_DSN           coupon 必填（coupon 的库；这一对不在默认的几对里。除了两个比对，还核对批次和每人的已领数）
-//	                     refund 可选：配了才有第三个比对（带券订单的退款在券服务里记了没有），见 recon.PairRefund
+//	COUPON_DSN           coupon 必填（coupon 的全局库 coupon_db：模板、批次、各 slot 的配额账；这一对不在默认的几对里。
+//	                     除了两个比对，还核对批次的配额、每个 slot 和每人的已领数，见 recon.CheckCouponCounts）
+//	COUPON_SHARD_DSNS    coupon 必填，coupon 的分片库，逗号分隔，第 i 个是 coupon_db_i，与 coupon 服务的 MYSQL_SHARD_DSNS 相同；
+//	                     个数要是合法的布局（2 的幂，不超过 slot 数）。给了 COUPON_DSN 就必须给它
+//	                     refund 可选：配了才有第三个比对（带券订单的退款在券服务里记了没有，读分片库），见 recon.PairRefund
 //	COUPON_ADDR          coupon 带 -repair 时必填：券服务的 gRPC 地址，修复是调它的核销和释放，不直接写它的库
 //
 // 另有三种常驻的用法，结果报成指标：recon watch-totals 按笔数和金额核对支付和订单两边（见 watch.go）；
@@ -23,6 +26,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"flag"
@@ -42,6 +46,8 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/merkle"
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
+	"github.com/palemoky/oppenheimer/pkg/sharding/shardmeta"
 	"github.com/palemoky/oppenheimer/services/recon/internal/recon"
 )
 
@@ -314,7 +320,7 @@ func run(ctx context.Context, logger *slog.Logger, o options, stdout io.Writer) 
 	}
 	if slices.Contains(o.pairs, recon.PairCoupon) {
 		logger.InfoContext(ctx, "checking coupon counts")
-		if report.CouponCounts, err = recon.CheckCouponCounts(ctx, topo.Coupon, 0); err != nil {
+		if report.CouponCounts, err = recon.CheckCouponCounts(ctx, topo, recon.CouponCountOptions{}); err != nil {
 			return exitError, err
 		}
 	}
@@ -456,6 +462,23 @@ func connect(ctx context.Context, o options) (recon.Topology, func(), error) {
 	if dsn := strings.TrimSpace(os.Getenv("COUPON_DSN")); dsn != "" && (uses(recon.PairCoupon) || uses(recon.PairRefund)) {
 		if topo.Coupon, err = open("coupon", dsn); err != nil {
 			return topo, closeAll, err
+		}
+	}
+	// 分片库的个数和布局由 recon.Build 核对：给了 COUPON_DSN 而没给分片库、或者个数不对，都报错，不悄悄少读。
+	if uses(recon.PairCoupon) || uses(recon.PairRefund) {
+		if topo.CouponShards, err = openList("COUPON_SHARD_DSNS", "coupon"); err != nil {
+			return topo, closeAll, err
+		}
+		// 顺序配反时各 slot 的表名在另一个库里，读到的是另一半 slot 的空表，比出来全是假的差异；这里对着库里记的身份拦下。
+		// 个数不合法时不在这里报，留给 recon.Build（它的报错说得出是哪一对需要）。
+		if router, rerr := sharding.New(sharding.CouponLayout(len(topo.CouponShards))); rerr == nil {
+			conns := make([]*sql.DB, len(topo.CouponShards))
+			for i, d := range topo.CouponShards {
+				conns[i] = d.Conn
+			}
+			if err := shardmeta.Check(ctx, conns, router); err != nil {
+				return topo, closeAll, fmt.Errorf("COUPON_SHARD_DSNS: %w", err)
+			}
 		}
 	}
 	return topo, closeAll, nil

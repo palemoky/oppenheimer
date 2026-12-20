@@ -6,7 +6,8 @@
 #
 # 可用环境变量覆盖：DB_PREFIX（库名前缀，默认空）、MYSQL_ROOT_PASSWORD、MYSQL_PORT（冷库、索引库、
 # 支付库、库存库所在的实例）、订单分片的端口（同 scripts/run-local.sh），以及 ORDER_DBS（2 或 4，默认 2）。
-# 订单库 DSN 的个数和顺序与 order 服务的 MYSQL_DSNS、MYSQL_REPLICA_DSNS 完全一致。
+# 订单库 DSN 的个数和顺序与 order 服务的 MYSQL_DSNS、MYSQL_REPLICA_DSNS 完全一致；券的分片库（COUPON_SHARD_DSNS）
+# 与 coupon 服务的 MYSQL_SHARD_DSNS 一致（scripts/run-local.sh）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,5 +45,5 @@ cd "$ROOT"
 MYSQL_DSNS="$primaries" MYSQL_REPLICA_DSNS="$replicas" ARCHIVE_DSN="$(dsn order_archive_db)" \
   MERCHANT_INDEX_DSNS="$(dsn merchant_index_db_0),$(dsn merchant_index_db_1)" \
   PAYMENT_DSN="$(dsn payment_db)" INVENTORY_DSN="$(dsn inventory_db)" LOCATION_DSN="$(dsn location_db)" \
-  COUPON_DSN="$(dsn coupon_db)" COUPON_ADDR="${COUPON_ADDR:-127.0.0.1:9088}" \
+  COUPON_DSN="$(dsn coupon_db)" COUPON_SHARD_DSNS="$(dsn coupon_db_0),$(dsn coupon_db_1)" COUPON_ADDR="${COUPON_ADDR:-127.0.0.1:9088}" \
   exec ${RECON_BIN:-go run ./services/recon/cmd/recon} "$@"

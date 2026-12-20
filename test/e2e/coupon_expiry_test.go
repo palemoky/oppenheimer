@@ -47,7 +47,7 @@ func TestCouponExpires(t *testing.T) {
 	// 所以不核对张数，只要求命令成功、打出 {"expired": N}。
 	eventually(t, 30*time.Second, "coupon expire to run", func() bool {
 		cmd := exec.CommandContext(context.Background(), os.Getenv(couponBinEnv), "expire")
-		cmd.Env = append(os.Environ(), "MYSQL_DSN="+os.Getenv(couponDSNEnv))
+		cmd.Env = couponAdminEnv()
 		out, err := cmd.Output()
 		if err != nil {
 			return false

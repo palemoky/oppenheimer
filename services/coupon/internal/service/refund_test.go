@@ -23,7 +23,7 @@ func rl(sku int64, quantity, lineQuantity, refunded int32) *eventv1.RefundedLine
 
 func refundedEvent(order, coupon, refund int64, full bool, lines ...*eventv1.RefundedLine) *eventv1.OrderEvent {
 	return &eventv1.OrderEvent{
-		OrderId: order, UserId: 7, UserCouponId: coupon,
+		OrderId: o(order), UserId: 7, UserCouponId: coupon,
 		Body: &eventv1.OrderEvent_Refunded{Refunded: &eventv1.OrderRefunded{RefundId: refund, Lines: lines, OrderFullyRefunded: full}},
 	}
 }
@@ -45,7 +45,7 @@ func (e *env) paidWithTwoCoupons(t *testing.T, order int64) (shop, plat int64) {
 // shares 返回一笔订单记下的补贴退回：refund → 券 → sku → 金额。
 func (e *env) shares(t *testing.T, order int64) map[int64]map[int64]map[int64]int64 {
 	t.Helper()
-	rows, err := e.store.ListRefundShares(t.Context(), order)
+	rows, err := e.store.ListRefundShares(t.Context(), o(order))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func (e *env) shares(t *testing.T, order int64) map[int64]map[int64]map[int64]in
 // shareTotals 返回每张券在每一行上记下的补贴退回之和，以及一共有几行记录。
 func (e *env) shareTotals(t *testing.T, order int64) (map[store.ShareKey]int64, int) {
 	t.Helper()
-	rows, err := e.store.ListRefundShares(t.Context(), order)
+	rows, err := e.store.ListRefundShares(t.Context(), o(order))
 	if err != nil {
 		t.Fatal(err)
 	}

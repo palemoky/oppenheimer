@@ -68,6 +68,9 @@ func (s *Service) Lock(ctx context.Context, req *couponv1.LockRequest) (*couponv
 		return nil, invalidArgument("order_id must be positive")
 	case userID <= 0:
 		return nil, invalidArgument("user_id must be positive")
+	case s.store.SlotOfOrder(orderID) != s.store.SlotOfUser(userID):
+		// 订单号带下单用户的基因。对不上的订单，它的锁定记录（按订单号）和用户的券（按用户）不在一个 slot 里。
+		return nil, invalidArgument("order_id does not belong to user_id")
 	}
 	couponIDs, err := lockCouponIDs(req.GetUserCouponId(), req.GetUserCouponIds())
 	if err != nil {
@@ -208,7 +211,7 @@ func (s *Service) lock(ctx context.Context, orderID, userID int64, couponIDs []i
 			return lockedState{}, false, err
 		}
 	}
-	err = s.inTx(ctx, func(tx *store.Tx) error {
+	err = s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
 		out, locked = lockedState{}, false // 事务可能因为死锁重来
 		inserted, err := tx.InsertLockOrLock(ctx, store.Lock{
 			OrderID: orderID, UserID: userID, UserCouponID: couponIDs[0], Status: store.LockLocked, RequestHash: hash,
@@ -339,7 +342,7 @@ func (s *Service) warmTemplate(ctx context.Context, userID, couponID int64) erro
 		c     store.UserCoupon
 		found bool
 	)
-	err := s.dbCall(ctx, func(ctx context.Context) (err error) {
+	err := s.shardCall(ctx, s.store.SlotOfUser(userID), func(ctx context.Context) (err error) {
 		c, found, err = s.store.GetUserCoupon(ctx, userID, couponID)
 		return err
 	})
@@ -392,7 +395,7 @@ func (s *Service) Redeem(ctx context.Context, req *couponv1.RedeemRequest) (*cou
 // 返回带原因码的错误表示业务上不允许；其他错误是故障，可以重试。
 func (s *Service) redeem(ctx context.Context, orderID int64) error {
 	done := 0 // 这一次核销了几张券
-	err := s.inTx(ctx, func(tx *store.Tx) error {
+	err := s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
 		done = 0
 		l, found, err := tx.LockForUpdate(ctx, orderID)
 		if err != nil {
@@ -436,7 +439,7 @@ func (s *Service) Release(ctx context.Context, req *couponv1.ReleaseRequest) (*c
 // release 释放订单锁定的券，以 order_id 幂等；没有锁定记录时留下“已释放”的标记。gRPC 和事件消费共用。
 func (s *Service) release(ctx context.Context, orderID int64) error {
 	done := 0 // 这一次释放了几张券
-	err := s.inTx(ctx, func(tx *store.Tx) error {
+	err := s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
 		done = 0
 		// 没有锁定记录时插入成功，这一行就是“已释放”的标记（空回滚）：它让仍在路上的 Lock 撞上已有的记录而被拒绝，
 		// 券不会被一笔已经结束的订单占住（悬挂）。已有记录时这一步已对它加了排他锁。

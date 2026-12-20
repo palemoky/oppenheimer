@@ -12,7 +12,6 @@ import (
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
-	"github.com/palemoky/oppenheimer/pkg/testdb"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
@@ -126,7 +125,7 @@ func TestLockRejections(t *testing.T) {
 	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponExpired)
 	e.setNow(t0)
 	marked := e.mustClaim(t, 7, batch, "marked").GetUserCouponId()
-	testdb.MustExec(t, e.db, `UPDATE user_coupon SET status = ? WHERE user_coupon_id = ?`, store.CouponExpired, marked)
+	e.execSlots(t, "user_coupon", `UPDATE %s SET status = ? WHERE user_coupon_id = ?`, store.CouponExpired, marked)
 	_, err = e.svc.Lock(t.Context(), lockReq(601, 7, marked))
 	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponExpired)
 
@@ -144,11 +143,11 @@ func TestRedeemAndRelease(t *testing.T) {
 	a := e.mustClaim(t, 7, batch, "a").GetUserCouponId()
 	b := e.mustClaim(t, 7, batch, "b").GetUserCouponId()
 	redeem := func(order int64) error {
-		_, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: order})
+		_, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: o(order)})
 		return err
 	}
 	release := func(order int64) error {
-		_, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: order})
+		_, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(order)})
 		return err
 	}
 
@@ -215,16 +214,16 @@ func TestSettleDetectsMismatch(t *testing.T) {
 	if _, err := e.svc.Lock(t.Context(), lockReq(800, 7, id)); err != nil {
 		t.Fatal(err)
 	}
-	testdb.MustExec(t, e.db, `UPDATE user_coupon SET order_id = 801 WHERE user_coupon_id = ?`, id)
+	e.execSlots(t, "user_coupon", `UPDATE %s SET order_id = ? WHERE user_coupon_id = ?`, o(801), id)
 
-	if err := e.svc.redeem(t.Context(), 800); err == nil || errx.Reason(err) != "" {
+	if err := e.svc.redeem(t.Context(), o(800)); err == nil || errx.Reason(err) != "" {
 		t.Errorf("redeem: err = %v, want a plain error", err)
 	}
-	if err := e.svc.release(t.Context(), 800); err == nil || errx.Reason(err) != "" {
+	if err := e.svc.release(t.Context(), o(800)); err == nil || errx.Reason(err) != "" {
 		t.Errorf("release: err = %v, want a plain error", err)
 	}
 	// 对外是 INTERNAL，不带细节。
-	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: 800}); status.Code(err) != codes.Internal {
+	if _, err := e.svc.Redeem(t.Context(), &couponv1.RedeemRequest{OrderId: o(800)}); status.Code(err) != codes.Internal {
 		t.Errorf("Redeem: %v", err)
 	}
 	e.wantLock(t, 800, store.LockLocked)
@@ -327,7 +326,7 @@ func TestLockRacesRelease(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: order}); err != nil {
+			if _, err := e.svc.Release(t.Context(), &couponv1.ReleaseRequest{OrderId: o(order)}); err != nil {
 				t.Errorf("order %d release: %v", order, err)
 			}
 		})
@@ -357,11 +356,11 @@ func TestRedeemRacesRelease(t *testing.T) {
 		start := make(chan struct{})
 		wg.Go(func() {
 			<-start
-			redeemErr = e.svc.redeem(t.Context(), order)
+			redeemErr = e.svc.redeem(t.Context(), o(order))
 		})
 		wg.Go(func() {
 			<-start
-			releaseErr = e.svc.release(t.Context(), order)
+			releaseErr = e.svc.release(t.Context(), o(order))
 		})
 		close(start)
 		wg.Wait()
