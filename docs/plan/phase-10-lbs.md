@@ -83,7 +83,7 @@
     - **gateway 滚动之后，从操作端经入口的请求有约 40 秒到 1 分半答 503 `no healthy upstream`**（10:13:53 到 10:14:29 UTC 入口记了 12 条 `UH`，全是我手工发的；之后恢复）。记这些的是 `k3s-agent-2` 上的那个入口 Envoy；探针这期间每分钟 60 次全部成功，另一个 Envoy 一条都没记。像是 chart 注释里写过的那件事（没有流量的 Envoy 每 60 秒才探一次上游，gateway 的 Pod 换了之后它要等下一次探测），**没有证实，也没有排除是新加的 404 规则让入口重建了上游**。压测之前不要刚滚动完 gateway 就发压；要查的话不改路由、只滚动一次 gateway 对照。
     - 冒烟：用一次性的 Pod 跑 `/app/location-e2e-seed`（8 家门店、8 个范围、16 名骑手，城市 1），SKU 14326 给了商家 770000。经入口：附近的门店查到 880000，范围内可送、范围外不可送。经 `port-forward`：用户 88000004 下配送订单 `922432459793891332`、付款，派单 `pending`；骑手上报后派给 660000，接单（重复接单也是 204）、送达，用户查到 `delivered`，库里没有骑手还被占着。
     - **城市的列表只在启动时读**：数据是 location 起来之后灌的，骑手上报先答了 404 `CITY_NOT_FOUND`，`rollout restart` 之后才通。压测灌数据之后也要重启一次 location（“10b 要接的点”里记过这条限制）。
-    - `recon -pairs dispatch -since=1h -settle=1m`（从 `recon-hourly` 起的一次性 Job，跑完删了）：两边各 1 行，差异 0。`recon-hourly` 换成带 `dispatch` 的了，第一次定时跑是 11:07 UTC，**还没有看结果**。
+    - `recon -pairs dispatch -since=1h -settle=1m`（从 `recon-hourly` 起的一次性 Job，跑完删了）：两边各 1 行，差异 0。`recon-hourly` 换成带 `dispatch` 的了，第一次定时跑是 11:07 UTC：成功，七对的差异都是 0，`dispatch` 两边各 1 行（窗口 09:07 到 10:37 UTC）。
     - 告警规则和 exporter 下发了（`monitoring.sh exporters` 把 `mysqld-exporter` 也重新 apply 了一遍，没有看它有没有重启）；`redis_up{cluster="redis-geo"}` 是 1，location 的指标在报。上线前后在响的都只有 Watchdog。
     - 上线后的 requests：`k3s-agent-1` CPU 5275m（70%）、内存 12032Mi（90%）；`k3s-agent-2` 5225m（69%）、11888Mi（**97%**）；`k3s-server` 2155m、7452Mi（63%）。
     - **没有做的**：和基线对延迟的那一轮稳态压测（要发压，等主人定）；收货坐标会不会进入口和网格的访问日志；集群上的 e2e。
@@ -228,7 +228,7 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 
 - 做了：location 上了集群并冒烟通过（清单、步骤、结果、回退都在上面“上集群”那一项下面，已勾）。**改动都没有提交**，主人说提交再提交；合进 `main` 之前集群上跑的配置只在这个工作树里有。
 - 之后（到 11:00 UTC）：提交、开了 PR #41（CI 39 项全过）；`strimzi-cluster-operator` 挪到了 `k3s-server`；跑了一轮稳态压测和基线对延迟，持平（都记在“压测”那一项下面）。
-- **下一步**：①看 11:07 UTC 那次 `recon-hourly`（第一次带 `dispatch`）成没成功；②压测那一项动工前先细化并登记：集群的 `location_db` 按压测的规模重灌（灌完重启 location）、`scripts/cluster/k6.sh` 加 `rider` 场景、入口对骑手路由的 404 在压测时怎么放开、入口对客户端自己写的 `X-Forwarded-For` 是追加还是覆盖；发压之前问主人，并和阶段 8 的会话错开。
+- **下一步**：压测那一项动工前先细化并登记：集群的 `location_db` 按压测的规模重灌（灌完重启 location）、`scripts/cluster/k6.sh` 加 `rider` 场景、入口对骑手路由的 404 在压测时怎么放开、入口对客户端自己写的 `X-Forwarded-For` 是追加还是覆盖；发压之前问主人，并和阶段 8 的会话错开。
 - **等主人定的**：`k3s-agent-1` 不在时 `k3s-agent-2` 的内存仍然差约 250Mi，要不要再处理。
 - **`docs/PROGRESS.md` 的“集群现在”这条线不改，主线合并时要补的**：镜像多 location `4452d97-p4`（退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（迁移到 `00002`，备份带上了它），revision 39；命名空间 `redis` 多一个 `redis-geo`（Deployment，在 `k3s-server`）；网格里多 location 的路由、两条并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；库里有冒烟留下的 8 家门店、16 名骑手、一条已送达的派单和用户 88000004 的一笔已支付订单；**SKU 用到了 14346，下次从 14347 起**；`strimzi-cluster-operator` 在 `k3s-server` 上（release revision 5）。
 - 知道的小毛病：gateway 滚动后入口那一分钟的 503（见上）；zsh 里循环变量别叫 `path`（它绑着 `PATH`，循环里所有命令都找不到）。
