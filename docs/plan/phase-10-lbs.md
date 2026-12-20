@@ -47,7 +47,46 @@
 - [x] 端到端测试：e2e 的环境起 location、灌一小份门店和骑手，五个配送的用例（2026-12-03；Sonnet 子 Agent 写，主会话读过脚本的改动、复跑 `make e2e` 全过。这也是整套服务第一次在本机一起跑通带配送的链路）
 - [x] `recon` 核对“已支付的配送订单都有派单”（2026-12-03，主会话写；新的一对 `dispatch`，不在默认的几对里；只在本机验过，集群上和 10b 一起验）
 - [x] 模拟骑手的压测脚本（2026-12-03，主人同意走 gateway 加 `X-Forwarded-For` 的做法；Sonnet 子 Agent 写，主会话核对了结果文件和库里的数、复跑了 location 的 lint 和测试。本机 2000 名骑手、每秒 5 单跑通；**5 万名骑手的规模和集群上都没跑过**）
-- [ ] 上集群：chart 的 values、边车的出站路由和时限、`redis-geo`；先核对两个工作节点的余量（等第 7 条；在 Mac mini 上做，上之前先问主人）。**`/api/v1/rider/` 的路由不暴露到公网入口**（骑手身份是直接信任的请求头，见设计 10b 第 3 节）；`recon -pairs dispatch` 在集群上跑一遍（要给 recon 配 `LOCATION_DSN`）
+- [x] 上集群（2026-12-20 10:09 到 10:18 UTC，主人同意后做的，结果在本项最后一个子项）：chart 的 values、边车的出站路由和时限、`redis-geo`；先核对两个工作节点的余量（等第 7 条；在 Mac mini 上做，上之前先问主人）。**`/api/v1/rider/` 的路由不暴露到公网入口**（骑手身份是直接信任的请求头，见设计 10b 第 3 节）；`recon -pairs dispatch` 在集群上跑一遍（要给 recon 配 `LOCATION_DSN`）
+  - **2026-12-20 登记（动集群之前写的）。** 分支 `worktree-phase-10b-cluster`（工作树 `.claude/worktrees/phase-10b-cluster`），没有提交。
+  - **余量**（12-20 10:00 UTC 只读看的，按 ADR-0061 的算法；业务服务只能调度到两个工作节点）：
+
+    | 节点 | CPU requests | 内存 requests | 还空着 |
+    |---|---|---|---|
+    | `k3s-agent-1` | 5125m / 7500m | 11840Mi / 13254Mi（89%） | 2375m、1414Mi |
+    | `k3s-agent-2` | 5075m / 7500m | 11696Mi / 12246Mi（95%） | 2425m、550Mi |
+    | `k3s-server` | 2055m / 3500m | 7324Mi / 11748Mi（62%） | 1445m、4424Mi |
+
+    - 六个服务（加了 coupon）各一个替身现在是 2230m、800Mi。**“关掉 `k3s-agent-1`、替身全放到 `k3s-agent-2`”在内存上现在就已经放不下**（空 550Mi，要 800Mi）：ADR-0061 验证时 `k3s-agent-2` 是 91%，之后多了 coupon（128Mi）和别的约 420Mi（没有查是谁，`strimzi-cluster-operator` 的 384Mi 现在在这个节点上）。这是上 location 之前就有的，不是它带来的。
+    - location 一个 Pod 是 150m、192Mi（服务 100m、128Mi，边车 50m、64Mi）。两个副本各落一个节点之后，两个方向的 CPU 都超一点（放到 `agent-1` 是 7655m，放到 `agent-2` 是 7605m，上限 7500m）；只上一个副本时是 7505m 和 7455m。
+    - 放不下的后果：gateway、order、inventory 的优先级是 100，先调度；剩下优先级 0 的（payment、orderindex、coupon、location）里有一个替身 Pending，那个服务在节点回来之前只有一个副本，不是不可用。
+    - `redis-geo`（100m、128Mi）清单里写的是优先放 `k3s-server`，不占工作节点的余量。
+  - **写好的清单**（都入库）：`deploy/cluster/services/location.yaml`（两个副本；资源是拟的）；`deploy/cluster/mesh/location.yaml`（gateway 到 location 3 秒、order 到 location 0.2 秒、都不重试，并发上限和摘除照 coupon 的）；`mesh/security/policies.yaml` 加 `location-callers`（只放行 gateway 和 order）；`mysql-main.yaml` 的 `databases` 加 `location_db`；`deploy/cluster/redis/redis-geo.yaml`（单实例的 Deployment 加 Service，不持久化、`noeviction`、64mb）和 `middleware.sh redis-geo`；gateway 和 order 的 values 加 `LOCATION_ADDR`；`redis-exporter` 多一个抓取目标；`business.yaml` 的 `ServiceMetricsMissing`、`ConsumerNotConsuming` 两份清单加了 location；`recon-hourly` 多一对 `dispatch` 和 `LOCATION_DSN`（不放 `recon-daily`：全量跑时已归档的配送订单会报成“只在右”）；`services.sh`、`images.sh`、`degrade.sh`、`e2e-lib.sh` 的服务清单。
+  - **骑手的路由不对外**：chart 加了 `route.blockedPrefixes`，gateway 的 values 里是 `/api/v1/rider/`，入口对它直接答 404（Envoy Gateway 的 `HTTPRouteFilter`，集群上有这个 CRD）。e2e 那一套清空了（配送的用例经入口调骑手的路由）。**压测要经入口打骑手的路由时也得清空**，那是压测那一项动工时要定的。
+  - **验证过的**：`make rules-test`；gateway 的 `TestHopTimeoutMatchesMesh`（多了 location）、order 新加的 `TestLocationHopTimeoutMatchesMesh`；两个模块的 lint；`make envoy-validate`；`helm template` 渲染 location 和 gateway；网格规则、访问控制、`redis-geo`、带 404 规则的 `HTTPRoute` 对集群做了服务端 dry-run，都被接受。**没有验证的**：Envoy Gateway 对“只有过滤器、没有后端”的规则实际生成的配置（dry-run 只过了 CRD 的校验），上线后用一个骑手的路径实测。
+  - **拟的步骤**（主人同意后做；每一步之前 `render` 和 `helm get manifest` 比过再动）：
+    1. 只构建 location 的镜像（`GO_TAGS=faults`，tag 带 `-p4`）。order 和 gateway 不换镜像：集群上的 `27a2035-p4` 已经带着 10b 的代码（12-03 合进 `main` 的），这次只改它们的 values。
+    2. `mysql-main` 的 release 升级一次，只为了让建库的 hook 建出 `location_db`（和 coupon 那次一样，先确认 StatefulSet 不会滚动）。
+    3. `middleware.sh redis-geo`。
+    4. `IMAGE_TAG=<新 tag> services.sh deploy location`（带着网格规则和访问控制）：迁移 `00001`、`00002`，建 topic `dispatch.events`，消费组 `location.order-events` 开始消费。
+    5. `IMAGE_TAG=27a2035-p4 services.sh deploy order`，再 `deploy gateway`（多 `LOCATION_ADDR`，gateway 的 `HTTPRoute` 多一条 404 的规则）。
+    6. 下发告警规则和 `redis-exporter`。
+    7. 冒烟：用镜像里的 `/app/location-e2e-seed` 往 `location_db` 灌 8 家门店和 16 名骑手（一次性的 Pod）；经入口查附近的门店、能不能送；经入口调骑手的路径应答 404；从操作端 `port-forward` 到 gateway 走一遍上报、下配送订单、付款、接单、送达；`recon -pairs dispatch` 手工跑一次。探针这期间不应该有失败（不带配送的订单行为不变）。
+    8. `services.sh recon-cron`（`recon-hourly` 带上 `dispatch`）。
+  - **回退**：gateway 和 order 的 values 删掉 `LOCATION_ADDR` 再部署（门店和骑手的路由答 503 `FEATURE_DISABLED`，带配送的订单照常受理、记没校验）；`recon-hourly` 去掉 `dispatch`；location 的 release 和 `redis-geo` 可以留着也可以删，`location_db` 留着无害。
+  - **没有做的**：集群上的 e2e 带 location（`scripts/cluster/e2e.sh` 要在起服务之前灌 `e2e_location_db`，只建了库名和 values）；设计 10b 第 7 节说的“上集群之后跑一轮现有的稳态压测和基线对延迟”要发压，和另一个会话错开，单独问主人；收货坐标会不会进入口和网格的访问日志（第一段留下的）上线后看。
+  - **结果（2026-12-20 10:09 到 10:18 UTC，主人同意：两个副本、`redis-geo` 放 `k3s-server`，按拟的八步）**：
+    - 镜像 `location:4452d97-p4`（工作树里有未提交的改动，tag 是手工指定的：location、`pkg`、`api` 的代码和 `4452d97` 一样）。order、gateway 仍是 `27a2035-p4`，只多了 `LOCATION_ADDR`。
+    - `mysql-main` 升级到 revision 39：渲染结果只有备份的库清单和建库的 hook 变了，两个 Pod 没有重启；`location_db` 和 `app` 的授权主从都在。`redis-geo` 在 `k3s-server` 上。location 两个副本各在一个工作节点，迁移到 `00002`，topic `dispatch.events` 和它的死信建好了。
+    - **消费组 `location.order-events` 是从最早的位点开始的**：上线时积压约 330 万条（`order.events` 保留 24 小时），五分钟之内追平，都是不带配送的订单、不产生派单。没有告警。
+    - 入口的 `HTTPRoute` 被接受（`Accepted`、`ResolvedRefs` 都是 True）；经入口调 `/api/v1/rider/dispatch`、`/api/v1/rider` 答 404，`/api/v1/riders` 不受这条规则影响。
+    - **gateway 滚动之后，从操作端经入口的请求有约 40 秒到 1 分半答 503 `no healthy upstream`**（10:13:53 到 10:14:29 UTC 入口记了 12 条 `UH`，全是我手工发的；之后恢复）。记这些的是 `k3s-agent-2` 上的那个入口 Envoy；探针这期间每分钟 60 次全部成功，另一个 Envoy 一条都没记。像是 chart 注释里写过的那件事（没有流量的 Envoy 每 60 秒才探一次上游，gateway 的 Pod 换了之后它要等下一次探测），**没有证实，也没有排除是新加的 404 规则让入口重建了上游**。压测之前不要刚滚动完 gateway 就发压；要查的话不改路由、只滚动一次 gateway 对照。
+    - 冒烟：用一次性的 Pod 跑 `/app/location-e2e-seed`（8 家门店、8 个范围、16 名骑手，城市 1），SKU 14326 给了商家 770000。经入口：附近的门店查到 880000，范围内可送、范围外不可送。经 `port-forward`：用户 88000004 下配送订单 `922432459793891332`、付款，派单 `pending`；骑手上报后派给 660000，接单（重复接单也是 204）、送达，用户查到 `delivered`，库里没有骑手还被占着。
+    - **城市的列表只在启动时读**：数据是 location 起来之后灌的，骑手上报先答了 404 `CITY_NOT_FOUND`，`rollout restart` 之后才通。压测灌数据之后也要重启一次 location（“10b 要接的点”里记过这条限制）。
+    - `recon -pairs dispatch -since=1h -settle=1m`（从 `recon-hourly` 起的一次性 Job，跑完删了）：两边各 1 行，差异 0。`recon-hourly` 换成带 `dispatch` 的了，第一次定时跑是 11:07 UTC，**还没有看结果**。
+    - 告警规则和 exporter 下发了（`monitoring.sh exporters` 把 `mysqld-exporter` 也重新 apply 了一遍，没有看它有没有重启）；`redis_up{cluster="redis-geo"}` 是 1，location 的指标在报。上线前后在响的都只有 Watchdog。
+    - 上线后的 requests：`k3s-agent-1` CPU 5275m（70%）、内存 12032Mi（90%）；`k3s-agent-2` 5225m（69%）、11888Mi（**97%**）；`k3s-server` 2155m、7452Mi（63%）。
+    - **没有做的**：和基线对延迟的那一轮稳态压测（要发压，等主人定）；收货坐标会不会进入口和网格的访问日志；集群上的 e2e。
 - [ ] 压测：附近查询的读压测、位置上报的写压测、高峰期派单（量占用冲突率和平均派单距离，作为批量匹配的基线）；故障实验：位置索引所在的 Redis 不可用、派单进行中杀掉服务（先在本文件登记）
 - [ ] 可选：批量匹配（看贪心的基线再定）
 
@@ -164,6 +203,14 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 - 2026-11-30 约 05:20 UTC：PostGIS 的第五种对比实现跟着 6b 的检索一起提前做了（本机的 Postgres 是那边引入的），分支 `phase-6b-retrieval`，任务和断点在 [phase-6-agent.md](phase-6-agent.md) 的“6b 检索”。
 
 ## 10b 断点
+
+**2026-12-20 10:20 UTC（并行线，在 Mac mini 上，工作树 `.claude/worktrees/phase-10b-cluster`，分支 `worktree-phase-10b-cluster`）**
+
+- 做了：location 上了集群并冒烟通过（清单、步骤、结果、回退都在上面“上集群”那一项下面，已勾）。**改动都没有提交**，主人说提交再提交；合进 `main` 之前集群上跑的配置只在这个工作树里有。
+- **下一步**：①看 11:07 UTC 那次 `recon-hourly`（第一次带 `dispatch`）成没成功；②压测那一项动工前先细化并登记：集群的 `location_db` 按压测的规模重灌（灌完重启 location）、`scripts/cluster/k6.sh` 加 `rider` 场景、入口对骑手路由的 404 在压测时怎么放开、入口对客户端自己写的 `X-Forwarded-For` 是追加还是覆盖；发压之前问主人，并和阶段 8 的会话错开。
+- **等主人定的**：上线后要不要发压和基线对一轮延迟（设计 10b 第 7 节）；`k3s-agent-2` 的内存 requests 到了 97%，一个节点不在时替身放不下的事要不要处理（比如把 `strimzi-cluster-operator` 挪到 `k3s-server`）。
+- **`docs/PROGRESS.md` 的“集群现在”这条线不改，主线合并时要补的**：镜像多 location `4452d97-p4`（退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（迁移到 `00002`，备份带上了它），revision 39；命名空间 `redis` 多一个 `redis-geo`（Deployment，在 `k3s-server`）；网格里多 location 的路由、两条并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；库里有冒烟留下的 8 家门店、16 名骑手、一条已送达的派单和用户 88000004 的一笔已支付订单；**SKU 14326 用掉了，下次从 14327 起**。
+- 知道的小毛病：gateway 滚动后入口那一分钟的 503（见上）；zsh 里循环变量别叫 `path`（它绑着 `PATH`，循环里所有命令都找不到）。
 
 **2026-12-20：从这一天起阶段 10 的收尾（上集群、压测）是并行线，和阶段 8 的会话同时进行。**这条线的断点写在本节最上面，不改 `docs/PROGRESS.md` 的“上次做到哪”；并行的四条约定（各用一个检出、同一时刻只有一个会话动集群或发压、本机 compose 共用、共享的代码先在一边合进 `main`）在 `docs/PROGRESS.md`“当前状态”的“并行线”。接手时先核对两个工作节点的内存余量，上集群之前登记并问主人。
 
