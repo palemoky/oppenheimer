@@ -14,31 +14,32 @@
 | | |
 |---|---|
 | 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过，PR #38 合并了。第三项（过期处理，[设计 8b（三）](design/8b-coupon-expiry.md)、ADR-0069）做完，PR #39 合并了，12-20 部署到了集群并验证过**。阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-expiry-deploy`（2026-12-20 从合并了 #39 的 `main` 开的，**没有推送**，只有没提交的文档）；PR #39 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
+| 分支 | `phase-8b-expiry-deploy`（2026-12-20 从合并了 #39 的 `main` 开的，推送了，PR #40，只有文档）；PR #39 及之前的都已经合进 `main`。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 其余各项（分片、压测）。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 阶段 10 的 10a（`services/location`）和 6b 的检索层（`retrieval/`，ADR-0063）2026-12-03 合进 `main` 了（PR #23、#24），本分支也合了 `main`。MacBook 上接着做之前先拉 `phase-10a`、`phase-6b-retrieval`。断点在 `docs/plan/phase-10-lbs.md` 的“10a 断点”和 `docs/plan/phase-6-agent.md` 的检索那两节。本机 compose 多了 `redis-geo` 和 Postgres |
 
 ## 上次做到哪
 
-**写于 2026-12-20 约 09:35 UTC。**主人说了“合并 PR”“过期处理部署到集群”“本机的 17 个 `test_*` 库删掉”，三件都做了。**PR #39 合并了（CI 39 项全过）；8b 第三项（券过期处理）部署到了集群并验证过。**
+**写于 2026-12-20 约 09:45 UTC。**主人说了“合并 PR”“过期处理部署到集群”“本机的 17 个 `test_*` 库删掉”，三件都做了。**PR #39 合并了（CI 39 项全过）；8b 第三项（券过期处理）部署到了集群并验证过。**
 
 - **部署**（过程和结果在[计划文件](plan/phase-8-coupon.md) 8b 第三项最后一个子项下面）：只换 coupon，镜像 `c358108-p4`，09:21 UTC 滚动；迁移 `00004` 主从都在；topic `coupon.events` 建好；告警规则和看板下发了，新指标的名字和规则一致。滚动期间探针没有失败，告警只有 Watchdog。
 - **冒烟**：两分钟后到期的券到期 17 秒后被落成 `EXPIRED`，有流水，“我的券”里是 `expired`；手工 `/app/coupon expire` 跑得通。
 - **没有验证的**：一条真的提醒发到 `coupon.events`。库里留了一张 49 小时有效的券（用户 88000003，`remind_at` 是 12-21 10:23:38 UTC），那之后的一轮应该发出一条。
-- **工作区里没有提交的**（`phase-8b-expiry-deploy`，从合并了 #39 的 `main` 开的，没有推送）：计划文件里部署的登记和结果、本文件、`progress/phase-8.md`。
+- **部署的记录提交并推送了**（`phase-8b-expiry-deploy`，PR #40，只有文档，没有合并；CI 写这一段时还没有出来）。
 - **PR #39 的 CI**：`faults` 用了 10 分 45 秒（上一个 PR 6 分 43 秒），没有查原因；其余持平或更快。
 - **本机现在**：compose 起着；七个服务没有在跑；三个 MySQL 实例上都没有 `test_*` 库。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **部署的记录（文档）要不要提交、推送、开 PR**（在 `phase-8b-expiry-deploy` 的工作区里）。
+1. **PR #40 要不要合并**（只有文档；先看 CI）。
 2. 8b 下一项（用户券表的分片方案）：先写设计，写完有要定的事。
 3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-20：部署的记录提交、推送、开 PR（#40）；之后在新会话继续。
 - 12-20：合并 PR #39；过期处理部署到集群；本机的 17 个测试库删掉。
 - 12-20：过期处理提交、推送、开 PR（#39）。
 - 12-20：合并 PR #38；过期处理的设计第 8 节六件事都按建议（ADR-0069）。
@@ -52,7 +53,7 @@
 
 ## 下一步
 
-1. **12-21 10:24 UTC 之后**看到期提醒有没有发出去：`coupon_reminders_total` 涨了 1、`coupon_db.outbox` 里那一行有 `published_at`、`coupon.events` 里有一条用户 88000003 的 `expiring_soon`。12-20 21:30 UTC 的 `recon-daily` 是带券和退款之后第一次定时跑，看一眼成没成功、用了多久（12-19 那次 4 分 20 秒）。然后写分片方案的设计。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
+1. 看 PR #40 的 CI，问主人合不合并；合并后从 `main` 开新分支。**12-21 10:24 UTC 之后**看到期提醒有没有发出去：`coupon_reminders_total` 涨了 1、`coupon_db.outbox` 里那一行有 `published_at`、`coupon.events` 里有一条用户 88000003 的 `expiring_soon`。12-20 21:30 UTC 的 `recon-daily` 是带券和退款之后第一次定时跑，看一眼成没成功、用了多久（12-19 那次 4 分 20 秒）。然后写分片方案的设计。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
 2. 提交前跑 `make lint test` 和 `make test-faults`（本机都要带 `GOFLAGS='-timeout=40m'`；一个模块失败后面的就不跑了，要看日志里跑到了哪）；新加 runbook 要有固定的七节（`retrieval/chunk` 的测试会查）；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 4. 8b 其余各项（分片、压测）动工前各自细化，下一个是分片方案（先写设计）。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
