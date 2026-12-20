@@ -43,6 +43,15 @@ const OrderSlots = 8
 // 不符就拒绝启动，见 services/order/internal/store.EnsureShardMeta。
 func OrderLayout(dbs int) Config { return Config{Slots: OrderSlots, DBs: dbs} }
 
+// CouponSlots 是用户券数据的 slot 数（ADR-0070）。和 OrderSlots 一样写成常量：改它要拆表。
+// 它和订单的 slot 数相同只是都选了 8，两边互不依赖。
+const CouponSlots = 8
+
+// CouponLayout 返回用户券数据在 dbs 个分片库上的布局。库数等于部署配置里分片库 DSN 的个数，
+// 由每个库的 shard_meta 核对（pkg/sharding/shardmeta）。券号、订单号都带用户的基因，
+// 所以按用户（ForUser）和按券号、订单号（ForOrder）算出的是同一个 slot。
+func CouponLayout(dbs int) Config { return Config{Slots: CouponSlots, DBs: dbs} }
+
 // 商家维度订单索引的分片布局（ADR-0014）：4 个 slot 分在 2 个库上，按 merchant_id 分片。
 // 它和订单的布局互相独立：同一个订单在订单库里按 user_id 落 slot，在索引库里按 merchant_id 落 slot。
 const (
