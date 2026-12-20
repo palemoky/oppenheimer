@@ -46,6 +46,8 @@ const (
 	// 优惠券（设计文档 8a）。下单用券没有开关：它走的是下单的接口，券服务不在时带券的订单在落库那一步等。
 	SwitchCouponClaim = "coupon_claim"
 	SwitchCouponList  = "coupon_list"
+	// 试算（设计文档 8b（一）第 6 节）：关掉之后客户端仍然可以不看推荐直接下单。
+	SwitchCouponQuote = "coupon_quote"
 )
 
 // feature 是一个可以被关掉的接口。
@@ -84,6 +86,7 @@ var features = map[string]feature{
 	"completeDispatch":    {SwitchDispatchComplete, "rider completing a dispatch returns 503 FEATURE_DISABLED", depLocation},
 	"claimCoupon":         {SwitchCouponClaim, "claiming a coupon returns 503 FEATURE_DISABLED", depCoupon},
 	"listCoupons":         {SwitchCouponList, "user coupon list returns 503 FEATURE_DISABLED", depCoupon},
+	"quoteCoupons":        {SwitchCouponQuote, "coupon quote returns 503 FEATURE_DISABLED; orders can still be placed", depCoupon},
 }
 
 // LocationSwitches 返回由 location 回答的接口的开关名，按字母序。没配 LOCATION_ADDR 时 cmd/gateway 在启动时把它们关上。

@@ -13,8 +13,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,7 +50,11 @@ type Order struct {
 	TotalAmount int64
 	// UserCouponID 是这笔订单要用的券，落库时写入、之后不改；0 表示没有用券。
 	// 它不等于“券已经锁定”：锁券失败的订单（FAILED）上也有它，那时 DiscountAmount 是 0。
+	// 用了两张券时是其中券号小的那一张，全部的券在 Coupons 里。
 	UserCouponID int64
+	// Coupons 是这笔订单用的每一张券。落库时只有券号（Discount 是 0，券号从小到大）；
+	// 锁券成功之后按计算的先后排列，带着各自减掉的金额，加起来等于 DiscountAmount。没有用券时为空。
+	Coupons []OrderCoupon
 	// DiscountAmount 是券减掉的金额，锁券成功（进入 PENDING_PAYMENT）时写入；没有用券或者还没锁定时是 0。
 	DiscountAmount int64
 	Currency       string
@@ -211,7 +217,47 @@ func (s *Store) checkSlot(slot int) error {
 }
 
 const orderColumns = `order_id, user_id, merchant_id, version, status, total_amount, currency, idempotency_key, request_hash,
-	payment_id, fail_reason, expire_at, paid_at, created_at, updated_at, user_coupon_id, discount_amount`
+	payment_id, fail_reason, expire_at, paid_at, created_at, updated_at, user_coupon_id, discount_amount, coupons`
+
+// OrderCoupon 是订单用的一张券和它减掉的金额（orders 的 coupons 列里的一项）。
+type OrderCoupon struct {
+	ID       int64 `json:"id"`
+	Discount int64 `json:"discount"`
+}
+
+// couponsValue 是写进 coupons 列的值：没有券时是 NULL。
+func couponsValue(cs []OrderCoupon) (any, error) {
+	if len(cs) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(cs)
+	if err != nil {
+		return nil, fmt.Errorf("encode coupons: %w", err)
+	}
+	return string(b), nil
+}
+
+// orderCoupons 把订单行上和券有关的三列变成 Order.Coupons。
+//
+// coupons 是 NULL 而 user_coupon_id 不是 0：这一行是加 coupons 之前、或者升级途中旧版本写的，只有那一张券。
+// 只有一张券时它的优惠就是 discount_amount，不看 coupons 里记的：升级途中新版本落的库、旧版本做的锁券，
+// coupons 里的 discount 停在 0。
+func orderCoupons(raw sql.Null[[]byte], userCouponID, discount int64) ([]OrderCoupon, error) {
+	if !raw.Valid {
+		if userCouponID == 0 {
+			return nil, nil
+		}
+		return []OrderCoupon{{ID: userCouponID, Discount: discount}}, nil
+	}
+	var cs []OrderCoupon
+	if err := json.Unmarshal(raw.V, &cs); err != nil {
+		return nil, fmt.Errorf("decode coupons: %w", err)
+	}
+	if len(cs) == 1 {
+		cs[0].Discount = discount
+	}
+	return cs, nil
+}
 
 // queryer 让读订单的代码在事务内外共用。
 type queryer interface {
@@ -231,16 +277,20 @@ func (s *Store) InsertOrder(ctx context.Context, o *Order) error {
 			ErrWrongShard, o.OrderID, slot, o.UserID, us)
 	}
 	tb := s.tables[slot]
-	err := mysqlx.InTx(ctx, s.dbOf(slot), func(tx *sql.Tx) error {
+	coupons, err := couponsValue(o.Coupons)
+	if err != nil {
+		return err
+	}
+	err = mysqlx.InTx(ctx, s.dbOf(slot), func(tx *sql.Tx) error {
 		// created_at、updated_at 显式写入，使所有时间都来自服务注入的时钟，
 		// 后台任务按时限扫描时比较的是同一个时间源。
 		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 		_, err := tx.ExecContext(ctx, `INSERT INTO `+tb.orders+`
 			(order_id, user_id, status, total_amount, currency, idempotency_key, request_hash,
-			 expire_at, created_at, updated_at, user_coupon_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 expire_at, created_at, updated_at, user_coupon_id, coupons)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			o.OrderID, o.UserID, int32(o.Status), o.TotalAmount, o.Currency, o.IdempotencyKey, o.RequestHash,
-			o.ExpireAt, o.CreatedAt, o.UpdatedAt, o.UserCouponID)
+			o.ExpireAt, o.CreatedAt, o.UpdatedAt, o.UserCouponID, coupons)
 		if err != nil {
 			return fmt.Errorf("insert order: %w", err)
 		}
@@ -337,11 +387,15 @@ func scanOrder(row *sql.Row) (*Order, error) {
 		paymentID  sql.NullInt64
 		failReason sql.NullString
 		paidAt     sql.NullTime
+		coupons    sql.Null[[]byte]
 	)
 	err := row.Scan(&o.OrderID, &o.UserID, &merchantID, &o.Version, &status, &o.TotalAmount, &o.Currency, &o.IdempotencyKey, &o.RequestHash,
-		&paymentID, &failReason, &o.ExpireAt, &paidAt, &o.CreatedAt, &o.UpdatedAt, &o.UserCouponID, &o.DiscountAmount)
+		&paymentID, &failReason, &o.ExpireAt, &paidAt, &o.CreatedAt, &o.UpdatedAt, &o.UserCouponID, &o.DiscountAmount, &coupons)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err == nil {
+		o.Coupons, err = orderCoupons(coupons, o.UserCouponID, o.DiscountAmount)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan order: %w", err)
@@ -383,6 +437,8 @@ type Reserved struct {
 	// Discount 是券减掉的金额；没有用券的订单是 0。
 	Discount int64
 	Currency string
+	// Coupons 是每一张券和它减掉的金额，按计算的先后；加起来等于 Discount。没有用券的订单为空。
+	Coupons []OrderCoupon
 	// Items 带着每一行的单价和分摊到的优惠。
 	Items []Item
 }
@@ -398,12 +454,17 @@ func (s *Store) MarkReserved(ctx context.Context, orderID int64, r Reserved, now
 	slot := s.router.ForOrder(orderID)
 	tb := s.tables[slot]
 	var done bool
-	err := mysqlx.InTx(ctx, s.dbOf(slot), func(tx *sql.Tx) error {
+	coupons, err := couponsValue(r.Coupons)
+	if err != nil {
+		return false, err
+	}
+	err = mysqlx.InTx(ctx, s.dbOf(slot), func(tx *sql.Tx) error {
+		// 没有用券时 coupons 传的是 NULL，列保持原样（本来就是 NULL）。
 		//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
 		res, err := tx.ExecContext(ctx, `UPDATE `+tb.orders+` SET status = ?, merchant_id = ?, total_amount = ?, discount_amount = ?, currency = ?, updated_at = ?,
-			version = version + 1
+			coupons = COALESCE(?, coupons), version = version + 1
 			WHERE order_id = ? AND status = ?`,
-			int32(orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT), r.MerchantID, r.Total, r.Discount, r.Currency, now,
+			int32(orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT), r.MerchantID, r.Total, r.Discount, r.Currency, now, coupons,
 			orderID, int32(orderv1.OrderStatus_ORDER_STATUS_CREATING))
 		if err != nil {
 			return fmt.Errorf("mark reserved: %w", err)
@@ -496,23 +557,35 @@ func (t *Tx) LockOrder(ctx context.Context, orderID int64) (*Order, error) {
 		"SELECT "+orderColumns+" FROM "+t.tables.orders+" WHERE order_id = ? FOR UPDATE", orderID))
 }
 
-// UserCouponID 在事务里读订单用的券；0 表示没有用券。订单不存在时返回 ErrNotFound。
+// CouponIDs 在事务里读订单用的券，券号从小到大；没有用券时为空。订单不存在时返回 ErrNotFound。
 //
 // 给写订单事件的事务用：每条事件都要带上券号（券服务靠它决定处理不处理）。在刚做完条件更新的事务里读，
-// 这一行已经被本事务锁住；券号落库之后不改，读到的就是事件该带的那一个。
-func (t *Tx) UserCouponID(ctx context.Context, orderID int64) (int64, error) {
+// 这一行已经被本事务锁住；用哪几张券落库之后不改，读到的就是事件该带的那些。
+func (t *Tx) CouponIDs(ctx context.Context, orderID int64) ([]int64, error) {
 	if err := t.own(orderID); err != nil {
-		return 0, err
+		return nil, err
 	}
-	var id int64
-	err := t.tx.QueryRowContext(ctx, "SELECT user_coupon_id FROM "+t.tables.orders+" WHERE order_id = ?", orderID).Scan(&id)
+	var (
+		id  int64
+		raw sql.Null[[]byte]
+	)
+	err := t.tx.QueryRowContext(ctx, "SELECT user_coupon_id, coupons FROM "+t.tables.orders+" WHERE order_id = ?", orderID).Scan(&id, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("get coupon of order %d: %w", orderID, err)
+		return nil, fmt.Errorf("get coupons of order %d: %w", orderID, err)
 	}
-	return id, nil
+	cs, err := orderCoupons(raw, id, 0)
+	if err != nil {
+		return nil, fmt.Errorf("get coupons of order %d: %w", orderID, err)
+	}
+	ids := make([]int64, len(cs))
+	for i, c := range cs {
+		ids[i] = c.ID
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 // GetDelivery 在事务里读订单的配送信息。订单没有带配送信息时 ok 为 false。

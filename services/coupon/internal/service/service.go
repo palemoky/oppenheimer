@@ -1,5 +1,5 @@
 // Package service 实现 coupon 的 gRPC 接口与券的业务规则：领券（防超发、每人限领），
-// 以及一笔订单对券的锁定、核销、释放。设计见 docs/design/8a-coupon.md。
+// 一笔订单对券的锁定、核销、释放，以及下单之前的试算。设计见 docs/design/8a-coupon.md、8b-coupon-stacking.md。
 package service
 
 import (
@@ -19,7 +19,6 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/retry"
-	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
 
@@ -192,7 +191,7 @@ func toProtoCoupon(c store.UserCoupon, t store.Template, now time.Time) *couponv
 		Title:        t.Title,
 		//nolint:gosec // 状态只有 1 到 4
 		Status:     couponv1.UserCouponStatus(effectiveStatus(c, now)),
-		Rule:       toProtoRule(t.Rule),
+		Rule:       toProtoRule(t),
 		ValidFrom:  timestamppb.New(c.ValidFrom),
 		ValidUntil: timestamppb.New(c.ValidUntil),
 		ClaimTime:  timestamppb.New(c.ClaimedAt),
@@ -200,7 +199,8 @@ func toProtoCoupon(c store.UserCoupon, t store.Template, now time.Time) *couponv
 	}
 }
 
-func toProtoRule(r rule.Rule) *couponv1.CouponRule {
+func toProtoRule(t store.Template) *couponv1.CouponRule {
+	r := t.Rule
 	money := func(amount int64) *commonv1.Money { return &commonv1.Money{Amount: amount, Currency: r.Currency} }
 	out := &couponv1.CouponRule{
 		Kind:       couponv1.CouponKind(r.Kind),
@@ -209,6 +209,8 @@ func toProtoRule(r rule.Rule) *couponv1.CouponRule {
 		Scope:      couponv1.CouponScope(r.Scope),
 		MerchantId: r.MerchantID,
 		SkuIds:     r.SKUIDs,
+		Layer:      couponv1.CouponLayer(t.Layer),
+		Exclusive:  t.Exclusive,
 	}
 	if r.FaceValue > 0 {
 		out.FaceValue = money(r.FaceValue)

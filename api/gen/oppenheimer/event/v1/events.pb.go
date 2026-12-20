@@ -84,8 +84,11 @@ type OrderEvent struct {
 	OccurTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
 	// 这笔订单用的券；0 表示没有用券（设计文档 8a 第 5 节）。券服务只处理带它的事件：
 	// paid 核销，cancelled、closed、failed 释放。没有它的话，券服务要为每一笔没用券的订单查一次、
-	// 给每一笔取消和关单的订单留一条“已释放”的记录。
+	// 给每一笔取消和关单的订单留一条“已释放”的记录。用了两张券时是其中券号小的那一张。
 	UserCouponId int64 `protobuf:"varint,4,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 这笔订单用的全部券，券号从小到大（设计文档 8b（一）第 7 节）。只用一张时也填。
+	// 券服务按订单号核销和释放，不靠这个列表；它给别的消费者和排查用。
+	UserCouponIds []int64 `protobuf:"varint,5,rep,packed,name=user_coupon_ids,json=userCouponIds,proto3" json:"user_coupon_ids,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*OrderEvent_Paid
@@ -154,6 +157,13 @@ func (x *OrderEvent) GetUserCouponId() int64 {
 		return x.UserCouponId
 	}
 	return 0
+}
+
+func (x *OrderEvent) GetUserCouponIds() []int64 {
+	if x != nil {
+		return x.UserCouponIds
+	}
+	return nil
 }
 
 func (x *OrderEvent) GetBody() isOrderEvent_Body {
@@ -712,8 +722,10 @@ type OrderSubmitted struct {
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 只有带配送信息的订单才有（设计文档 10b 第 4 节）。
 	Delivery *SubmittedDelivery `protobuf:"bytes,8,opt,name=delivery,proto3" json:"delivery,omitempty"`
-	// 这笔订单要用的券；0 表示不用券（设计文档 8a 第 5 节）。
-	UserCouponId  int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 这笔订单要用的券；0 表示不用券（设计文档 8a 第 5 节）。用两张券时是其中券号小的那一张。
+	UserCouponId int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 这笔订单要用的全部券，券号从小到大。空而 user_coupon_id 不是 0 的消息是旧版本发的，按只有那一张处理。
+	UserCouponIds []int64 `protobuf:"varint,10,rep,packed,name=user_coupon_ids,json=userCouponIds,proto3" json:"user_coupon_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -809,6 +821,13 @@ func (x *OrderSubmitted) GetUserCouponId() int64 {
 		return x.UserCouponId
 	}
 	return 0
+}
+
+func (x *OrderSubmitted) GetUserCouponIds() []int64 {
+	if x != nil {
+		return x.UserCouponIds
+	}
+	return nil
 }
 
 // SubmittedDelivery 是受理时定下的配送信息，随订单落库。
@@ -1288,14 +1307,15 @@ var File_oppenheimer_event_v1_events_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"!oppenheimer/event/v1/events.proto\x12\x14oppenheimer.event.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\x84\x04\n" +
+	"!oppenheimer/event/v1/events.proto\x12\x14oppenheimer.event.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a!oppenheimer/common/v1/money.proto\"\xac\x04\n" +
 	"\n" +
 	"OrderEvent\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x129\n" +
 	"\n" +
 	"occur_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\x12$\n" +
-	"\x0euser_coupon_id\x18\x04 \x01(\x03R\fuserCouponId\x125\n" +
+	"\x0euser_coupon_id\x18\x04 \x01(\x03R\fuserCouponId\x12&\n" +
+	"\x0fuser_coupon_ids\x18\x05 \x03(\x03R\ruserCouponIds\x125\n" +
 	"\x04paid\x18\n" +
 	" \x01(\v2\x1f.oppenheimer.event.v1.OrderPaidH\x00R\x04paid\x12D\n" +
 	"\tcancelled\x18\v \x01(\v2$.oppenheimer.event.v1.OrderCancelledH\x00R\tcancelled\x12;\n" +
@@ -1332,7 +1352,7 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\x04body\"f\n" +
 	"\x10PaymentCompleted\x12\x1c\n" +
 	"\tsucceeded\x18\x01 \x01(\bR\tsucceeded\x124\n" +
-	"\x06amount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\"\xb0\x03\n" +
+	"\x06amount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\x06amount\"\xd8\x03\n" +
 	"\x0eOrderSubmitted\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12'\n" +
@@ -1344,7 +1364,9 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\vexpire_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"expireTime\x12C\n" +
 	"\bdelivery\x18\b \x01(\v2'.oppenheimer.event.v1.SubmittedDeliveryR\bdelivery\x12$\n" +
-	"\x0euser_coupon_id\x18\t \x01(\x03R\fuserCouponId\"\xbb\x01\n" +
+	"\x0euser_coupon_id\x18\t \x01(\x03R\fuserCouponId\x12&\n" +
+	"\x0fuser_coupon_ids\x18\n" +
+	" \x03(\x03R\ruserCouponIds\"\xbb\x01\n" +
 	"\x11SubmittedDelivery\x12\x19\n" +
 	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12\x10\n" +
 	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	commonv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/common/v1"
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi"
@@ -23,9 +26,17 @@ type fakeCoupon struct {
 	couponv1.CouponServiceClient
 	claim     func(*couponv1.ClaimRequest) (*couponv1.ClaimResponse, error)
 	list      func(*couponv1.ListUserCouponsRequest) (*couponv1.ListUserCouponsResponse, error)
+	quote     func(*couponv1.QuoteRequest) (*couponv1.QuoteResponse, error)
 	lastClaim *couponv1.ClaimRequest
 	lastList  *couponv1.ListUserCouponsRequest
+	lastQuote *couponv1.QuoteRequest
 	calls     int
+}
+
+func (f *fakeCoupon) Quote(_ context.Context, in *couponv1.QuoteRequest, _ ...grpc.CallOption) (*couponv1.QuoteResponse, error) {
+	f.calls++
+	f.lastQuote = in
+	return f.quote(in)
 }
 
 func (f *fakeCoupon) Claim(_ context.Context, in *couponv1.ClaimRequest, _ ...grpc.CallOption) (*couponv1.ClaimResponse, error) {
@@ -59,6 +70,7 @@ func sampleCoupons() (threshold, percent *couponv1.UserCoupon) {
 		Rule: &couponv1.CouponRule{
 			Kind: couponv1.CouponKind_COUPON_KIND_THRESHOLD, Threshold: money(10000), FaceValue: money(2000),
 			Scope: couponv1.CouponScope_COUPON_SCOPE_ALL,
+			Layer: couponv1.CouponLayer_COUPON_LAYER_PLATFORM,
 		},
 		ValidFrom: from, ValidUntil: until, ClaimTime: claimed,
 	}
@@ -68,6 +80,7 @@ func sampleCoupons() (threshold, percent *couponv1.UserCoupon) {
 		Rule: &couponv1.CouponRule{
 			Kind: couponv1.CouponKind_COUPON_KIND_PERCENT, Threshold: money(0), PayRateBps: 8000, MaxDiscount: money(5000),
 			Scope: couponv1.CouponScope_COUPON_SCOPE_SKUS, SkuIds: []int64{42, bigID},
+			Layer: couponv1.CouponLayer_COUPON_LAYER_SHOP, Exclusive: true,
 		},
 		ValidFrom: from, ValidUntil: until, ClaimTime: claimed,
 	}
@@ -88,7 +101,7 @@ func TestClaimCoupon(t *testing.T) {
 	// 没有门槛以外的可选字段（折扣率、封顶、商家、SKU、订单）时都不出现；ID 是字符串。
 	want := `{"user_coupon_id":"9007199254741994","batch_id":"11","title":"满 100 减 20","status":"available",
 		"kind":"threshold","threshold":{"amount":10000,"currency":"CNY"},"face_value":{"amount":2000,"currency":"CNY"},
-		"scope":"all","valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z"}`
+		"scope":"all","layer":"platform","exclusive":false,"valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z"}`
 	if !jsonEqual(t, []byte(r.raw), []byte(want)) {
 		t.Errorf("body = %s", r.raw)
 	}
@@ -169,7 +182,7 @@ func TestListCoupons(t *testing.T) {
 	}
 	// 折扣券：没有面额，门槛为 0 不出现，有折扣率、封顶、SKU 和占着它的订单。
 	want := `{"user_coupon_id":"8","batch_id":"12","title":"指定商品八折","status":"locked","kind":"percent",
-		"pay_rate_bps":8000,"max_discount":{"amount":5000,"currency":"CNY"},"scope":"skus","sku_ids":["42","9007199254741994"],
+		"pay_rate_bps":8000,"max_discount":{"amount":5000,"currency":"CNY"},"scope":"skus","sku_ids":["42","9007199254741994"],"layer":"shop","exclusive":true,
 		"valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-01-01T00:00:00Z","claim_time":"2026-12-19T08:00:00Z","order_id":"555"}`
 	got, err := json.Marshal(coupons[0])
 	if err != nil {
@@ -311,5 +324,204 @@ func TestFailedOrderCarriesReason(t *testing.T) {
 	r = do(t, h, "GET", "/api/v1/orders/9007199254741994", "7", "")
 	if r.status != http.StatusOK || r.body["status"] != "failed" || r.body["fail_reason"] != errx.ReasonCouponExpired {
 		t.Fatalf("status = %d, body %s", r.status, r.raw)
+	}
+}
+
+// TestCreateOrderCouponFields：下单请求里券的两种写法。一张券不管写在哪个字段里，带给 order 的都是 user_coupon_id；
+// 两张券原样用 user_coupon_ids 带下去；两个字段都给、张数不对、重复、不是正数是 400，不到 order。
+func TestCreateOrderCouponFields(t *testing.T) {
+	h, order := couponHandler(t, &fakeCoupon{})
+	calls := 0
+	order.create = func(*orderv1.SubmitOrderRequest) (*orderv1.SubmitOrderResponse, error) {
+		calls++
+		return &orderv1.SubmitOrderResponse{Order: sampleOrder()}, nil
+	}
+	post := func(coupons string) result {
+		return do(t, h, "POST", "/api/v1/orders", "7", `{"items":[{"sku_id":"42","quantity":2}],`+coupons+`}`, "Idempotency-Key", "k")
+	}
+	if r := post(`"user_coupon_ids":["8"]`); r.status != http.StatusAccepted || order.lastCreate.GetUserCouponId() != 8 || len(order.lastCreate.GetUserCouponIds()) != 0 {
+		t.Errorf("one coupon in the list: status = %d, passed down %d %v", r.status, order.lastCreate.GetUserCouponId(), order.lastCreate.GetUserCouponIds())
+	}
+	if r := post(`"user_coupon_ids":["9","8"]`); r.status != http.StatusAccepted || order.lastCreate.GetUserCouponId() != 0 ||
+		!slices.Equal(order.lastCreate.GetUserCouponIds(), []int64{9, 8}) {
+		t.Errorf("two coupons: status = %d, passed down %d %v", r.status, order.lastCreate.GetUserCouponId(), order.lastCreate.GetUserCouponIds())
+	}
+	calls = 0
+	for _, bad := range []string{
+		`"user_coupon_id":"8","user_coupon_ids":["8"]`,
+		`"user_coupon_ids":[]`,
+		`"user_coupon_ids":["8","9","10"]`,
+		`"user_coupon_ids":["8","8"]`,
+		`"user_coupon_ids":["8","0"]`,
+		`"user_coupon_ids":["-1"]`,
+	} {
+		if r := post(bad); r.status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, body %s", bad, r.status, r.raw)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("order was called %d times for requests that must not reach it", calls)
+	}
+}
+
+// quoteHandler 建一个带券服务和库存服务的 gateway。SKU 42 单价 6000，43 单价 2500，都属于商家 7；44 属于商家 9。
+func quoteHandler(t *testing.T, coupon *fakeCoupon) http.Handler {
+	t.Helper()
+	inv := &fakeInventory{getPrices: func(_ context.Context, in *inventoryv1.GetPricesRequest) (*inventoryv1.GetPricesResponse, error) {
+		out := &inventoryv1.GetPricesResponse{}
+		for _, id := range in.GetSkuIds() {
+			switch id {
+			case 42:
+				out.Prices = append(out.Prices, &inventoryv1.SKUPrice{SkuId: 42, UnitPrice: money(6000), MerchantId: 7})
+			case 43:
+				out.Prices = append(out.Prices, &inventoryv1.SKUPrice{SkuId: 43, UnitPrice: money(2500), MerchantId: 7})
+			case 44:
+				out.Prices = append(out.Prices, &inventoryv1.SKUPrice{SkuId: 44, UnitPrice: money(100), MerchantId: 9})
+			default:
+				return nil, errx.New(codes.NotFound, errx.ReasonSKUNotFound, "sku %d not found", id)
+			}
+		}
+		return out, nil
+	}}
+	return httpapi.New(httpapi.Deps{Order: &fakeOrder{}, Inventory: inv, Coupon: coupon}, httpapi.Config{CallTimeout: time.Second})
+}
+
+func TestQuoteCoupons(t *testing.T) {
+	threshold, percent := sampleCoupons()
+	fc := &fakeCoupon{quote: func(*couponv1.QuoteRequest) (*couponv1.QuoteResponse, error) {
+		return &couponv1.QuoteResponse{
+			Coupons: []*couponv1.QuotedCoupon{
+				{Coupon: threshold, Usable: true, Discount: 2000},
+				{Coupon: percent, Reason: errx.ReasonCouponNotApplicable},
+			},
+			Best: &couponv1.QuotedStack{
+				Coupons:  []*couponv1.LockedCoupon{{UserCouponId: bigID, Discount: 2000}},
+				Discount: money(2000),
+			},
+			Selected:  &couponv1.QuotedStack{Coupons: []*couponv1.LockedCoupon{{UserCouponId: bigID, Discount: 2000}}, Discount: money(2000)},
+			Truncated: true,
+		}, nil
+	}}
+	h := quoteHandler(t, fc)
+	r := do(t, h, "POST", "/api/v1/coupons/quote", "7",
+		`{"items":[{"sku_id":"43","quantity":1},{"sku_id":"42","quantity":2}],"user_coupon_ids":["`+strconv.FormatInt(bigID, 10)+`"]}`)
+	if r.status != http.StatusOK {
+		t.Fatalf("status = %d, body %s", r.status, r.raw)
+	}
+	// 交给券服务的是按库存服务的价格算出来的各行金额，次序跟请求走；用户来自 X-User-Id。
+	q := fc.lastQuote
+	if q.GetUserId() != 7 || q.GetMerchantId() != 7 || q.GetCurrency() != "CNY" || len(q.GetLines()) != 2 ||
+		q.GetLines()[0].GetSkuId() != 43 || q.GetLines()[0].GetAmount() != 2500 || q.GetLines()[1].GetSkuId() != 42 || q.GetLines()[1].GetAmount() != 12000 ||
+		!slices.Equal(q.GetUserCouponIds(), []int64{bigID}) {
+		t.Errorf("quote request = %v", q)
+	}
+	type amount struct {
+		Amount   int64  `json:"amount"`
+		Currency string `json:"currency"`
+	}
+	type stack struct {
+		Coupons []struct {
+			UserCouponID string `json:"user_coupon_id"`
+			Discount     amount `json:"discount"`
+		} `json:"coupons"`
+		Discount amount `json:"discount"`
+		Payable  amount `json:"payable"`
+	}
+	var got struct {
+		GoodsAmount amount `json:"goods_amount"`
+		Coupons     []struct {
+			Coupon struct {
+				UserCouponID string `json:"user_coupon_id"`
+			} `json:"coupon"`
+			Usable   bool    `json:"usable"`
+			Discount *amount `json:"discount"`
+			Reason   *string `json:"reason"`
+		} `json:"coupons"`
+		Best          *stack    `json:"best"`
+		Selected      *stack    `json:"selected"`
+		SelectedError *struct{} `json:"selected_error"`
+		Stale         bool      `json:"stale"`
+		Truncated     bool      `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(r.raw), &got); err != nil {
+		t.Fatalf("decode %s: %v", r.raw, err)
+	}
+	if got.GoodsAmount.Amount != 14500 || len(got.Coupons) != 2 || !got.Truncated || got.Stale || got.SelectedError != nil {
+		t.Fatalf("quote = %s", r.raw)
+	}
+	if c := got.Coupons[0]; !c.Usable || c.Discount == nil || c.Discount.Amount != 2000 || c.Reason != nil || c.Coupon.UserCouponID != strconv.FormatInt(bigID, 10) {
+		t.Errorf("usable coupon = %+v in %s", c, r.raw)
+	}
+	if c := got.Coupons[1]; c.Usable || c.Discount != nil || c.Reason == nil || *c.Reason != errx.ReasonCouponNotApplicable {
+		t.Errorf("unusable coupon = %+v in %s", c, r.raw)
+	}
+	for name, st := range map[string]*stack{"best": got.Best, "selected": got.Selected} {
+		if st == nil || st.Discount.Amount != 2000 || st.Payable.Amount != 12500 || st.Payable.Currency != "CNY" ||
+			len(st.Coupons) != 1 || st.Coupons[0].UserCouponID != strconv.FormatInt(bigID, 10) || st.Coupons[0].Discount.Amount != 2000 {
+			t.Errorf("%s = %+v in %s", name, st, r.raw)
+		}
+	}
+}
+
+// 选的那一组不能用仍然是 200：原因在 selected_error 里；没有一张能用时没有 best。
+func TestQuoteCouponsSelectedError(t *testing.T) {
+	var resp *couponv1.QuoteResponse
+	fc := &fakeCoupon{quote: func(*couponv1.QuoteRequest) (*couponv1.QuoteResponse, error) { return resp, nil }}
+	h := quoteHandler(t, fc)
+	body := `{"items":[{"sku_id":"42","quantity":1}],"user_coupon_ids":["8","9"]}`
+
+	resp = &couponv1.QuoteResponse{SelectedError: &couponv1.QuoteError{Reason: errx.ReasonCouponNotStackable}}
+	r := do(t, h, "POST", "/api/v1/coupons/quote", "7", body)
+	want := `{"coupons":[],"goods_amount":{"amount":6000,"currency":"CNY"},"selected_error":{"reason":"COUPON_NOT_STACKABLE"},"stale":false,"truncated":false}`
+	if r.status != http.StatusOK || !jsonEqual(t, []byte(r.raw), []byte(want)) {
+		t.Errorf("status = %d, body %s, want %s", r.status, r.raw, want)
+	}
+	resp = &couponv1.QuoteResponse{SelectedError: &couponv1.QuoteError{Reason: errx.ReasonCouponExpired, UserCouponId: 9}}
+	r = do(t, h, "POST", "/api/v1/coupons/quote", "7", body)
+	want = `{"coupons":[],"goods_amount":{"amount":6000,"currency":"CNY"},"selected_error":{"reason":"COUPON_EXPIRED","user_coupon_id":"9"},"stale":false,"truncated":false}`
+	if r.status != http.StatusOK || !jsonEqual(t, []byte(r.raw), []byte(want)) {
+		t.Errorf("status = %d, body %s, want %s", r.status, r.raw, want)
+	}
+}
+
+func TestQuoteCouponsRejections(t *testing.T) {
+	fc := &fakeCoupon{quote: func(*couponv1.QuoteRequest) (*couponv1.QuoteResponse, error) {
+		return &couponv1.QuoteResponse{}, nil
+	}}
+	h := quoteHandler(t, fc)
+	for _, tt := range []struct {
+		body   string
+		status int
+	}{
+		{`{"items":[]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"42","quantity":0}]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"42","quantity":1},{"sku_id":"42","quantity":2}]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"42","quantity":1}],"user_coupon_ids":["8","8"]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"42","quantity":1}],"user_coupon_ids":["8","9","10"]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"42","quantity":1}],"user_coupon_ids":[]}`, http.StatusBadRequest},
+		// 两个商家的商品不能在一笔订单里。
+		{`{"items":[{"sku_id":"42","quantity":1},{"sku_id":"44","quantity":1}]}`, http.StatusBadRequest},
+		{`{"items":[{"sku_id":"404","quantity":1}]}`, http.StatusNotFound},
+	} {
+		before := fc.calls
+		r := do(t, h, "POST", "/api/v1/coupons/quote", "7", tt.body)
+		if r.status != tt.status {
+			t.Errorf("%s: status = %d, want %d, body %s", tt.body, r.status, tt.status, r.raw)
+		}
+		if tt.status != http.StatusOK && fc.calls != before {
+			t.Errorf("%s: the coupon service was called for a request that must not reach it", tt.body)
+		}
+	}
+	// 没有配券服务：功能不可用。
+	h, _ = couponHandler(t, nil)
+	if r := do(t, h, "POST", "/api/v1/coupons/quote", "7", `{"items":[{"sku_id":"42","quantity":2}]}`); r.status != http.StatusServiceUnavailable || errCode(t, r) != errx.ReasonFeatureDisabled {
+		t.Errorf("without a coupon service: status = %d, body %s", r.status, r.raw)
+	}
+	// 券服务的错误照常映射。
+	fc.quote = func(*couponv1.QuoteRequest) (*couponv1.QuoteResponse, error) {
+		return nil, errx.Degraded(errx.ReasonCouponUnavailable, "coupon db is down")
+	}
+	if r := do(t, quoteHandler(t, fc), "POST", "/api/v1/coupons/quote", "7", `{"items":[{"sku_id":"42","quantity":2}]}`); r.status != http.StatusServiceUnavailable {
+		t.Errorf("coupon unavailable: status = %d, body %s", r.status, r.raw)
 	}
 }

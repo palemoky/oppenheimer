@@ -24,8 +24,11 @@ message OrderEvent {
   google.protobuf.Timestamp occur_time = 3;
   // 这笔订单用的券；0 表示没有用券（设计文档 8a 第 5 节）。券服务只处理带它的事件：
   // paid 核销，cancelled、closed、failed 释放。没有它的话，券服务要为每一笔没用券的订单查一次、
-  // 给每一笔取消和关单的订单留一条“已释放”的记录。
+  // 给每一笔取消和关单的订单留一条“已释放”的记录。用了两张券时是其中券号小的那一张。
   int64 user_coupon_id = 4;
+  // 这笔订单用的全部券，券号从小到大（设计文档 8b（一）第 7 节）。只用一张时也填。
+  // 券服务按订单号核销和释放，不靠这个列表；它给别的消费者和排查用。
+  repeated int64 user_coupon_ids = 5;
 
   oneof body {
     OrderPaid paid = 10;
@@ -117,8 +120,10 @@ message OrderSubmitted {
   google.protobuf.Timestamp expire_time = 7;
   // 只有带配送信息的订单才有（设计文档 10b 第 4 节）。
   SubmittedDelivery delivery = 8;
-  // 这笔订单要用的券；0 表示不用券（设计文档 8a 第 5 节）。
+  // 这笔订单要用的券；0 表示不用券（设计文档 8a 第 5 节）。用两张券时是其中券号小的那一张。
   int64 user_coupon_id = 9;
+  // 这笔订单要用的全部券，券号从小到大。空而 user_coupon_id 不是 0 的消息是旧版本发的，按只有那一张处理。
+  repeated int64 user_coupon_ids = 10;
 }
 
 // SubmittedDelivery 是受理时定下的配送信息，随订单落库。

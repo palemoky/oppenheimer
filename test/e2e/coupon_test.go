@@ -8,6 +8,7 @@ package e2e
 // E2E_ORDER_DSNS 有的时候另外从订单表读失败原因：对外的订单里只有 failed，没有原因码。
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -54,40 +55,47 @@ type userCoupon struct {
 	OrderID      string `json:"order_id"`
 }
 
-var couponBatch = sync.OnceValues(func() (string, error) {
-	bin, dsn := os.Getenv(couponBinEnv), os.Getenv(couponDSNEnv)
-	admin := func(key string, args ...string) (string, error) {
-		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "MYSQL_DSN="+dsn)
-		out, err := cmd.Output()
-		if err != nil {
-			var stderr []byte
-			if ee, ok := err.(*exec.ExitError); ok { //nolint:errorlint // exec 返回的就是这个类型
-				stderr = ee.Stderr
-			}
-			return "", fmt.Errorf("coupon %s: %w: %s", args[0], err, stderr)
+// couponAdmin 运行 coupon 可执行文件的管理子命令（template、batch），返回它打印的 {key: N} 里的 N。
+func couponAdmin(key string, args ...string) (string, error) {
+	cmd := exec.CommandContext(context.Background(), os.Getenv(couponBinEnv), args...)
+	cmd.Env = append(os.Environ(), "MYSQL_DSN="+os.Getenv(couponDSNEnv))
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr []byte
+		if ee, ok := err.(*exec.ExitError); ok { //nolint:errorlint // exec 返回的就是这个类型
+			stderr = ee.Stderr
 		}
-		var res map[string]int64
-		if err := json.Unmarshal(out, &res); err != nil || res[key] == 0 {
-			return "", fmt.Errorf("coupon %s printed %q, want {%q: N}", args[0], out, key)
-		}
-		return strconv.FormatInt(res[key], 10), nil
+		return "", fmt.Errorf("coupon %s: %w: %s", args[0], err, stderr)
 	}
-	tpl, err := admin("template_id", "template", "-title", "e2e 满 30 减 5", "-kind", "threshold",
+	var res map[string]int64
+	if err := json.Unmarshal(out, &res); err != nil || res[key] == 0 {
+		return "", fmt.Errorf("coupon %s printed %q, want {%q: N}", args[0], out, key)
+	}
+	return strconv.FormatInt(res[key], 10), nil
+}
+
+var couponBatch = sync.OnceValues(func() (string, error) {
+	tpl, err := couponAdmin("template_id", "template", "-title", "e2e 满 30 减 5", "-kind", "threshold",
 		"-threshold", strconv.Itoa(couponThreshold), "-face", strconv.Itoa(couponFace), "-valid-days", "1")
 	if err != nil {
 		return "", err
 	}
-	return admin("batch_id", "batch", "-template", tpl, "-total", "100000", "-per-user", "3")
+	return couponAdmin("batch_id", "batch", "-template", tpl, "-total", "100000", "-per-user", "3")
 })
 
 // claimCoupon 给用户领一张券，返回券号。没有配券的可执行文件和库时跳过用例。
 func claimCoupon(t *testing.T, userID int64) string {
 	t.Helper()
+	return claimFrom(t, userID, couponBatch)
+}
+
+// claimFrom 给用户从 batchOf 建的批次里领一张券，返回券号。
+func claimFrom(t *testing.T, userID int64, batchOf func() (string, error)) string {
+	t.Helper()
 	if os.Getenv(couponBinEnv) == "" || os.Getenv(couponDSNEnv) == "" {
 		t.Skipf("%s and %s are required; run via `make e2e`", couponBinEnv, couponDSNEnv)
 	}
-	batch, err := couponBatch()
+	batch, err := batchOf()
 	if err != nil {
 		t.Fatal(err)
 	}

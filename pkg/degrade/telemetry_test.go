@@ -3,6 +3,7 @@ package degrade_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -156,5 +157,52 @@ func TestSwitchOffMetricMatchesStateAfterConcurrentSets(t *testing.T) {
 	}
 	if v, _ := switchOff(t, name); v != want {
 		t.Errorf("metric = %d but the switch is off=%v", v, sw.Off())
+	}
+}
+
+// TestAbsentIsOffButNotReportedAsSwitchedOff：这次部署里没有的功能，开关是关的（请求被挡掉、/degrade 里看得到原因），
+// 但指标不报成“被人关掉”，否则 DegradeSwitchLeftOff 会为没部署的功能一直响。之后人再动它，它就是普通的开关。
+func TestAbsentIsOffButNotReportedAsSwitchedOff(t *testing.T) {
+	t.Parallel()
+	name := "m-" + rand.Text()
+	s := newSet()
+	sw := s.Switch(name, "")
+
+	// 先被人关掉、再标成“没有”：指标从 1 回到 0。
+	if err := s.SetMode(name, degrade.ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Absent(name, "X_ADDR is not set"); err != nil {
+		t.Fatal(err)
+	}
+	if !sw.Off() {
+		t.Error("an absent feature must be off")
+	}
+	if v, _ := switchOff(t, name); v != 0 {
+		t.Errorf("metric after Absent = %d, want 0", v)
+	}
+	var view degrade.View
+	for _, v := range s.Snapshot() {
+		if v.Name == name {
+			view = v
+		}
+	}
+	if view.Mode != degrade.ModeOff || !view.Degraded || view.Detail != "X_ADDR is not set" {
+		t.Errorf("snapshot = %+v, want off, degraded, with the reason", view)
+	}
+
+	if err := s.SetMode(name, degrade.ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := switchOff(t, name); v != 1 {
+		t.Errorf("metric after a person switches it off = %d, want 1", v)
+	}
+	for _, v := range s.Snapshot() {
+		if v.Name == name && v.Detail != "" {
+			t.Errorf("detail after SetMode = %q, want empty", v.Detail)
+		}
+	}
+	if err := s.Absent("ghost-"+rand.Text(), "x"); !errors.Is(err, degrade.ErrUnknownSwitch) {
+		t.Errorf("Absent on an unknown switch = %v, want ErrUnknownSwitch", err)
 	}
 }

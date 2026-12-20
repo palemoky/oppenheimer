@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -153,5 +154,33 @@ func TestAdminCommands(t *testing.T) {
 	}
 	if _, err := run("refund"); err == nil {
 		t.Error("an unknown subcommand was accepted")
+	}
+}
+
+// 层可以显式给；不给时限一个商家的券是店铺券，其余是平台券。层和适用范围是两回事，所以两者可以不一致。
+func TestParseTemplateLayer(t *testing.T) {
+	base := []string{"-title", "x", "-kind", "fixed", "-face", "500", "-valid-days", "7"}
+	tests := []struct {
+		args      []string
+		layer     rule.Layer
+		exclusive bool
+	}{
+		{nil, rule.LayerPlatform, false},
+		{[]string{"-scope", "merchant", "-merchant", "7"}, rule.LayerShop, false},
+		{[]string{"-scope", "skus", "-skus", "1,2"}, rule.LayerPlatform, false},
+		{[]string{"-scope", "skus", "-skus", "1,2", "-layer", "shop"}, rule.LayerShop, false},
+		{[]string{"-scope", "merchant", "-merchant", "7", "-layer", "platform", "-exclusive"}, rule.LayerPlatform, true},
+	}
+	for _, tt := range tests {
+		got, err := parseTemplate(append(slices.Clone(base), tt.args...))
+		if err != nil {
+			t.Fatalf("%v: %v", tt.args, err)
+		}
+		if got.Layer != tt.layer || got.Exclusive != tt.exclusive {
+			t.Errorf("%v: layer %d exclusive %v, want %d %v", tt.args, got.Layer, got.Exclusive, tt.layer, tt.exclusive)
+		}
+	}
+	if _, err := parseTemplate(append(slices.Clone(base), "-layer", "both")); err == nil {
+		t.Error("-layer both was accepted")
 	}
 }

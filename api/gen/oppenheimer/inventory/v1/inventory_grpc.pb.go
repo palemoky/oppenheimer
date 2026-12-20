@@ -19,11 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	InventoryService_Reserve_FullMethodName  = "/oppenheimer.inventory.v1.InventoryService/Reserve"
-	InventoryService_Confirm_FullMethodName  = "/oppenheimer.inventory.v1.InventoryService/Confirm"
-	InventoryService_Release_FullMethodName  = "/oppenheimer.inventory.v1.InventoryService/Release"
-	InventoryService_GetStock_FullMethodName = "/oppenheimer.inventory.v1.InventoryService/GetStock"
-	InventoryService_WarmUp_FullMethodName   = "/oppenheimer.inventory.v1.InventoryService/WarmUp"
+	InventoryService_Reserve_FullMethodName   = "/oppenheimer.inventory.v1.InventoryService/Reserve"
+	InventoryService_Confirm_FullMethodName   = "/oppenheimer.inventory.v1.InventoryService/Confirm"
+	InventoryService_Release_FullMethodName   = "/oppenheimer.inventory.v1.InventoryService/Release"
+	InventoryService_GetStock_FullMethodName  = "/oppenheimer.inventory.v1.InventoryService/GetStock"
+	InventoryService_GetPrices_FullMethodName = "/oppenheimer.inventory.v1.InventoryService/GetPrices"
+	InventoryService_WarmUp_FullMethodName    = "/oppenheimer.inventory.v1.InventoryService/WarmUp"
 )
 
 // InventoryServiceClient is the client API for InventoryService service.
@@ -65,6 +66,13 @@ type InventoryServiceClient interface {
 	// 错误：
 	//   NOT_FOUND  reason=SKU_NOT_FOUND
 	GetStock(ctx context.Context, in *GetStockRequest, opts ...grpc.CallOption) (*GetStockResponse, error)
+	// GetPrices 查询一组 SKU 的单价和所属的商家。给下单之前的试算用（设计文档 8b（一）第 6 节），展示类的读：
+	// 可能是缓存里的数；下单时的价格以 Reserve 返回的为准。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT  没有 SKU、SKU 重复，或者超过 100 个
+	//   NOT_FOUND         reason=SKU_NOT_FOUND     其中有不存在的 SKU
+	GetPrices(ctx context.Context, in *GetPricesRequest, opts ...grpc.CallOption) (*GetPricesResponse, error)
 	// WarmUp 把指定 SKU 的可售数量和限购数量装载进库存闸门（Redis）。
 	//
 	// 只在 SKU 尚未装载时写入数量，所以重复调用、并发调用都是安全的。
@@ -120,6 +128,16 @@ func (c *inventoryServiceClient) GetStock(ctx context.Context, in *GetStockReque
 	return out, nil
 }
 
+func (c *inventoryServiceClient) GetPrices(ctx context.Context, in *GetPricesRequest, opts ...grpc.CallOption) (*GetPricesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetPricesResponse)
+	err := c.cc.Invoke(ctx, InventoryService_GetPrices_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *inventoryServiceClient) WarmUp(ctx context.Context, in *WarmUpRequest, opts ...grpc.CallOption) (*WarmUpResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(WarmUpResponse)
@@ -169,6 +187,13 @@ type InventoryServiceServer interface {
 	// 错误：
 	//   NOT_FOUND  reason=SKU_NOT_FOUND
 	GetStock(context.Context, *GetStockRequest) (*GetStockResponse, error)
+	// GetPrices 查询一组 SKU 的单价和所属的商家。给下单之前的试算用（设计文档 8b（一）第 6 节），展示类的读：
+	// 可能是缓存里的数；下单时的价格以 Reserve 返回的为准。
+	//
+	// 错误：
+	//   INVALID_ARGUMENT  reason=INVALID_ARGUMENT  没有 SKU、SKU 重复，或者超过 100 个
+	//   NOT_FOUND         reason=SKU_NOT_FOUND     其中有不存在的 SKU
+	GetPrices(context.Context, *GetPricesRequest) (*GetPricesResponse, error)
 	// WarmUp 把指定 SKU 的可售数量和限购数量装载进库存闸门（Redis）。
 	//
 	// 只在 SKU 尚未装载时写入数量，所以重复调用、并发调用都是安全的。
@@ -195,6 +220,9 @@ func (UnimplementedInventoryServiceServer) Release(context.Context, *ReleaseRequ
 }
 func (UnimplementedInventoryServiceServer) GetStock(context.Context, *GetStockRequest) (*GetStockResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStock not implemented")
+}
+func (UnimplementedInventoryServiceServer) GetPrices(context.Context, *GetPricesRequest) (*GetPricesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetPrices not implemented")
 }
 func (UnimplementedInventoryServiceServer) WarmUp(context.Context, *WarmUpRequest) (*WarmUpResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method WarmUp not implemented")
@@ -292,6 +320,24 @@ func _InventoryService_GetStock_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InventoryService_GetPrices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetPricesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InventoryServiceServer).GetPrices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InventoryService_GetPrices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InventoryServiceServer).GetPrices(ctx, req.(*GetPricesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _InventoryService_WarmUp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(WarmUpRequest)
 	if err := dec(in); err != nil {
@@ -332,6 +378,10 @@ var InventoryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetStock",
 			Handler:    _InventoryService_GetStock_Handler,
+		},
+		{
+			MethodName: "GetPrices",
+			Handler:    _InventoryService_GetPrices_Handler,
 		},
 		{
 			MethodName: "WarmUp",

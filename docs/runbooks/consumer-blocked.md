@@ -21,8 +21,8 @@
 1. 谁被挡、挡了多久：
    `scripts/cluster/monitoring.sh promql 'max by (service_name, messaging_consumer_group_name, messaging_destination_name) (kafkax_consumer_oldest_pending_age_seconds{k8s_namespace_name="oppenheimer"})'`
 2. 积压多少、位点动没动：
-   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|orderindex\\.cdc-orders"})'`
-   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|orderindex\\.cdc-orders"}[10m]))'`
+   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"})'`
+   `scripts/cluster/monitoring.sh promql 'sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|orderindex\\.cdc-orders"}[10m]))'`
 3. 持续重试的日志（ADR-0021：看日志里持续重试的 WARN，错误信息指向哪个依赖）：
    `{service_name="<上面的 service_name>"} | json | level=~"WARN|ERROR"`
 4. 它依赖的东西好不好：依赖是 MySQL、Redis 闸门、inventory、Kafka。`scripts/cluster/monitoring.sh alerts` 看有没有 `MySQLDown`、`RedisDown`、`BreakerOpen`、`OrderLandingBreakerOpen`、Kafka 的告警（见 [breaker.md](breaker.md)）；Pod：`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer get pods -o wide`，Kafka：`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n kafka get pods`。

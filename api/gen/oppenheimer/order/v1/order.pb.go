@@ -172,13 +172,16 @@ type Order struct {
 	ExpireTime *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
 	// 仅已支付的订单有值。
 	PayTime *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=pay_time,json=payTime,proto3" json:"pay_time,omitempty"`
-	// 用的券。没有用券的订单是 0。
+	// 用的券。没有用券的订单是 0；用了两张时是券号小的那一张，完整的在 coupons 里。
 	UserCouponId int64 `protobuf:"varint,9,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
 	// 券减掉的金额。没有用券、或者券还没锁定（CREATING）的订单为空。
 	Discount *v1.Money `protobuf:"bytes,10,opt,name=discount,proto3" json:"discount,omitempty"`
 	// 下单失败的原因码（INSUFFICIENT_STOCK、COUPON_EXPIRED、CREATE_TIMEOUT 这一类），只有 FAILED 的订单有值。
 	// 异步下单先答 CREATING，失败是之后才知道的，客户端靠它知道为什么失败。
-	FailReason    string `protobuf:"bytes,11,opt,name=fail_reason,json=failReason,proto3" json:"fail_reason,omitempty"`
+	FailReason string `protobuf:"bytes,11,opt,name=fail_reason,json=failReason,proto3" json:"fail_reason,omitempty"`
+	// 用的每一张券和它各自减掉的金额，按计算的先后排列（店铺券在前），加起来等于 discount。
+	// 没有用券、或者券还没锁定（CREATING）的订单为空。
+	Coupons       []*OrderCoupon `protobuf:"bytes,12,rep,name=coupons,proto3" json:"coupons,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -290,6 +293,66 @@ func (x *Order) GetFailReason() string {
 	return ""
 }
 
+func (x *Order) GetCoupons() []*OrderCoupon {
+	if x != nil {
+		return x.Coupons
+	}
+	return nil
+}
+
+// OrderCoupon 是订单用的一张券。
+type OrderCoupon struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserCouponId  int64                  `protobuf:"varint,1,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	Discount      *v1.Money              `protobuf:"bytes,2,opt,name=discount,proto3" json:"discount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrderCoupon) Reset() {
+	*x = OrderCoupon{}
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrderCoupon) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrderCoupon) ProtoMessage() {}
+
+func (x *OrderCoupon) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrderCoupon.ProtoReflect.Descriptor instead.
+func (*OrderCoupon) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *OrderCoupon) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
+}
+
+func (x *OrderCoupon) GetDiscount() *v1.Money {
+	if x != nil {
+		return x.Discount
+	}
+	return nil
+}
+
 type SubmitOrderItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	SkuId int64                  `protobuf:"varint,1,opt,name=sku_id,json=skuId,proto3" json:"sku_id,omitempty"`
@@ -301,7 +364,7 @@ type SubmitOrderItem struct {
 
 func (x *SubmitOrderItem) Reset() {
 	*x = SubmitOrderItem{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[2]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -313,7 +376,7 @@ func (x *SubmitOrderItem) String() string {
 func (*SubmitOrderItem) ProtoMessage() {}
 
 func (x *SubmitOrderItem) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[2]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -326,7 +389,7 @@ func (x *SubmitOrderItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitOrderItem.ProtoReflect.Descriptor instead.
 func (*SubmitOrderItem) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{2}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SubmitOrderItem) GetSkuId() int64 {
@@ -355,14 +418,18 @@ type SubmitOrderRequest struct {
 	Delivery *Delivery `protobuf:"bytes,4,opt,name=delivery,proto3" json:"delivery,omitempty"`
 	// 可选。这笔订单要用的券（用户自己的一张券）；0 表示不用券，订单和以前完全一样。
 	// 算在幂等键对应的请求内容里：同一个幂等键换了券是另一个请求（IDEMPOTENCY_KEY_REUSED）。
-	UserCouponId  int64 `protobuf:"varint,5,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 只用一张券时也可以写在 user_coupon_ids 里；两个字段只能给一个。
+	UserCouponId int64 `protobuf:"varint,5,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	// 可选。这笔订单要用的券，最多两张（店铺券、平台券各一张），不重复，次序无关。
+	// 有一张不能用，整笔订单失败，不会去掉它继续下单。同样算在幂等键对应的请求内容里（和次序无关）。
+	UserCouponIds []int64 `protobuf:"varint,6,rep,packed,name=user_coupon_ids,json=userCouponIds,proto3" json:"user_coupon_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SubmitOrderRequest) Reset() {
 	*x = SubmitOrderRequest{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[3]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -374,7 +441,7 @@ func (x *SubmitOrderRequest) String() string {
 func (*SubmitOrderRequest) ProtoMessage() {}
 
 func (x *SubmitOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[3]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -387,7 +454,7 @@ func (x *SubmitOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitOrderRequest.ProtoReflect.Descriptor instead.
 func (*SubmitOrderRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{3}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SubmitOrderRequest) GetUserId() int64 {
@@ -425,6 +492,13 @@ func (x *SubmitOrderRequest) GetUserCouponId() int64 {
 	return 0
 }
 
+func (x *SubmitOrderRequest) GetUserCouponIds() []int64 {
+	if x != nil {
+		return x.UserCouponIds
+	}
+	return nil
+}
+
 // Delivery 是下单时给的配送信息。
 type Delivery struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -439,7 +513,7 @@ type Delivery struct {
 
 func (x *Delivery) Reset() {
 	*x = Delivery{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[4]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -451,7 +525,7 @@ func (x *Delivery) String() string {
 func (*Delivery) ProtoMessage() {}
 
 func (x *Delivery) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[4]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -464,7 +538,7 @@ func (x *Delivery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Delivery.ProtoReflect.Descriptor instead.
 func (*Delivery) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{4}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Delivery) GetStoreId() int64 {
@@ -497,7 +571,7 @@ type SubmitOrderResponse struct {
 
 func (x *SubmitOrderResponse) Reset() {
 	*x = SubmitOrderResponse{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[5]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -509,7 +583,7 @@ func (x *SubmitOrderResponse) String() string {
 func (*SubmitOrderResponse) ProtoMessage() {}
 
 func (x *SubmitOrderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[5]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -522,7 +596,7 @@ func (x *SubmitOrderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitOrderResponse.ProtoReflect.Descriptor instead.
 func (*SubmitOrderResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{5}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SubmitOrderResponse) GetOrder() *Order {
@@ -542,7 +616,7 @@ type GetOrderRequest struct {
 
 func (x *GetOrderRequest) Reset() {
 	*x = GetOrderRequest{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[6]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -554,7 +628,7 @@ func (x *GetOrderRequest) String() string {
 func (*GetOrderRequest) ProtoMessage() {}
 
 func (x *GetOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[6]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -567,7 +641,7 @@ func (x *GetOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOrderRequest.ProtoReflect.Descriptor instead.
 func (*GetOrderRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{6}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetOrderRequest) GetOrderId() int64 {
@@ -593,7 +667,7 @@ type GetOrderResponse struct {
 
 func (x *GetOrderResponse) Reset() {
 	*x = GetOrderResponse{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[7]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -605,7 +679,7 @@ func (x *GetOrderResponse) String() string {
 func (*GetOrderResponse) ProtoMessage() {}
 
 func (x *GetOrderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[7]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -618,7 +692,7 @@ func (x *GetOrderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOrderResponse.ProtoReflect.Descriptor instead.
 func (*GetOrderResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{7}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *GetOrderResponse) GetOrder() *Order {
@@ -644,7 +718,7 @@ type ListUserOrdersRequest struct {
 
 func (x *ListUserOrdersRequest) Reset() {
 	*x = ListUserOrdersRequest{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[8]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -656,7 +730,7 @@ func (x *ListUserOrdersRequest) String() string {
 func (*ListUserOrdersRequest) ProtoMessage() {}
 
 func (x *ListUserOrdersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[8]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -669,7 +743,7 @@ func (x *ListUserOrdersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUserOrdersRequest.ProtoReflect.Descriptor instead.
 func (*ListUserOrdersRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{8}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListUserOrdersRequest) GetUserId() int64 {
@@ -715,7 +789,7 @@ type ListUserOrdersResponse struct {
 
 func (x *ListUserOrdersResponse) Reset() {
 	*x = ListUserOrdersResponse{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[9]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -727,7 +801,7 @@ func (x *ListUserOrdersResponse) String() string {
 func (*ListUserOrdersResponse) ProtoMessage() {}
 
 func (x *ListUserOrdersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[9]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -740,7 +814,7 @@ func (x *ListUserOrdersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUserOrdersResponse.ProtoReflect.Descriptor instead.
 func (*ListUserOrdersResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{9}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListUserOrdersResponse) GetOrders() []*OrderSummary {
@@ -782,7 +856,7 @@ type OrderSummary struct {
 
 func (x *OrderSummary) Reset() {
 	*x = OrderSummary{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[10]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +868,7 @@ func (x *OrderSummary) String() string {
 func (*OrderSummary) ProtoMessage() {}
 
 func (x *OrderSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[10]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +881,7 @@ func (x *OrderSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderSummary.ProtoReflect.Descriptor instead.
 func (*OrderSummary) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{10}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *OrderSummary) GetOrderId() int64 {
@@ -862,7 +936,7 @@ type CancelOrderRequest struct {
 
 func (x *CancelOrderRequest) Reset() {
 	*x = CancelOrderRequest{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[11]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -874,7 +948,7 @@ func (x *CancelOrderRequest) String() string {
 func (*CancelOrderRequest) ProtoMessage() {}
 
 func (x *CancelOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[11]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -887,7 +961,7 @@ func (x *CancelOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOrderRequest.ProtoReflect.Descriptor instead.
 func (*CancelOrderRequest) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{11}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CancelOrderRequest) GetOrderId() int64 {
@@ -913,7 +987,7 @@ type CancelOrderResponse struct {
 
 func (x *CancelOrderResponse) Reset() {
 	*x = CancelOrderResponse{}
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[12]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -925,7 +999,7 @@ func (x *CancelOrderResponse) String() string {
 func (*CancelOrderResponse) ProtoMessage() {}
 
 func (x *CancelOrderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[12]
+	mi := &file_oppenheimer_order_v1_order_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -938,7 +1012,7 @@ func (x *CancelOrderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOrderResponse.ProtoReflect.Descriptor instead.
 func (*CancelOrderResponse) Descriptor() ([]byte, []int) {
-	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{12}
+	return file_oppenheimer_order_v1_order_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *CancelOrderResponse) GetOrder() *Order {
@@ -958,7 +1032,7 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\bquantity\x18\x02 \x01(\x05R\bquantity\x12;\n" +
 	"\n" +
 	"unit_price\x18\x03 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\tunitPrice\x128\n" +
-	"\bdiscount\x18\x04 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"\x93\x04\n" +
+	"\bdiscount\x18\x04 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"\xd0\x04\n" +
 	"\x05Order\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\x03R\aorderId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x129\n" +
@@ -974,16 +1048,21 @@ const file_oppenheimer_order_v1_order_proto_rawDesc = "" +
 	"\bdiscount\x18\n" +
 	" \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\x12\x1f\n" +
 	"\vfail_reason\x18\v \x01(\tR\n" +
-	"failReason\"D\n" +
+	"failReason\x12;\n" +
+	"\acoupons\x18\f \x03(\v2!.oppenheimer.order.v1.OrderCouponR\acoupons\"m\n" +
+	"\vOrderCoupon\x12$\n" +
+	"\x0euser_coupon_id\x18\x01 \x01(\x03R\fuserCouponId\x128\n" +
+	"\bdiscount\x18\x02 \x01(\v2\x1c.oppenheimer.common.v1.MoneyR\bdiscount\"D\n" +
 	"\x0fSubmitOrderItem\x12\x15\n" +
 	"\x06sku_id\x18\x01 \x01(\x03R\x05skuId\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\xf5\x01\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\x9d\x02\n" +
 	"\x12SubmitOrderRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\x03R\x06userId\x12'\n" +
 	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12;\n" +
 	"\x05items\x18\x03 \x03(\v2%.oppenheimer.order.v1.SubmitOrderItemR\x05items\x12:\n" +
 	"\bdelivery\x18\x04 \x01(\v2\x1e.oppenheimer.order.v1.DeliveryR\bdelivery\x12$\n" +
-	"\x0euser_coupon_id\x18\x05 \x01(\x03R\fuserCouponId\"I\n" +
+	"\x0euser_coupon_id\x18\x05 \x01(\x03R\fuserCouponId\x12&\n" +
+	"\x0fuser_coupon_ids\x18\x06 \x03(\x03R\ruserCouponIds\"I\n" +
 	"\bDelivery\x12\x19\n" +
 	"\bstore_id\x18\x01 \x01(\x03R\astoreId\x12\x10\n" +
 	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +
@@ -1047,60 +1126,63 @@ func file_oppenheimer_order_v1_order_proto_rawDescGZIP() []byte {
 }
 
 var file_oppenheimer_order_v1_order_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_oppenheimer_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_oppenheimer_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_oppenheimer_order_v1_order_proto_goTypes = []any{
 	(OrderStatus)(0),               // 0: oppenheimer.order.v1.OrderStatus
 	(*OrderItem)(nil),              // 1: oppenheimer.order.v1.OrderItem
 	(*Order)(nil),                  // 2: oppenheimer.order.v1.Order
-	(*SubmitOrderItem)(nil),        // 3: oppenheimer.order.v1.SubmitOrderItem
-	(*SubmitOrderRequest)(nil),     // 4: oppenheimer.order.v1.SubmitOrderRequest
-	(*Delivery)(nil),               // 5: oppenheimer.order.v1.Delivery
-	(*SubmitOrderResponse)(nil),    // 6: oppenheimer.order.v1.SubmitOrderResponse
-	(*GetOrderRequest)(nil),        // 7: oppenheimer.order.v1.GetOrderRequest
-	(*GetOrderResponse)(nil),       // 8: oppenheimer.order.v1.GetOrderResponse
-	(*ListUserOrdersRequest)(nil),  // 9: oppenheimer.order.v1.ListUserOrdersRequest
-	(*ListUserOrdersResponse)(nil), // 10: oppenheimer.order.v1.ListUserOrdersResponse
-	(*OrderSummary)(nil),           // 11: oppenheimer.order.v1.OrderSummary
-	(*CancelOrderRequest)(nil),     // 12: oppenheimer.order.v1.CancelOrderRequest
-	(*CancelOrderResponse)(nil),    // 13: oppenheimer.order.v1.CancelOrderResponse
-	(*v1.Money)(nil),               // 14: oppenheimer.common.v1.Money
-	(*timestamppb.Timestamp)(nil),  // 15: google.protobuf.Timestamp
+	(*OrderCoupon)(nil),            // 3: oppenheimer.order.v1.OrderCoupon
+	(*SubmitOrderItem)(nil),        // 4: oppenheimer.order.v1.SubmitOrderItem
+	(*SubmitOrderRequest)(nil),     // 5: oppenheimer.order.v1.SubmitOrderRequest
+	(*Delivery)(nil),               // 6: oppenheimer.order.v1.Delivery
+	(*SubmitOrderResponse)(nil),    // 7: oppenheimer.order.v1.SubmitOrderResponse
+	(*GetOrderRequest)(nil),        // 8: oppenheimer.order.v1.GetOrderRequest
+	(*GetOrderResponse)(nil),       // 9: oppenheimer.order.v1.GetOrderResponse
+	(*ListUserOrdersRequest)(nil),  // 10: oppenheimer.order.v1.ListUserOrdersRequest
+	(*ListUserOrdersResponse)(nil), // 11: oppenheimer.order.v1.ListUserOrdersResponse
+	(*OrderSummary)(nil),           // 12: oppenheimer.order.v1.OrderSummary
+	(*CancelOrderRequest)(nil),     // 13: oppenheimer.order.v1.CancelOrderRequest
+	(*CancelOrderResponse)(nil),    // 14: oppenheimer.order.v1.CancelOrderResponse
+	(*v1.Money)(nil),               // 15: oppenheimer.common.v1.Money
+	(*timestamppb.Timestamp)(nil),  // 16: google.protobuf.Timestamp
 }
 var file_oppenheimer_order_v1_order_proto_depIdxs = []int32{
-	14, // 0: oppenheimer.order.v1.OrderItem.unit_price:type_name -> oppenheimer.common.v1.Money
-	14, // 1: oppenheimer.order.v1.OrderItem.discount:type_name -> oppenheimer.common.v1.Money
+	15, // 0: oppenheimer.order.v1.OrderItem.unit_price:type_name -> oppenheimer.common.v1.Money
+	15, // 1: oppenheimer.order.v1.OrderItem.discount:type_name -> oppenheimer.common.v1.Money
 	0,  // 2: oppenheimer.order.v1.Order.status:type_name -> oppenheimer.order.v1.OrderStatus
-	14, // 3: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
+	15, // 3: oppenheimer.order.v1.Order.total:type_name -> oppenheimer.common.v1.Money
 	1,  // 4: oppenheimer.order.v1.Order.items:type_name -> oppenheimer.order.v1.OrderItem
-	15, // 5: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
-	15, // 6: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
-	15, // 7: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
-	14, // 8: oppenheimer.order.v1.Order.discount:type_name -> oppenheimer.common.v1.Money
-	3,  // 9: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
-	5,  // 10: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
-	2,  // 11: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	2,  // 12: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	0,  // 13: oppenheimer.order.v1.ListUserOrdersRequest.status:type_name -> oppenheimer.order.v1.OrderStatus
-	11, // 14: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
-	0,  // 15: oppenheimer.order.v1.OrderSummary.status:type_name -> oppenheimer.order.v1.OrderStatus
-	14, // 16: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
-	15, // 17: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
-	15, // 18: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
-	15, // 19: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
-	2,  // 20: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
-	4,  // 21: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
-	7,  // 22: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
-	9,  // 23: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
-	12, // 24: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
-	6,  // 25: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
-	8,  // 26: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
-	10, // 27: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
-	13, // 28: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
-	25, // [25:29] is the sub-list for method output_type
-	21, // [21:25] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	16, // 5: oppenheimer.order.v1.Order.create_time:type_name -> google.protobuf.Timestamp
+	16, // 6: oppenheimer.order.v1.Order.expire_time:type_name -> google.protobuf.Timestamp
+	16, // 7: oppenheimer.order.v1.Order.pay_time:type_name -> google.protobuf.Timestamp
+	15, // 8: oppenheimer.order.v1.Order.discount:type_name -> oppenheimer.common.v1.Money
+	3,  // 9: oppenheimer.order.v1.Order.coupons:type_name -> oppenheimer.order.v1.OrderCoupon
+	15, // 10: oppenheimer.order.v1.OrderCoupon.discount:type_name -> oppenheimer.common.v1.Money
+	4,  // 11: oppenheimer.order.v1.SubmitOrderRequest.items:type_name -> oppenheimer.order.v1.SubmitOrderItem
+	6,  // 12: oppenheimer.order.v1.SubmitOrderRequest.delivery:type_name -> oppenheimer.order.v1.Delivery
+	2,  // 13: oppenheimer.order.v1.SubmitOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	2,  // 14: oppenheimer.order.v1.GetOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	0,  // 15: oppenheimer.order.v1.ListUserOrdersRequest.status:type_name -> oppenheimer.order.v1.OrderStatus
+	12, // 16: oppenheimer.order.v1.ListUserOrdersResponse.orders:type_name -> oppenheimer.order.v1.OrderSummary
+	0,  // 17: oppenheimer.order.v1.OrderSummary.status:type_name -> oppenheimer.order.v1.OrderStatus
+	15, // 18: oppenheimer.order.v1.OrderSummary.total:type_name -> oppenheimer.common.v1.Money
+	16, // 19: oppenheimer.order.v1.OrderSummary.create_time:type_name -> google.protobuf.Timestamp
+	16, // 20: oppenheimer.order.v1.OrderSummary.expire_time:type_name -> google.protobuf.Timestamp
+	16, // 21: oppenheimer.order.v1.OrderSummary.pay_time:type_name -> google.protobuf.Timestamp
+	2,  // 22: oppenheimer.order.v1.CancelOrderResponse.order:type_name -> oppenheimer.order.v1.Order
+	5,  // 23: oppenheimer.order.v1.OrderService.SubmitOrder:input_type -> oppenheimer.order.v1.SubmitOrderRequest
+	8,  // 24: oppenheimer.order.v1.OrderService.GetOrder:input_type -> oppenheimer.order.v1.GetOrderRequest
+	10, // 25: oppenheimer.order.v1.OrderService.ListUserOrders:input_type -> oppenheimer.order.v1.ListUserOrdersRequest
+	13, // 26: oppenheimer.order.v1.OrderService.CancelOrder:input_type -> oppenheimer.order.v1.CancelOrderRequest
+	7,  // 27: oppenheimer.order.v1.OrderService.SubmitOrder:output_type -> oppenheimer.order.v1.SubmitOrderResponse
+	9,  // 28: oppenheimer.order.v1.OrderService.GetOrder:output_type -> oppenheimer.order.v1.GetOrderResponse
+	11, // 29: oppenheimer.order.v1.OrderService.ListUserOrders:output_type -> oppenheimer.order.v1.ListUserOrdersResponse
+	14, // 30: oppenheimer.order.v1.OrderService.CancelOrder:output_type -> oppenheimer.order.v1.CancelOrderResponse
+	27, // [27:31] is the sub-list for method output_type
+	23, // [23:27] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_order_v1_order_proto_init() }
@@ -1114,7 +1196,7 @@ func file_oppenheimer_order_v1_order_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_order_v1_order_proto_rawDesc), len(file_oppenheimer_order_v1_order_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

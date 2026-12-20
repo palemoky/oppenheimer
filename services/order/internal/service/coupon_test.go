@@ -583,14 +583,14 @@ func TestCouponInRequestHash(t *testing.T) {
 	wantErr(t, err, codes.AlreadyExists, errx.ReasonIdempotencyKeyReused)
 
 	sorted := []store.Item{{SKUID: skuA, Quantity: 2}}
-	if string(submitHash(sorted, nil, 0)) != string(requestHash(sorted)) {
+	if string(submitHash(sorted, nil, nil)) != string(requestHash(sorted)) {
 		t.Fatal("a request without delivery or coupon must hash as before")
 	}
 	d := &store.Delivery{StoreID: 5, Lat: 1, Lng: 2}
 	seen := map[string]string{}
 	for name, h := range map[string][]byte{
-		"plain": submitHash(sorted, nil, 0), "coupon": submitHash(sorted, nil, 7001), "other coupon": submitHash(sorted, nil, 7002),
-		"delivery": submitHash(sorted, d, 0), "delivery and coupon": submitHash(sorted, d, 7001),
+		"plain": submitHash(sorted, nil, nil), "coupon": submitHash(sorted, nil, []int64{7001}), "other coupon": submitHash(sorted, nil, []int64{7002}),
+		"delivery": submitHash(sorted, d, nil), "delivery and coupon": submitHash(sorted, d, []int64{7001}),
 	} {
 		if prev, dup := seen[string(h)]; dup {
 			t.Fatalf("%s and %s hash the same", name, prev)

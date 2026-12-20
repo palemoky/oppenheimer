@@ -8,12 +8,13 @@ import "oppenheimer/common/v1/money.proto";
 // CouponService 管理优惠券的领取，以及一笔订单对券的占用。
 //
 // 一笔订单对券的占用有三个操作，都以 order_id 为幂等键，重复调用结果相同（和库存的预占、确认、释放一一对应）：
-//   Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊
+//   Lock     订单落库时锁定：AVAILABLE -> LOCKED，同时算出优惠金额和各行的分摊。一笔订单可以用两张券（店铺券、平台券各一张），
+//            几张券要么全锁上、要么一张不锁，之后一起核销、一起释放
 //   Redeem   支付成功后核销：LOCKED -> REDEEMED
 //   Release  取消、关单或创建失败后释放：LOCKED -> AVAILABLE
 // Redeem 和 Release 平时由券服务自己消费订单事件触发，这两个 RPC 给对账的修复和测试用。
 //
-// 设计见 docs/design/8a-coupon.md，取舍见 ADR-0066。
+// 设计见 docs/design/8a-coupon.md、docs/design/8b-coupon-stacking.md，取舍见 ADR-0066、ADR-0067。
 service CouponService {
   // Claim 领一张券。以 (user_id, idempotency_key) 幂等：重复请求返回第一次领到的那张券。
   //
@@ -32,9 +33,11 @@ service CouponService {
   //   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
   rpc ListUserCoupons(ListUserCouponsRequest) returns (ListUserCouponsResponse);
 
-  // Lock 为订单锁定一张券，并算出这张券在这笔订单上的优惠。
+  // Lock 为订单锁定一张或两张券，并算出它们在这笔订单上的优惠。
   //
   // 重复调用返回第一次锁定时算出的结果。优惠金额严格小于订单的商品金额（不产生 0 元订单）。
+  // 两张券时逐层计算：先店铺券，再在减过之后的金额上算平台券。有一张不能用就整个拒绝，一张都不锁；
+  // 错误的原因码是不能用的那一张的。
   //
   // 错误：
   //   INVALID_ARGUMENT     reason=INVALID_ARGUMENT
@@ -42,9 +45,21 @@ service CouponService {
   //   FAILED_PRECONDITION  reason=COUPON_ALREADY_USED     券被别的订单锁着，或者已经核销
   //   FAILED_PRECONDITION  reason=COUPON_EXPIRED          券已过期，或者还没到有效期
   //   FAILED_PRECONDITION  reason=COUPON_NOT_APPLICABLE   订单不满足券的条件（适用范围、门槛、币种）
+  //   FAILED_PRECONDITION  reason=COUPON_NOT_STACKABLE    这两张券不能同用（同一层，或者其中一张只能单独用）
   //   FAILED_PRECONDITION  reason=COUPON_LOCK_RELEASED    这笔订单的锁定已被释放（含先于 Lock 到达的 Release），不允许再锁
   //   ALREADY_EXISTS       reason=COUPON_LOCK_MISMATCH    这笔订单已经锁过，但本次的券或订单内容与上次不同
   rpc Lock(LockRequest) returns (LockResponse);
+
+  // Quote 试算：这笔还没下的订单，用户手里的每张券能不能用、减多少，哪一组减得最多。只读，不锁券。
+  //
+  // 结果不作数：调用方给的金额可能来自缓存，券也可能在下单之前被别的订单占掉；落库时的 Lock 重新算，以那一次为准。
+  // Quote 和 Lock 用同一个计算，同样的输入一定得到同样的数。
+  //
+  // 请求里指定的那一组券不能用不是错误，写在答复的 selected_error 里。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT  reason=INVALID_ARGUMENT
+  rpc Quote(QuoteRequest) returns (QuoteResponse);
 
   // Redeem 把订单锁定的券核销。
   //
@@ -82,6 +97,16 @@ enum CouponScope {
   COUPON_SCOPE_SKUS = 3;
 }
 
+// CouponLayer 是券的层：决定计算的先后，也决定互斥。一笔订单每层最多用一张券。
+// 层和适用范围是两回事：范围说减在哪些商品上，层说谁出钱、先后怎么排。
+enum CouponLayer {
+  COUPON_LAYER_UNSPECIFIED = 0;
+  // 店铺券，先算。
+  COUPON_LAYER_SHOP = 1;
+  // 平台券，在店铺券减过之后的金额上算。
+  COUPON_LAYER_PLATFORM = 2;
+}
+
 enum UserCouponStatus {
   USER_COUPON_STATUS_UNSPECIFIED = 0;
   USER_COUPON_STATUS_AVAILABLE = 1;
@@ -109,6 +134,9 @@ message CouponRule {
   int64 merchant_id = 7;
   // scope 是 SKUS 时有值。
   repeated int64 sku_ids = 8;
+  CouponLayer layer = 9;
+  // 为 true 时这张券只能单独用，不和别的券叠加。
+  bool exclusive = 10;
 }
 
 message UserCoupon {
@@ -165,6 +193,7 @@ message LockLine {
 message LockRequest {
   int64 order_id = 1;
   int64 user_id = 2;
+  // 只用一张券时的写法（8a）。和 user_coupon_ids 只能给一个；给它等于 user_coupon_ids 里只有这一张。
   int64 user_coupon_id = 3;
   // 订单所属的商家。
   int64 merchant_id = 4;
@@ -172,6 +201,8 @@ message LockRequest {
   string currency = 5;
   // 同一请求内 sku_id 不能重复，至少一项。
   repeated LockLine lines = 6;
+  // 要锁的券，1 到 2 张，不重复，次序无关（计算的先后由券的层决定）。
+  repeated int64 user_coupon_ids = 7;
 }
 
 // LockedLine 是一行商品分摊到的优惠。
@@ -181,12 +212,76 @@ message LockedLine {
   int64 discount = 2;
 }
 
+// LockedCoupon 是一组券里的一张减掉的钱。
+message LockedCoupon {
+  int64 user_coupon_id = 1;
+  // 这张券的优惠，大于 0，币种同总优惠。
+  int64 discount = 2;
+}
+
 message LockResponse {
+  // 锁的券里券号小的那一张。只锁一张时就是它。
   int64 user_coupon_id = 1;
   // 总优惠，大于 0，严格小于各行金额之和。
   oppenheimer.common.v1.Money discount = 2;
-  // 每一行的分摊，和请求里的行一一对应，加起来等于总优惠。
+  // 每一行的分摊（各张券在这一行上的分摊之和），和请求里的行一一对应，加起来等于总优惠。
   repeated LockedLine lines = 3;
+  // 每张券各自的优惠，按计算的先后排列，加起来等于总优惠。只锁一张时也有一项。
+  repeated LockedCoupon coupons = 4;
+}
+
+message QuoteRequest {
+  int64 user_id = 1;
+  // 订单所属的商家。
+  int64 merchant_id = 2;
+  // 订单的币种。
+  string currency = 3;
+  // 同一请求内 sku_id 不能重复，至少一项。
+  repeated LockLine lines = 4;
+  // 可选：用户自己选的一组券（1 到 2 张，不重复），答复里另外给出这一组的结果。
+  repeated int64 user_coupon_ids = 5;
+}
+
+// QuotedCoupon 是一张券单独用在这笔订单上的结果。
+message QuotedCoupon {
+  UserCoupon coupon = 1;
+  // 单独用能不能用。
+  bool usable = 2;
+  // 单独用减多少。usable 为 false 时是 0。
+  int64 discount = 3;
+  // 不能用的原因码（COUPON_NOT_APPLICABLE 这一类）。usable 为 true 时为空。
+  string reason = 4;
+}
+
+// QuotedStack 是一组券一起用的结果。
+message QuotedStack {
+  // 每张券各自的优惠，按计算的先后排列。
+  repeated LockedCoupon coupons = 1;
+  // 总优惠。
+  oppenheimer.common.v1.Money discount = 2;
+  // 每一行的分摊，和请求里的行一一对应。
+  repeated LockedLine lines = 3;
+}
+
+// QuoteError 说明请求里指定的那一组券为什么不能用。
+message QuoteError {
+  // 原因码：COUPON_NOT_FOUND、COUPON_ALREADY_USED、COUPON_EXPIRED、COUPON_NOT_APPLICABLE、COUPON_NOT_STACKABLE。
+  string reason = 1;
+  // 是哪一张券不能用；原因是 COUPON_NOT_STACKABLE 时是 0。
+  int64 user_coupon_id = 2;
+}
+
+message QuoteResponse {
+  // 用户此刻可用（AVAILABLE、在有效期内）的券，按到期时间从近到远，各自单独用的结果。
+  repeated QuotedCoupon coupons = 1;
+  // 减得最多的一组；没有一张能用时为空。一样多时张数少的优先，再先到期的优先，再券号小的优先。
+  QuotedStack best = 2;
+  // 请求里给了 user_coupon_ids 且这一组能用时有值。
+  QuotedStack selected = 3;
+  // 请求里给了 user_coupon_ids 而这一组不能用时有值。
+  QuoteError selected_error = 4;
+  // 用户可用的券超过了一次试算看的上限，coupons 和 best 只看了最先到期的那一部分。
+  bool truncated = 5;
 }
 
 message RedeemRequest {

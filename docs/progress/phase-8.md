@@ -4,6 +4,57 @@
 
 ## 按时间的断点
 
+### 2026-12-19 约 16:20 UTC 写的（8b 第一项的代码写完、部署之前）
+
+**写于 2026-12-19 约 16:20 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项（叠加与最优券）的代码全部写完，本机的测试和 e2e 通过；只剩“部署到集群”这一步，还没有动集群。**
+
+- **做完的五步**（细节、测试和与设计不一样的地方都在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面）：
+  - coupon：迁移 `00002`（模板加层和“只能单独用”，新表 `coupon_lock_item`）、多券的 `Lock`（按券号从小到大加锁，全锁或全不锁）、核销和释放按明细、只读的 `Quote`。
+  - inventory：`GetPrices`（直接读库，`stale` 恒为 `false`）。
+  - order：下单请求和 `order.submit` 带券号列表、哈希、`advance` 把列表交给 `Lock` 并核对每张券的优惠、订单表加 `coupons`（热库 `00007`、冷库 `00003`）、事件带全部券号。
+  - gateway：试算接口 `POST /api/v1/coupons/quote` 接上了；两张券的下单请求原样带给 order。
+  - recon：订单对券多比“券号:优惠”的列表，`coupon/held` 认得一笔订单两张券；e2e 加了四个两张券的用例。
+- **顺带修了 `pkg/mysqlx` 的迁移锁**：几个实例同时在空库上迁移会报 `missing zero version migration`（PR #36 的 CI 上 `pkg` 的 `TestMigrateConcurrentOnEmptyDB` 失败过一次）。锁现在包住整个 goose 的 `Up`。本机没有复现出原来的失败，原因是读源码定的，见计划文件。
+- **新旧版本并存时的三条**（部署时要用）：次序是 coupon、order、gateway；旧实例写的没有明细的锁定记录、`coupons` 为 `NULL` 的订单新版本都读得了；一张券的请求哈希和 8a 逐字节相同。
+- **本机现在**：compose 起着；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-19 约 15:15 UTC 写的（8b 第一项的纯计算和接口定义做完之后）
+
+**写于 2026-12-19 约 15:15 UTC。分支 `phase-8b-coupon`，PR #36 开着。8b 第一项做完了两步：`rule` 的纯计算、proto 和 OpenAPI；gateway 修了一处并部署到了集群。都提交并推送了。**
+
+- **8b 第一项**（[设计 8b（一）](design/8b-coupon-stacking.md)，[ADR-0067](adr/0067-coupon-stacking-by-layer.md)）：`rule` 的 `CheckStack`、`ApplyStack`、`Best` 写完并对着穷举核对过；proto 和 OpenAPI 改完（多券的 `Lock`、`Quote`、`GetPrices`、下单请求和订单上的券、试算接口）。**新的 RPC 和字段只有定义，服务端还没有实现**；gateway 先把两张券的下单和试算接口答成 503 `FEATURE_DISABLED`，细节和要换掉的两处在[计划文件](plan/phase-8-coupon.md) 8b 第一项下面。**下一步是 coupon：迁移 `00002`、`Lock` 多券、`Quote`。**
+- **gateway：没配下游的功能不再报成“被人关掉”**（`degrade.Set.Absent`，`pkg/degrade` 和 gateway 的 `main.go`）。起因：13:08 部署的 gateway 第一次带阶段 10a 的代码，集群上没有 location，9 个开关启动时被关上，`DegradeSwitchLeftOff` 14:09 起响了 9 条。14:26 UTC 部署 gateway `ba71933-p4`（渲染结果只差镜像 tag），14:33 告警消失，这些接口照旧答 503。
+- **coupon 的看板和告警** 14:18 UTC 下发：业务总览加一行“优惠券”；`ServiceMetricsMissing`、`ConsumerNotConsuming` 的清单补上 coupon；`BreakerOpen` 对 `coupon` 只看“打开”（细节在计划文件 8a 最后一项）。
+- **`BreakerOpen`（order 的 `coupon`）13:23 到 14:01 UTC 响过**：上次验证之后一个 order 实例停在半开 39 分钟；14:01 用两个测试用户各下一笔带券订单再取消，闭合了。
+- PR #36 的 CI 第一次只有 `faults` 失败（order 的 `TestPinExpires`，50 毫秒的真实时限，和改动无关），用例改稳了。`make test`（`pkg`）有一次失败没有看到是哪个用例，之后三遍都通过。
+- **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-19 约 14:30 UTC 写的（PR #35 合并、看板和告警下发之后）
+
+**写于 2026-12-19 约 14:30 UTC。PR #35 合并了，从 `main` 开了分支 `phase-8b-coupon`；coupon 的看板和告警提交并下发到了集群；8b 第一项的设计草稿等主人确认，代码没有动。分支没有推送。**
+
+- **8b 第一项的设计草稿**（[设计 8b（一）](design/8b-coupon-stacking.md)，多券叠加与互斥、最优券推荐）：等主人确认第 10 节的八件事。要点：券分店铺、平台两层，每层最多一张；逐层计算，复用 `rule.Apply`；几张券一个事务全锁或全不锁；推荐是只读的试算接口，最优组合用枚举。
+- **coupon 的看板和告警**（细节在[计划文件](plan/phase-8-coupon.md)那一项下面）：业务总览加一行“优惠券”；`ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单补上 coupon；`BreakerOpen` 对 `coupon` 只看“打开”不看“半开”。`make rules-test` 通过，14:18 UTC 下发，规则在 Prometheus 里正常。
+- **`BreakerOpen`（order 的 `coupon`）13:23 到 14:01 UTC 响过**：上次验证熔断器之后一个 order 实例停在半开 39 分钟，带券下单没有受影响。14:01 用两个测试用户各下一笔带券订单再取消，熔断器闭合。原因在计划文件“在集群上验证券服务的熔断器”那一项的末尾，告警已经照上一条改了。
+- **发现 9 条 `DegradeSwitchLeftOff` 在响（gateway，14:09 UTC 起），没有处理**：见“等主人定的”第 1 条。
+- **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
+
+### 2026-12-19 约 13:30 UTC 写的（8a 提交并部署之后）
+
+**写于 2026-12-19 约 13:30 UTC。阶段 8a 提交了，并且部署到了集群：券服务在跑，带券下单的整条链路在集群上从入口走通。分支推送了，开了 PR #35。**
+
+- **提交**（分支 `phase-8-coupon`，这次 8 个提交，都推送了，PR #35）：order 接入和失败原因码、对账、e2e、集群的清单、文档两个。提交前 `make lint`、`make test`（110 个包）、`make e2e` 都通过。
+- **订单对外给出失败的原因码**（主人 12-19 同意）：`Order.fail_reason`，只在 `failed` 时出现，proto 和 OpenAPI 都加了。
+- **部署**（做法和结果在[计划文件](plan/phase-8-coupon.md)“部署到集群”那一项下面）：`mysql-main` 上建了 `coupon_db`；coupon、order、gateway 换成 `ee89a38-p4`；order 启动时给两个订单库和冷库加了列（热库 `INSTANT`，冷库三张表是空的）。滚动期间探针每分钟 60 次下单没有失败，除 Watchdog 外没有告警。
+- **集群上的冒烟**（用户 88000001、SKU 1002、批次 1）：领券，带券下单（应付 109 元、优惠 20 元），支付后券变成已核销；另一张券下单后取消，券退回；拿已核销的券再下单，订单 `failed`、`fail_reason` 是 `COUPON_ALREADY_USED`；第三次领券被每人限领挡住。
+- **部署前改了一个数**：order 到 coupon 这一跳的预算从 2 秒改成 3 秒。coupon 访问自己的库的时限是 2 秒，调用方的路由必须比它长（ADR-0047）；原来没有测试核对，现在有了。
+- **券服务的熔断器主人定了保留**，并在集群上验证过（13:21 UTC 把 coupon 缩到 0 个副本约 40 秒）：带券的订单重试 5 次后失败，之后在受理时被拒绝；不带券的订单落库时间没有变；恢复后第一笔带券的订单成功，券都退回了。结果在计划文件那一项下面。
+- **本机现在**：compose 起着，两个 Envoy 容器用的是新配置；七个服务没有在跑。`e2e_*` 的库是 e2e 留下的。
+- 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 这次会话连不上（没有开端口转发），没有用到。
+
 ### 2026-12-19 约 11:00 UTC 写的（提交和部署之前）
 
 **写于 2026-12-19 约 11:00 UTC。阶段 8a 的 order 接入、对账、e2e 三项做完，本机 `make lint test` 和 `make e2e` 全部通过；改动都在工作区里，没有提交。**
@@ -29,3 +80,8 @@
 - **order 还不认识券**：下单请求里的 `user_coupon_id` 现在被 order 忽略（proto 字段加了，order 的代码没动）。在 order 接入之前不要部署 gateway 的这一版。
 - **提交并推送了**（12-19）：分支 `phase-8-coupon`（从 `main` 开的），三个提交（设计和计划、接口定义和 gateway、券服务），还没开 PR。`go work sync` 会顺手改 `services/gateway/go.mod`，和这件事无关，不要带进提交。本机的 compose 可能还起着（`make up-core`），`coupon_db` 里有冒烟留下的一个模板、一个批次、两张券。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。
+
+## 从进度文件的“阻塞项与待确认”搬来的（2026-12-19，都是已经了结的）
+
+- （已定）1 亿数据量：主人 2026-11-22 定了不做，理由在 `docs/notes/3b-capacity.md` 第 8 节。
+- 内存测试已做完：memtest86+ 完整跑了两轮没有错误（2026-11-17，主人在开机菜单里跑的），之后已卸载。
