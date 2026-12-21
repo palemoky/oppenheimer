@@ -18,6 +18,7 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi/oas"
@@ -54,6 +55,8 @@ type Deps struct {
 	// Coupon 是券服务，同样可选：为 nil 时（没配 COUPON_ADDR）领券和“我的券”答 503 FEATURE_DISABLED。
 	// 下单用券不经过它：券号原样带给 order，由 order 在落库时去锁。
 	Coupon couponv1.CouponServiceClient
+	// Risk 是风控，同样可选：为 nil 时（没配 RISK_ADDR）下单、领券、支付之前不做风控检查，行为和没有风控时一样。
+	Risk riskv1.RiskServiceClient
 }
 
 // Config 是 HTTP 层的可调参数，零值取默认。
@@ -65,6 +68,8 @@ type Config struct {
 	// Degrade 不为 nil 时，New 把非核心接口的开关（见 degrade.go 的 features 表）登记到它上面；
 	// 调用方在 New 之后再 Apply 初始值、把它挂到内部端口上。为 nil 时没有开关，接口一直可用。
 	Degrade *degrade.Set
+	// RiskFailPolicy 是风控答不出来时每个场景放行还是拒绝。为 nil 时用 DefaultRiskFailPolicy。
+	RiskFailPolicy *RiskFailPolicy
 }
 
 // server 必须实现规范生成的接口。规范新增或修改了接口而这里没跟上时，编译失败。
@@ -79,6 +84,10 @@ type server struct {
 	rl *rateLimiter
 	// features 是可以被关掉的接口的开关，按路由查；没有开关的接口查到 nil（nil 开关永远是打开的）。
 	features map[routeKey]*degrade.Switch
+	// riskOff 是风控的开关；没有开关（Config.Degrade 为 nil）时是 nil，nil 开关永远是打开的。
+	riskOff *degrade.Switch
+	// riskFailOpen 是风控答不出来时的预案，见 RiskFailPolicy。
+	riskFailOpen RiskFailPolicy
 	// trusted 是受信任的代理（来自 RateLimit.TrustedProxies），traceEntry 用它算 span 上的客户端地址。
 	trusted []netip.Prefix
 	// tracer 建 HTTP 入口的 span，在 New 时从全局的 TracerProvider 取。
@@ -104,6 +113,10 @@ func New(deps Deps, cfg Config) http.Handler {
 	}
 	if cfg.RateLimit != nil {
 		s.trusted = slices.Clone(cfg.RateLimit.TrustedProxies)
+	}
+	s.riskFailOpen = DefaultRiskFailPolicy()
+	if cfg.RiskFailPolicy != nil {
+		s.riskFailOpen = *cfg.RiskFailPolicy
 	}
 
 	r := gin.New()
@@ -131,6 +144,7 @@ func New(deps Deps, cfg Config) http.Handler {
 	var mw []gin.HandlerFunc
 	if cfg.Degrade != nil {
 		s.features = registerFeatures(cfg.Degrade)
+		s.riskOff = registerRiskSwitch(cfg.Degrade)
 		mw = append(mw, s.checkFeature)
 	}
 	if limitIP {

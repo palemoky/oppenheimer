@@ -223,9 +223,19 @@ func TestHopTimeoutMatchesEnvoy(t *testing.T) {
 		t.Errorf("DownstreamHopTimeout %v must be shorter than DefaultCallTimeout %v", DownstreamHopTimeout, DefaultCallTimeout)
 	}
 	// gateway 的边车只有出站监听，每个下游一个。
-	want := map[string]bool{"to_order": true, "to_inventory": true, "to_payment": true, "to_orderindex": true, "to_location": true, "to_coupon": true}
+	// 值是这条路由应有的 timeout。风控那一跳单独一个数（RiskHopBudget）。
+	want := map[string]time.Duration{
+		"to_order": DownstreamHopBudget, "to_inventory": DownstreamHopBudget, "to_payment": DownstreamHopBudget,
+		"to_orderindex": DownstreamHopBudget, "to_location": DownstreamHopBudget, "to_coupon": DownstreamHopBudget,
+		"to_risk": RiskHopBudget,
+	}
+	if RiskHopTimeout != RiskHopBudget+grpcx.SidecarMargin || RiskHopBudget >= DownstreamHopBudget {
+		t.Errorf("RiskHopTimeout %v must be RiskHopBudget %v plus grpcx.SidecarMargin, and the budget must be shorter than DownstreamHopBudget %v",
+			RiskHopTimeout, RiskHopBudget, DownstreamHopBudget)
+	}
 	for _, l := range doc.StaticResources.Listeners {
-		if !want[l.Name] {
+		budget, ok := want[l.Name]
+		if !ok {
 			t.Errorf("unexpected listener %q; update this test if the gateway got a new downstream", l.Name)
 			continue
 		}
@@ -242,8 +252,8 @@ func TestHopTimeoutMatchesEnvoy(t *testing.T) {
 			t.Errorf("listener %s: route timeout %q: %v", l.Name, raw, err)
 			continue
 		}
-		if got != DownstreamHopBudget {
-			t.Errorf("listener %s: route timeout = %v, DownstreamHopBudget = %v; they must match", l.Name, got, DownstreamHopBudget)
+		if got != budget {
+			t.Errorf("listener %s: route timeout = %v, the hop budget in Go is %v; they must match", l.Name, got, budget)
 		}
 	}
 	for name := range want {

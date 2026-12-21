@@ -12,8 +12,11 @@
 #   SC_ORDER_LOCATION    order 进程的 LOCATION_ADDR（受理带配送的订单之前校验配送范围，设计文档 10b）
 #   SC_ORDER_COUPON      order 进程的 COUPON_ADDR（带券的订单落库时锁券，设计文档 8a）
 #   SC_PAYMENT_ORDER     payment 进程的 ORDER_ADDR
+#   SC_GATEWAY_RISK      gateway 进程的 RISK_ADDR（下单、领券、支付之前的风控，设计文档 9a）。不放在 SC_GATEWAY_ADDRS 里：
+#                        不起 risk 的脚本（bench、fault、chaos）把那一串原样给 gateway，带上它的话 gateway 会去调一个
+#                        不存在的风控，领券按预案全部 503。只有起了 risk 的脚本（run-local）才把它加上。
 #   SC_GATEWAY_ADDRS     gateway 进程的六个 *_ADDR（KEY=VALUE，空格分隔，用时不要加引号）
-#                        location、coupon 本机没有自己的边车：SIDECAR=on 时 gateway 的边车（15085、15086）
+#                        location、coupon、risk 本机没有自己的边车：SIDECAR=on 时 gateway 的边车（15085、15086、15087）
 #                        和 order 的边车（15184、15185）直接连它们的进程。
 # 同一个变量名（比如 INVENTORY_ADDR）在不同服务上指向不同的端口：各自的边车各有一套统计和额度。
 
@@ -43,6 +46,7 @@ sidecar_setup() {
     SC_ORDER_COUPON=127.0.0.1:15185
     SC_PAYMENT_ORDER=127.0.0.1:15281
     SC_GATEWAY_ADDRS="ORDER_ADDR=127.0.0.1:15081 INVENTORY_ADDR=127.0.0.1:15082 PAYMENT_ADDR=127.0.0.1:15083 ORDERINDEX_ADDR=127.0.0.1:15084 LOCATION_ADDR=127.0.0.1:15085 COUPON_ADDR=127.0.0.1:15086"
+    SC_GATEWAY_RISK=127.0.0.1:15087
     ;;
   off)
     SC_ORDER_INVENTORY=127.0.0.1:9082
@@ -51,6 +55,7 @@ sidecar_setup() {
     SC_ORDER_COUPON=127.0.0.1:9088
     SC_PAYMENT_ORDER=127.0.0.1:9081
     SC_GATEWAY_ADDRS="ORDER_ADDR=127.0.0.1:9081 INVENTORY_ADDR=127.0.0.1:9082 PAYMENT_ADDR=127.0.0.1:9083 ORDERINDEX_ADDR=127.0.0.1:9084 LOCATION_ADDR=127.0.0.1:9087 COUPON_ADDR=127.0.0.1:9088"
+    SC_GATEWAY_RISK=127.0.0.1:9089
     ;;
   *)
     echo "SIDECAR must be on or off, got ${SIDECAR}" >&2

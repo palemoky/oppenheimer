@@ -13,59 +13,57 @@
 
 | | |
 |---|---|
-| 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过，PR #38 合并了。第三项（过期处理，[设计 8b（三）](design/8b-coupon-expiry.md)、ADR-0069）做完，PR #39 合并了，12-20 部署到了集群并验证过，第四项（用户券分片，[设计 8b（四）](design/8b-coupon-sharding.md)、ADR-0070）做完，12-20 部署到了集群并验证过，PR #42 合并了**。**8b 的抢券压测 12-20 做完**（上限每秒 200 到 330 张）。阶段 10 的必做项 12-20 做完；阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | 没有开着的分支；`main` 上 #47 到 #51 都合并了（`main` 在 `2544971`）。提交时只 add 自己的文件 |
+| 阶段 | **9（风控），9a 的代码写完了，只在本机，PR #53 开着**（[设计 9a](design/9a-risk.md) 主人确认了，[计划](plan/phase-9-risk.md)，ADR-0074 到 0076）。9b（实时特征、回放、攻击脚本、上集群、压测、故障实验）没有开始。阶段 8（优惠券）的任务都勾了，PR #51 合并了，剩 12-22 的一次核对（见“下一步”第 2 条） |
+| 分支 | `phase-9a-risk`（从 `main` 的 `2544971` 开的，PR #53，开着；合并过 `main` 的 `0ccc334`；`3615057` 的 CI 全过（运行 50786855563），之后只多了一个改本文件的提交）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 的故障实验 12-21 做完了，新的 coupon 镜像也上了集群；剩下 12-22 核对卸载。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 9a：PR #53 的 CI 和合并；9b 全部。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 09:15 UTC。**PR #50、#51 都合并了。#51 是测试专用的 MySQL 和一条告警。
+**写于 2026-12-21 约 10:35 UTC。**分支 `phase-9a-risk`，提交、推送了，**PR #53 开着**（主人说的）。集群没有动过。更早的断点在 [progress/phase-8.md](progress/phase-8.md) 最上面。
 
-- **新的 coupon 镜像上了集群**（08:57 UTC，`ddbf7b1-p4`，回退用 `23e461d-p4`）：带租约过期答降级的修复和 [ADR-0073](adr/0073-coupon-gate-memory-watermark-and-unload.md) 的两条（闸门内存 70% 停止受理 gated 的批次；领取结束 1 小时后把批次从闸门里卸掉）。上线后日志没有 WARN、ERROR，探针全通。
-- **卸载还没有发生，12-22 要看**：批次 43 约 05:22 UTC、批次 45 约 07:39 UTC 被卸，之后 `coupon:gate:skus` 是空的、`coupon_gate_unloaded_total` 是 2。细节在[计划文件](plan/phase-8-coupon.md)“还要看的（12-22）”。
-- **`redis-gate` 现在 66.9%**（压测留下的键，主人定了不删、等过期），离 coupon 的水位只差 3 个点：幂等键 12-22 约 07:40 UTC 前过期，降到约 31%。**在那之前不要打 gated 的批次**（会被水位拒掉）。
-- **加了告警 `CouponSettleLagging`**（主人定的）：`coupon.order-events` 的积压过 1000 持续 2 分钟。已应用到集群（`ok`、`inactive`），有规则测试，runbook 在 [consumer-blocked.md](runbooks/consumer-blocked.md)。没有在集群上真触发过。
-- **本机测试换成了内存盘上的 MySQL**（主人定的先量，量完做了）：compose 加 `mysql-test`（端口 3307，数据在 tmpfs 上），`make test` 默认连它，`make up-core` 会启动它。order 的 `internal/service` 包 814 秒变成 38 秒，全仓库 `make test` 233 秒，不用再带 `-timeout=40m`。CI 不变（它自己设了地址）。
-- R1、R2（核销途中断库、断 Kafka）做完了，对账差异 0，记录在计划文件“R1、R2 做了的”。
-- **集群上留下的**：模板 13、批次 47（direct，领了 46806 张）、SKU 14437 到 14456、约 4.7 万笔订单。除了 coupon，别的镜像没有换。09:00 UTC 在响的只有 Watchdog。
-- **定时的检查**：到期提醒（12-21 10:24 UTC 之后）还没到时间；会话里挂了一个 10:33 UTC 的一次性定时任务，会话关了它就没了，那时要手工看。
-- **本机**：`make down` 了。本机库里多了券的模板 3、批次 8（冒烟用）；`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
-- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库，跑不了 `-pairs coupon`（用手工的 `recon-daily` 代替的）。
+- **阶段 9 细化成了 9a、9b**，设计写在 [9a-risk.md](design/9a-risk.md)，三篇 ADR（[0074](adr/0074-risk-sync-check-at-gateway.md) 接在 gateway 和按场景的预案、[0075](adr/0075-risk-rule-engine.md) 规则引擎、[0076](adr/0076-risk-lists-and-windows.md) 名单和窗口）。**设计第 11 节的八件事主人定了：都按建议**，三篇 ADR 是“已采纳”。
+- **9a 的代码写完了**（每一项做了什么、量到的数、和设计不一样的地方都在[计划文件](plan/phase-9-risk.md)对应的项下面）：
+  - 新服务 `services/risk`（gRPC 9089，内部端口 **8091**）：表达式求值、名单（布隆过滤器加查库确认）、滑动窗口计数（单独的 `redis-risk`，6382）、规则集（库里的版本加指针，每秒轮询、整套编译后原子替换）、决策留痕（Kafka `risk.decisions` 落 `risk_db.decision`）、命令行（`risk rules check|publish|activate|show`、`risk list put|remove`）。
+  - 新包 `pkg/bloom`。`pkg/errx` 多一个降级原因码 `RISK_UNAVAILABLE`。
+  - gateway：下单、领券、支付之前调风控（`RISK_ADDR` 没配就不调）；可选的请求头 `X-Device-Id`；被拦是 403 `RISK_REJECTED` 或 `RISK_VERIFY_REQUIRED`；风控不可用时按 `RISK_FAIL_POLICY`（默认下单和支付放行、领券 503）；开关 `risk`。
+  - 本机的接线：compose 的 `redis-risk`、`risk_db`、边车的 `to_risk`（15087，0.1 秒）、`run-local.sh` 起九个服务、e2e 的六个用例。
+- **检查的结果**：全仓库 `make lint` 0 条、`make test` 全过、`make test-faults` 第二遍全过、`make e2e` 三遍里后两遍全过。**两次偶发失败没有查到原因**：e2e 的 `TestFlashSaleNeverOversells`（闸门的 Redis 调用超时，和风控给本机加的负载有没有关系没有证实）、带故障标签的 `readmark.TestStampConcurrent`（单跑 30 遍没有再出现）。细节在计划文件“e2e”和“提交前的检查”两项。
+- **PR #53 第一次 CI 失败是留痕的一个真缺陷，修了**（`751c69e`）：被拦的决策把 50 毫秒的时限放在 Kafka 发送的 ctx 上，会连累同分区里的记录、Kafka 不可用时还会卡住决策。现在发送在后台、决策只等 50 毫秒。见计划文件“决策留痕”一项。之后又合并了 `main`（只有 `PROGRESS.md` 冲突）。
+- **第二次 CI 失败是边车的配置**，改了（`3615057`）：gateway 到风控的并发上限 128 被 e2e 里秒杀的 300 个并发下单占满，溢出时同一刻的领券按预案答了 503；这一跳的上限改成 1024。见计划文件“e2e”一项。**集群上 mesh 里的对应上限 9b 要按同样的道理定。**
+- **本机量到的**：一次决策在进程里约 115 到 127 微秒，几乎全是那一次 Redis 往返；名单的检查 86 纳秒，20 条规则的求值 225 纳秒。集群上的 P99 要 9b 压测才知道。
+- **改了一个 order 的测试**（`TestHotReadTimeoutIsShorterThanRoutesToOrder` 只看到 order 的路由），没有改 order 的非测试代码。
+- **阶段 8 留下的定时检查没有做完**：到期提醒（12-21 10:24 UTC 之后）见“下一步”第 2 条。
+- **本机**：compose 起着（`make up` 的全部，含 `redis-risk`、`mysql-test`、五个边车），服务都停了。`risk_db` 里有 `run-local` 发布的默认规则集，`e2e_risk_db` 里是基线。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。
 
 ## 等主人定的
 
-1. 要不要另做一轮量 gated 的批次遇到断库丢多少人（要等闸门的内存降下来，12-22 之后）；F2 要不要用强杀再做一次。
-2. 要不要接着查过载时 coupon 调闸门慢在哪（连接池？），以及采集器在高负载下拒收遥测；`CLAIM_MAX_QUEUE`（默认 2000）没有新的数去定它。
-3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+1. PR #53 的 CI 过了，要不要合并。
+2. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（12-22 之后）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
+3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
 
 主人已经定了的：
 
-- 12-21：闸门里压测留下的键不删，等幂等键自己过期；内存的四条做法做前两条（coupon 受理看水位并且比 order 先停、批次结束后卸掉）；R1、R2 按登记的做；`phase-8b-redeem-faults` 提交、开 PR。
-- 12-21：合并 PR #49，之后在新会话继续。
-- 12-21（第二次）：PR #50 过了 CI 就合并、新的 coupon 镜像上集群；本机测试慢先量内存盘的方案；加核销滞后的告警。三件都做了。
-- 12-21：悬崖按建议修（实际做成了“补发”，主人看过偏离后同意）；`23e461d-p4` 上集群再压一轮。
-- 12-21：合并 PR #48；gateway 到 coupon 的并发上限调高再压一轮；七张 `moved_*` 旧表删掉。
-- 12-21：合并 PR #47；落库改多行语句，先于故障实验、在实验里验证；三个故障实验按登记的做法做。
-- 12-21：第二版提交、推送、开 PR（#47），上集群，压 gated 的批次，做故障实验，写小结。
+- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）。
 - 12-20 定的事（分片、压测、第二版的设计）、12-19 定的事搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
 - 12-18 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
 ## 下一步
 
-1. **12-22 07:40 UTC 之后**核对卸载和闸门的内存（见“上次做到哪”第二条）。定时的检查：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。阶段 8 的任务都勾了，剩下的是“等主人定的”第 1 条和计划文件“这一轮看到、没有查的”；退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
-2. 提交前跑 `make lint test` 和 `make test-faults`（本机都要带 `GOFLAGS='-timeout=40m'`；一个模块失败后面的就不跑了，要看日志里跑到了哪）；新加 runbook 要有固定的七节（`retrieval/chunk` 的测试会查）；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
-3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon（现在是三个库）还没有跑过。
-4. 8b 其余各项（分片、压测）动工前各自细化，分片做完了，剩压测。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
-5. 阶段 6 留下、没有排进去的：app 类为什么弱（`s012` 6 份都是“部分”）；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作。
-6. 等主人有时间：抽查判分器（`tmp/agent-eval/judge-spotcheck.md`，12 份；**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**，留出集的 8 个也在池里）。
+1. **PR #53 的 CI 过了，等主人说合并。**之后做 9b，先做不动集群的：9b 里不动集群的几项（攻击流量的 k6 脚本、离线回放、实时特征的设计）。9b 每一项动工前先细化；**上集群、发压、故障实验都要先登记、单独问主人**。
+2. 阶段 8 的两个定时检查（都是只读的）：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。**12-22 07:40 UTC 之后**核对卸载和闸门的内存：批次 43、45 被卸，`coupon:gate:skus` 是空的、`coupon_gate_unloaded_total` 是 2，`redis-gate` 降到约 31%（在那之前不要打 gated 的批次）。细节在[阶段 8 计划](plan/phase-8-coupon.md)“还要看的（12-22）”。
+3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
+4. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
+5. 模型分工：风控的决策、降级、规则集的替换由主会话（Fable）写或逐行看；表达式、过滤器、测试、脚本、chart 可以派出去（9a 就是这么分的）。
+6. 阶段 6 留下、没有排进去的：app 类为什么弱；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作。等主人有时间：抽查判分器（**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**）。
 
 ## 集群现在
 
 **闸门的 Redis、在响的告警、coupon 的开关是 2026-12-21 07:10 UTC 看的；coupon 和 gateway 的镜像、配置、Pod，券的三个库是 2026-12-20 18:20 UTC 看的；节点、其余业务服务的镜像和副本数、`mysql-main` 的盘是 12-20 16:50 UTC 看的；两个对账 CronJob 是 12-20 14:00 UTC 看的；payment、order 的 Pod、另两个库的迁移是 12-20 05:36 UTC 看的；其余 Pod、故障对象是 12-19 05:00 UTC 看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
-- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
+- 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-21 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog（12-20 18:20 UTC）。gateway 是平常的配置（按地址的限流开着），gateway、order 的 KEDA 没有暂停。告警规则和看板 12-20 09:23 UTC 下发过，带 coupon 的 `CouponExpireStalled`、`CouponExpireFailing` 和看板上过期、提醒的三个面板。
 - **镜像**：coupon `ddbf7b1-p4`（12-21 08:57 UTC；退回用 `23e461d-p4`，没有迁移；再往前是 `1feb8f3-p4`，再往前是 `8662c92-p4`、`51aa378-p4`，迁移 `00007` 只加了一列、旧版本不读它，**退回之后 gated 的批次会被旧版本当成 direct 来领，先别再打它们**；**不能退回分片之前的镜像**：旧表已经改名成 `moved_*`，而且新版本写过数据，出问题往前修）；payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `51ffeb9-p4`（12-20 13:53 UTC，读券的全局库加分片库；`recon-daily` 带 `coupon`、`refund` 两对），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
@@ -129,7 +127,7 @@
 - 造数：`make seed-orders`（可中断续跑）、`make seed-report`。扩容：`scripts/expand.sh`（不带参数看用法），演练的状态文件在 `tmp/expand/`。
 - order 的读模式由 `ORDER_READ_MODE` 控制（`primary`、`window`、`gtid`），`make e2e` 默认 `gtid`，`make run` 会连上从库但默认是 `primary`，要读从库时自己设这个变量。
 - `make test` 的集成测试连接 `make up` 启动的 MySQL，每个测试自建临时库。
-- `make run` 启动六个服务（订单库是 4 个时加 `ORDER_DBS=4`；gateway 8080、order 8081、inventory 8082、payment 8083、orderindex 8084、cdc 8085；gRPC 端口是 HTTP 端口加 1000），`make seed` 写入示例 SKU（1001 到 1003 属于商家 1，2001 属于商家 2），`make e2e` 在独立的 `e2e_*` 库上跑端到端测试。日志在 `./tmp/`。
+- `make run` 启动服务（2026-12-21 起是九个，多了 location 8087、coupon 8088、risk 8091；订单库是 4 个时加 `ORDER_DBS=4`；gateway 8080、order 8081、inventory 8082、payment 8083、orderindex 8084、cdc 8085；gRPC 端口是 HTTP 端口加 1000），`make seed` 写入示例 SKU（1001 到 1003 属于商家 1，2001 属于商家 2），`make e2e` 在独立的 `e2e_*` 库上跑端到端测试。日志在 `./tmp/`。
 
 ## 历史记录
 
@@ -137,6 +135,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [progress/phase-9.md](progress/phase-9.md) | 阶段 9：以后每次会话的断点（2026-12-21 起；第一次会话之前的那一条在 phase-8.md） |
 | [progress/phase-8.md](progress/phase-8.md) | 阶段 8：2026-12-19 起每次会话的断点 |
 | [progress/phase-6.md](progress/phase-6.md) | 6a：2026-12-03 起每次会话的断点 |
 | [progress/phase-4.md](progress/phase-4.md) | 4a、4b：2026-11-24 到 12-02 每次会话的断点；“4b：B3 的准备”“4a 收尾”“Agent 的模型后端可换”“mysql-main 的内存”等分段记录 |

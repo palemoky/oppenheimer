@@ -15,6 +15,7 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
@@ -55,6 +56,13 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	locationAddr := os.Getenv("LOCATION_ADDR")
 	// coupon 同样是可选的下游（设计文档 8a）：没配时领券和“我的券”答 503 FEATURE_DISABLED，下单不受影响。
 	couponAddr := os.Getenv("COUPON_ADDR")
+	// risk 同样是可选的下游（设计文档 9a）：没配时下单、领券、支付之前不做风控检查。
+	riskAddr := os.Getenv("RISK_ADDR")
+	// 预案写错了就不启动：被悄悄忽略的话，人以为领券在风控坏了的时候是拒绝的，其实在放行。
+	riskPolicy, err := httpapi.ParseRiskFailPolicy(os.Getenv("RISK_FAIL_POLICY"))
+	if err != nil {
+		return err
+	}
 	// 限流的配置先读：写错了就不启动，不必等连下游。
 	rlCfg, err := loadRateLimitConfig(os.LookupEnv)
 	if err != nil {
@@ -118,6 +126,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		logger.WarnContext(ctx, "COUPON_ADDR is not set; coupon routes answer 503 FEATURE_DISABLED")
 	}
 
+	var risk riskv1.RiskServiceClient
+	if riskAddr != "" {
+		// 这一跳的时限和别的下游不一样（httpapi.RiskHopBudget）。
+		riskConn, err := grpcx.Dial(riskAddr, grpcx.WithHopTimeout(httpapi.RiskHopTimeout))
+		if err != nil {
+			return fmt.Errorf("dial risk: %w", err)
+		}
+		defer riskConn.Close()
+		risk = riskv1.NewRiskServiceClient(riskConn)
+	} else {
+		logger.WarnContext(ctx, "RISK_ADDR is not set; order submit, coupon claim and pay are not checked by risk control")
+	}
+
 	// 限流的 Redis 连不上不阻止启动，见 newRateLimitRedis。defer 逆序执行：它在所有组件停止之后关闭。
 	rateLimit, rlReporter, closeRateLimit := newRateLimit(ctx, logger, rlCfg)
 	defer closeRateLimit()
@@ -132,7 +153,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Location:   location,
 		Dispatch:   dispatch,
 		Coupon:     coupon,
-	}, httpapi.Config{Logger: logger, RateLimit: rateLimit, Degrade: switches})
+		Risk:       risk,
+	}, httpapi.Config{Logger: logger, RateLimit: rateLimit, Degrade: switches, RiskFailPolicy: &riskPolicy})
 	// 名字写错就拒绝启动：被悄悄忽略的话，人以为关了其实没关。
 	if err := switches.Apply(os.Getenv(degrade.Env)); err != nil {
 		return fmt.Errorf("apply %s: %w", degrade.Env, err)

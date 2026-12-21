@@ -44,6 +44,7 @@ COPY services/order/go.mod services/order/go.sum ./services/order/
 COPY services/orderindex/go.mod services/orderindex/go.sum ./services/orderindex/
 COPY services/payment/go.mod services/payment/go.sum ./services/payment/
 COPY services/recon/go.mod services/recon/go.sum ./services/recon/
+COPY services/risk/go.mod services/risk/go.sum ./services/risk/
 COPY test/e2e/go.mod test/e2e/go.sum ./test/e2e/
 COPY test/load/go.mod test/load/go.sum ./test/load/
 

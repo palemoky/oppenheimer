@@ -38,7 +38,8 @@ run_sql mysql "$MYSQL_PORT" "
   DROP DATABASE IF EXISTS e2e_location_db; CREATE DATABASE e2e_location_db;
   DROP DATABASE IF EXISTS e2e_coupon_db; CREATE DATABASE e2e_coupon_db;
   DROP DATABASE IF EXISTS e2e_coupon_db_0; CREATE DATABASE e2e_coupon_db_0;
-  DROP DATABASE IF EXISTS e2e_coupon_db_1; CREATE DATABASE e2e_coupon_db_1;"
+  DROP DATABASE IF EXISTS e2e_coupon_db_1; CREATE DATABASE e2e_coupon_db_1;
+  DROP DATABASE IF EXISTS e2e_risk_db; CREATE DATABASE e2e_risk_db;"
 # CDC 的账号只有 order_db_N 的 SELECT 权限（复制脚本给的），e2e 的库要另外授权。授权也在主库上做，靠复制到从库。
 for i in 0 1; do
   port_var="MYSQL_ORDER_${i}_PORT"
@@ -129,6 +130,17 @@ export E2E_ARCHIVER_BIN="$ROOT/bin/archiver"
 export E2E_COUPON_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${MYSQL_PORT})/e2e_coupon_db"
 export E2E_COUPON_SHARD_DSNS="${E2E_COUPON_DSN}_0,${E2E_COUPON_DSN}_1"
 export E2E_COUPON_BIN="$ROOT/bin/coupon"
+
+# 风控用例（test/e2e/risk_test.go）：用 risk 可执行文件的 rules、list 子命令发布规则集、加减名单。
+# 规则集的指针 200ms 看一次（默认 1s），用例发布之后不用等太久就能看到效果。
+export E2E_RISK_DSN="root:${MYSQL_ROOT_PASSWORD}@tcp(127.0.0.1:${MYSQL_PORT})/e2e_risk_db"
+export E2E_RISK_BIN="$ROOT/bin/risk"
+export RULE_REFRESH_INTERVAL=200ms
+# 在 risk 启动之前发布基线规则集，它启动时就装上，gateway 一接流量就有规则可用：没有规则集时风控答降级，
+# 领券按预案拒绝（503），券的用例会失败。基线只保留按黑名单拒绝的规则，按次数、按设备和 IP 数人头的规则都是 shadow：
+# 别的用例从一个 IP、少数几个用户号大量下单和领券，按默认阈值拦的话它们会被风控拒掉。
+# 风控用例各自发布需要的规则集，结束时再发布一次基线（新版本，内容相同）。
+MYSQL_DSN="$E2E_RISK_DSN" "$E2E_RISK_BIN" rules publish -file "$ROOT/test/e2e/testdata/risk_baseline.json" -note "e2e baseline" >/dev/null
 
 # 链路导出到测试进程里的接收端（test/e2e/otlp_test.go），不连本机的 otel-lgtm（ADR-0023）。
 # obs.sh 在调用方已设 OTEL_EXPORTER_OTLP_ENDPOINT 且 OBS 不是 off 时原样使用它，不检查容器，

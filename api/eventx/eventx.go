@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 )
 
 // topic 的基础名。实际使用时要经过 Topic 加上环境前缀。
@@ -263,4 +264,31 @@ func UnmarshalCouponClaim(value []byte) (*eventv1.CouponClaim, error) {
 		return nil, fmt.Errorf("eventx: unmarshal coupon claim: %w", err)
 	}
 	return c, nil
+}
+
+// TopicRiskDecisions 是风控每次决策的留痕（设计文档 9a 第 7 节），key 是用户号。风控自己发、自己消费（落库）。
+const TopicRiskDecisions = "risk.decisions"
+
+// GroupRiskDecisions 是风控把留痕按批写进库的消费者组。
+const GroupRiskDecisions = "risk.decisions"
+
+// MarshalRiskDecision 把一次决策的留痕编码成消息的 key（用户号）和 value。
+func MarshalRiskDecision(rec *riskv1.DecisionRecord) (key, value []byte, err error) {
+	if rec.GetDecisionId() <= 0 || rec.GetRequest().GetUserId() <= 0 {
+		return nil, nil, errors.New("eventx: risk decision without decision_id or user_id")
+	}
+	value, err = proto.Marshal(rec)
+	if err != nil {
+		return nil, nil, fmt.Errorf("eventx: marshal risk decision: %w", err)
+	}
+	return UserKey(rec.GetRequest().GetUserId()), value, nil
+}
+
+// UnmarshalRiskDecision 解码 risk.decisions 的消息。
+func UnmarshalRiskDecision(value []byte) (*riskv1.DecisionRecord, error) {
+	rec := &riskv1.DecisionRecord{}
+	if err := proto.Unmarshal(value, rec); err != nil {
+		return nil, fmt.Errorf("eventx: unmarshal risk decision: %w", err)
+	}
+	return rec, nil
 }

@@ -16,6 +16,7 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi/oas"
@@ -192,6 +193,18 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 		userCouponIDs = couponIDs
 	}
 
+	// 风控（设计文档 9a 第 8 节）：参数都校验过了、还没有碰下游。受理时没有价格，能给风控的只有件数和券的张数。
+	risk := &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_ORDER_SUBMIT, CouponCount: int32(len(couponIDs))} //nolint:gosec // 最多两张
+	for _, it := range items {
+		risk.ItemQuantity += int64(it.GetQuantity())
+	}
+	if delivery != nil {
+		risk.AddressKey = addressKey(delivery.GetLat(), delivery.GetLng())
+	}
+	if !s.riskCheck(c, risk, params.XDeviceId) {
+		return
+	}
+
 	resp, err := s.deps.Order.SubmitOrder(c.Request.Context(), &orderv1.SubmitOrderRequest{
 		UserId:         userID(c),
 		IdempotencyKey: key,
@@ -254,7 +267,7 @@ func (s *server) CancelOrder(c *gin.Context, rawOrderID oas.OrderId) {
 }
 
 // PayOrder 实现 POST /api/v1/orders/{order_id}/pay。
-func (s *server) PayOrder(c *gin.Context, rawOrderID oas.OrderId) {
+func (s *server) PayOrder(c *gin.Context, rawOrderID oas.OrderId, params oas.PayOrderParams) {
 	orderID, ok := pathID(c, "order_id", rawOrderID)
 	if !ok {
 		return
@@ -279,6 +292,10 @@ func (s *server) PayOrder(c *gin.Context, rawOrderID oas.OrderId) {
 		outcome = paymentv1.SimulatedOutcome_SIMULATED_OUTCOME_FAILURE
 	default:
 		badRequest(c, `outcome must be "success" or "failure"`)
+		return
+	}
+
+	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_PAY, OrderId: orderID}, params.XDeviceId) {
 		return
 	}
 

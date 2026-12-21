@@ -1,0 +1,25 @@
+{
+  "counters": [
+    {"name": "user.order_cnt_1m", "kind": "count", "dim": "user", "scenes": ["order_submit"], "window": "1m", "buckets": 6},
+    {"name": "user.order_cnt_10m", "kind": "count", "dim": "user", "scenes": ["order_submit"], "window": "10m", "buckets": 10},
+    {"name": "address.user_distinct_1h", "kind": "distinct", "dim": "address", "member": "user", "scenes": ["order_submit"], "window": "1h", "buckets": 6},
+    {"name": "user.claim_cnt_1m", "kind": "count", "dim": "user", "scenes": ["coupon_claim"], "window": "1m", "buckets": 6},
+    {"name": "device.claim_user_distinct_1h", "kind": "distinct", "dim": "device", "member": "user", "scenes": ["coupon_claim"], "window": "1h", "buckets": 6},
+    {"name": "ip.claim_user_distinct_10m", "kind": "distinct", "dim": "ip", "member": "user", "scenes": ["coupon_claim"], "window": "10m", "buckets": 10},
+    {"name": "user.pay_cnt_1m", "kind": "count", "dim": "user", "scenes": ["pay"], "window": "1m", "buckets": 6},
+    {"name": "device.pay_user_distinct_1h", "kind": "distinct", "dim": "device", "member": "user", "scenes": ["pay"], "window": "1h", "buckets": 6}
+  ],
+  "rules": [
+    {"id": "order.blacklist", "scene": "order_submit", "expr": "list.black", "action": "reject", "reason": "BLACKLISTED", "mode": "enforce"},
+    {"id": "order.user_burst", "scene": "order_submit", "expr": "user.order_cnt_1m > 20", "action": "reject", "reason": "ORDER_TOO_FREQUENT", "mode": "shadow"},
+    {"id": "order.user_sustained", "scene": "order_submit", "expr": "user.order_cnt_10m > 60 || (list.grey && user.order_cnt_10m > 30)", "action": "verify", "reason": "ORDER_TOO_FREQUENT", "mode": "shadow"},
+    {"id": "order.address_many_users", "scene": "order_submit", "expr": "address.user_distinct_1h >= 10", "action": "verify", "reason": "ADDRESS_SHARED", "mode": "shadow"},
+    {"id": "claim.blacklist", "scene": "coupon_claim", "expr": "list.black", "action": "reject", "reason": "BLACKLISTED", "mode": "enforce"},
+    {"id": "claim.user_burst", "scene": "coupon_claim", "expr": "user.claim_cnt_1m > 10", "action": "reject", "reason": "CLAIM_TOO_FREQUENT", "mode": "shadow"},
+    {"id": "claim.device_many_users", "scene": "coupon_claim", "expr": "device.claim_user_distinct_1h >= 5", "action": "reject", "reason": "DEVICE_SHARED", "mode": "shadow"},
+    {"id": "claim.ip_many_users", "scene": "coupon_claim", "expr": "ip.claim_user_distinct_10m >= 50", "action": "verify", "reason": "IP_SHARED", "mode": "shadow"},
+    {"id": "pay.blacklist", "scene": "pay", "expr": "list.black", "action": "reject", "reason": "BLACKLISTED", "mode": "enforce"},
+    {"id": "pay.user_burst", "scene": "pay", "expr": "user.pay_cnt_1m > 20", "action": "verify", "reason": "PAY_TOO_FREQUENT", "mode": "shadow"},
+    {"id": "pay.device_many_users", "scene": "pay", "expr": "device.pay_user_distinct_1h >= 5", "action": "verify", "reason": "DEVICE_SHARED", "mode": "shadow"}
+  ]
+}
