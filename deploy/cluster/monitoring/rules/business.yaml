@@ -681,6 +681,23 @@ spec:
             summary: "{{ $labels.service_name }} 的闸门里有 {{ $value | humanize }} 个占用已认领 15 分钟还没有结清"
             description: "有占用被认领了而没有结清。多半是落库的消息进了死信（ConsumerDeadLettered 也会响），或者事务提交之后的结清一直失败。回收任务不会动已认领的占用，要人工核对：这些券在不在库里（见 runbook）。不要直接改 Redis 里的数。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
+        # 券的核销和释放落后：coupon 消费 order.events 的积压超过 1000 条，持续 2 分钟。
+        # 这期间已支付的订单的券还是“锁定”，已取消的订单的券没有回到“可用”，用户看得见。
+        # 为什么单独给这个组一条：ConsumerBlocked、ConsumerNotConsuming 要 15 到 20 分钟才响，是给“分区停住了”用的；
+        # 2026-12-21 的实验 R2（coupon 够不着 Kafka 3 分钟）里上万笔订单的券落后，一条告警都没有。
+        # 阈值：平时的积压不超过 30 条（40 小时里的最大值）；R1 断库 40 秒后过 1000，R2 断 Kafka 15 秒后过 1000。
+        # 指标来自 Kafka Exporter，不依赖 coupon 自己还活着。
+        - alert: CouponSettleLagging
+          expr: |
+            sum by (consumergroup) (kafka_consumergroup_lag{consumergroup="coupon.order-events"}) > 1000
+          for: 2m
+          labels:
+            severity: warning
+            service: coupon
+          annotations:
+            summary: "券的核销和释放落后：{{ $labels.consumergroup }} 有 {{ $value | humanize }} 条订单事件没有处理"
+            description: "coupon 没有跟上订单事件。这期间已支付的订单的券还显示锁定，已取消的订单的券没有退回来；账不会错，追上之后自己收敛（核销和释放都按订单号幂等）。多半是 coupon 够不着它的库或者 Kafka，或者 coupon 的 Pod 不在。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/consumer-blocked.md
         # 支付单从创建到出结果的时间。模拟的支付渠道是秒级的；p99 到 60 秒说明处理支付单的进程跟不上（round-1）。
         # 支付的时限是 15 分钟，到了时限订单会被关掉。
         - alert: PaymentResultSlow

@@ -93,7 +93,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [order-backlog.md](order-backlog.md) | `OrderBackpressureRejecting`、`OrderQueueNearWaitLimit` |
 | [order-admit-rate.md](order-admit-rate.md) | `OrderAdmitRateDropped` |
 | [consumer-dead-letter.md](consumer-dead-letter.md) | `OrderSubmitDeadLettered`、`ConsumerDeadLettered` |
-| [consumer-blocked.md](consumer-blocked.md) | `ConsumerBlocked`、`ConsumerBlockedTooLong`、`ConsumerNotConsuming` |
+| [consumer-blocked.md](consumer-blocked.md) | `ConsumerBlocked`、`ConsumerBlockedTooLong`、`ConsumerNotConsuming`、`CouponSettleLagging` |
 | [outbox.md](outbox.md) | `OutboxRelaySlow`、`PaidOrdersNotLanding` |
 | [payment-backlog.md](payment-backlog.md) | `PaymentResultSlow` |
 | [cdc.md](cdc.md) | `CDCLagging`、`CDCLaggingTooLong`、`CDCPipelineMissing`、`CDCPipelineFailing` |

@@ -22,10 +22,12 @@ MODULES  := $(shell go list -m -f '{{.Dir}}')
 SERVICES := $(notdir $(wildcard services/*))
 COMPOSE  := docker compose -f deploy/compose/docker-compose.yml
 
-# 集成测试连接的 MySQL，默认是 make up 启动的那个。每个测试会自建并删除临时库。
+# 集成测试连接的 MySQL：compose 的 mysql-test，数据在内存盘上（为什么单独一个见 compose 文件里它的注释），
+# make up-core 启动。每个测试会自建并删除临时库。开发、压测、e2e 的数据仍然在 mysql（MYSQL_PORT）上。
 MYSQL_ROOT_PASSWORD ?= oppenheimer
 MYSQL_PORT          ?= 3306
-export OPPENHEIMER_TEST_MYSQL_DSN ?= root:$(MYSQL_ROOT_PASSWORD)@tcp(127.0.0.1:$(MYSQL_PORT))/
+MYSQL_TEST_PORT     ?= 3307
+export OPPENHEIMER_TEST_MYSQL_DSN ?= root:$(MYSQL_ROOT_PASSWORD)@tcp(127.0.0.1:$(MYSQL_TEST_PORT))/
 
 # 集成测试连接的 Postgres（检索和 location 的 PostGIS 对比实现用），同样由 make up-core 启动。
 # 每个测试自建并删除临时库。库名接在这个地址后面，所以它以 / 结尾，参数另给。
@@ -211,7 +213,7 @@ seed-report: ## 灌数之后量分片均匀度、查询延迟、偏移量对游�
 
 # up 和 up-core 共用：启动核心依赖并建 inventory_db、payment_db。
 # order 的 4 个 MySQL 容器不在 CORE_SERVICES 里。redis-geo 是 location 的骑手位置索引（设计文档 10a 第 6 节）。
-CORE_SERVICES := mysql redis redis-cache redis-geo postgres kafka
+CORE_SERVICES := mysql mysql-test redis redis-cache redis-geo postgres kafka
 
 .PHONY: up-core
 up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪，不含 order 主从；给不需要 order 主从的场景用（如按模块的测试）

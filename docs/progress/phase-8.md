@@ -4,6 +4,21 @@
 
 ## 按时间的断点
 
+### 2026-12-21 约 08:50 UTC 写的（R1、R2 做完，内存两条写完、没有上集群）
+
+**写于 2026-12-21 约 08:50 UTC。**分支 `phase-8b-redeem-faults`，PR #50（开着，第一批提交 CI 全过；之后又加了提交）。**集群恢复了原状，新写的代码没有上集群。**
+
+- **R1（核销途中断库）、R2（断 Kafka）做完了**，过程和逐条假设的对照在[计划文件](plan/phase-8-coupon.md)“R1、R2 做了的”。两个实验里核销和释放都在依赖恢复后一分半钟内追上，批次核对成立，手工的 `recon-daily`（08:38 到 08:45 UTC，盖住两个实验）差异 0；券没有一张停在锁定。
+- **R1 发现一个缺陷、修了**：断库 20 秒后券号的节点号租约过期，coupon 把它答成了 `Internal`（500），gateway 和 order 的边车据此把 coupon 两个副本都摘了。改成答降级错误（`Service.nextID`），有测试。**没有上集群。**
+- **R2 的一个结果要记住**：3 分钟里上万笔订单的券状态落后于订单，一条告警都没有响（`ConsumerNotConsuming` 的 `for` 是 10 分钟）。没有加规则。
+- **闸门内存的两条做了**（[ADR-0073](adr/0073-coupon-gate-memory-watermark-and-unload.md)）：coupon 受理 gated 的批次前看闸门的内存，70% 就停；批次的领取结束 1 小时后回收任务把它从闸门里卸掉（`stockgate.Unload`）。coupon、pkg 的 `make lint`、`make test` 通过。**没有上集群**；上了之后要看的写在计划文件里。
+- **`redis-gate` 现在 66%**（压测留下的键，主人定了不删、等过期）：幂等键 12-22 约 07:40 UTC 前过期，降到约 31%；两个 `bought` 的 hash 要等新镜像上集群才会被卸掉。**在那之前不要打 gated 的批次。**
+- 更早做的（PR #50 的第一批提交）：runbook 的命令在集群上试过；`couponorder` 场景；MCP server 的版本号；order 测试本机慢的原因（“阻塞项”第一条）。
+- **集群上动了的**：gateway `LOADTEST=1`、钉副本（07:40 到 08:07 UTC，已恢复）；注入的注解、两个 `NetworkChaos` 对象已去掉；多了模板 13、批次 47（direct，8 万张，领了 46806 张）、SKU 14437 到 14456、约 4.7 万笔订单；手工的 `recon-daily` 两次。镜像都没有换。08:45 UTC 在响的只有 Watchdog。
+- **定时的检查**：到期提醒（12-21 10:24 UTC 之后）还没到时间；本次会话里挂了一个 10:33 UTC 的一次性定时任务，会话关了它就没了，那时要手工看。
+- **本机**：`make down` 了。本机库里多了券的模板 3、批次 8（冒烟用）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库，跑不了 `-pairs coupon`（用手工的 `recon-daily` 代替的）。
+
 ### 2026-12-21 约 07:30 UTC 写的（闸门内存的发现，R1、R2 登记，PR #50）
 
 **写于 2026-12-21 约 07:30 UTC。**分支 `phase-8b-redeem-faults`（从 `main` 开的），**改动都没有提交**。这次会话没有改集群上的任何东西，只读地看过。
