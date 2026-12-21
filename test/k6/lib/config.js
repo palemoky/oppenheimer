@@ -207,3 +207,29 @@ export function arrival(o = {}) {
   if (o.exec) s.exec = o.exec;
   return s;
 }
+
+// 攻击脚本（attack-*.js）的配置。攻击的账号都在 ATTACK_USER_BASE 起的 100 万个号里，三个脚本各用互不重叠的一段：
+// order 用 [0, 10 万)，claim 用 [10 万, 90 万)，pay 用 [90 万, 100 万)，偏移相对 ATTACK_USER_BASE。
+export const attack = {
+  userBase: num('ATTACK_USER_BASE', 9000000000),
+  attackers: num('ATTACKERS', 20),
+  devices: num('DEVICES', 5),
+  pays: num('PAYS_PER_ORDER', 3),
+  segments: {
+    order: { offset: 0, count: 100000 },
+    claim: { offset: 100000, count: 800000 },
+    pay: { offset: 900000, count: 100000 },
+  },
+};
+if (!Number.isInteger(attack.userBase) || attack.userBase < 0 || attack.userBase + 1000000 > USER_LIMIT) {
+  throw new Error('ATTACK_USER_BASE 必须是非负整数，且 ATTACK_USER_BASE + 1000000 不超过 2^40');
+}
+if (!Number.isInteger(attack.attackers) || attack.attackers < 1) throw new Error('ATTACKERS 至少是 1');
+if (!Number.isInteger(attack.devices) || attack.devices < 1) throw new Error('DEVICES 至少是 1');
+if (!Number.isInteger(attack.pays) || attack.pays < 1) throw new Error('PAYS_PER_ORDER 至少是 1');
+
+// 攻击脚本：第 i 个账号的用户号，落在 seg 这一段里（超出段长时转回来）。
+export function attackUser(seg, i) {
+  const s = attack.segments[seg];
+  return attack.userBase + s.offset + (i % s.count);
+}

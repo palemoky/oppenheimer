@@ -18,15 +18,15 @@ K6_IMAGE="${K6_IMAGE:-grafana/k6:2.4.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim|couponorder> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim|couponorder|attack-order|attack-claim|attack-pay> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit | rider | nearby | claim | couponorder) ;;
+  order | flash | mixed | ratelimit | rider | nearby | claim | couponorder | attack-order | attack-claim | attack-pay) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim couponorder）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim couponorder attack-order attack-claim attack-pay）" >&2
     exit 2
     ;;
 esac
