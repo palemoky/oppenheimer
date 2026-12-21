@@ -1,6 +1,6 @@
 # 消费者被一条消息挡住，或者没有在消费
 
-覆盖的告警：`ConsumerBlocked`（warning）、`ConsumerBlockedTooLong`（critical）、`ConsumerNotConsuming`（warning）
+覆盖的告警：`ConsumerBlocked`（warning）、`ConsumerBlockedTooLong`（critical）、`ConsumerNotConsuming`（warning）、`CouponSettleLagging`（warning）
 
 规则：[business.yaml](../../deploy/cluster/monitoring/rules/business.yaml) 的 `business.pipeline` 组。出处：[ADR-0021](../adr/0021-degradation-and-lifecycle.md)（普通错误不设重试上限）、[ADR-0017](../adr/0017-keyed-concurrent-consume.md)（窗口）、[round-9](../notes/3b-rounds/round-9-soak.md) 3.4 节（topic 保留 24 小时）、设计 [3c](../design/3c-slo-alerting.md) 第 8 节“第 1 步”。
 
@@ -11,10 +11,12 @@
 - **`ConsumerBlocked`**：上面这个值超过 10 分钟，持续 5 分钟。
 - **`ConsumerBlockedTooLong`**：超过 2 小时，持续 5 分钟。**Kafka 的保留期是 24 小时**，过了之后没消费的消息会被删掉，那时丢的是数据（round-9 3.4）。
 - **`ConsumerNotConsuming`**：Kafka Exporter 的 `kafka_consumergroup_lag` 大于 0（有积压），并且 `kafka_consumergroup_current_offset` 的 10 分钟 `delta` 等于 0（位点没动），持续 10 分钟；通知写“位点至少 20 分钟没有动”。只看五个消费组：`order.order-submit`、`order.payment-events`、`inventory.order-events`、`payment.order-events`、`orderindex.cdc-orders`。另外规则里还有 `coupon.order-events`、`location.order-events` 和 `coupon.claims`（领券第二版的落库，[coupon-claim-gate.md](coupon-claim-gate.md)）：`coupon.claims` 平时没有流量，没有积压时 `lag` 是 0，不会响。`order.close.delay` 不看：它的“积压”是还没到期的延迟关单消息，是机制本身（稳定在 11.4 万，round-9 2.3）；所以第 2 步的两条查询里也没有它，延迟关单落后时用“常见的原因”里那一条的查询。它能发现消费者整个不在、卡在再均衡、进程活着但不拉消息，这些 `ConsumerBlocked` 量不到。注意 `delta` 窗口 10 分钟加 `for` 10 分钟，实际从位点停下算起最早约 20 分钟才响，（实测约 21 分钟），所以通知里写“至少 20 分钟”，不是 10 分钟。
+- **`CouponSettleLagging`**：`coupon.order-events` 这一个组的 `kafka_consumergroup_lag` 之和超过 1000，持续 2 分钟。它不等分区“停住”，积压一大就响：coupon 靠这个组核销（订单已支付）和释放（订单取消、关单、失败）券，落后期间用户看到的券状态是旧的。上面三条要 15 到 20 分钟才响，2026-12-21 的实验 R2 里 coupon 够不着 Kafka 3 分钟、上万笔订单的券落后，一条都没响，所以加了它。平时的积压不超过 30 条。
 
 ## 影响
 
 `ConsumerBlocked`：它后面同一分区（或同一个键）的消息都被挡着，对应的那一步停了：`order.submit` 停了就是不落库（订单受理了查不到，占用过 60 秒被回收）；`payment.events` 停了订单不变已支付；`cdc-orders` 停了商家索引不更新。当天看，但要快，因为会扩散。`ConsumerBlockedTooLong`：再不处理，24 小时后消息被删，数据丢了；现在就要决定修依赖或人工移走那条消息。`NotConsuming`：同上，当天看。
+- `CouponSettleLagging`：已支付的订单的券还显示“锁定”，已取消的订单的券没有回到“可用”（这时用户拿它再下单会被拒，`COUPON_ALREADY_USED`）。下单、支付本身不受影响，账不会错，追上之后自己收敛。现在就看。
 
 ## 先看什么
 
@@ -40,6 +42,11 @@
 - **库存服务处理事件时 Redis 不可用。** 1b：该消费者重试调到 60 次（约 5 分钟），宁可停住等 Redis 恢复，防止 MySQL 已释放而占用没归还。
 - **窗口停住。** ADR-0017：并发消费时分发偏移领先最小未完成偏移超过窗口（1024）就停止分发，行为和串行时一样，已提交位点可能落后实际进度最多一个窗口。
 - **指标本身的盲区**：消费者整个不在，`kafkax_consumer_oldest_pending_age_seconds` 没有新值，只有 `NotConsuming` 管得到；Kafka Exporter 没有命名空间的标签，`oppenheimer-e2e` 如果用同名的消费组会混在一起（没有核对，设计 8）。
+- **`CouponSettleLagging`：coupon 够不着它的库或者 Kafka，或者 Pod 不在。** 先分清是哪一个：
+  - 积压和位点：`scripts/cluster/monitoring.sh promql 'sum(kafka_consumergroup_lag{consumergroup="coupon.order-events"})'`、`scripts/cluster/monitoring.sh promql 'sum(rate(kafka_consumergroup_current_offset{consumergroup="coupon.order-events"}[2m]))'`（位点在走就是慢，不是停）。
+  - coupon 的 Pod：`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer get pods -l app.kubernetes.io/name=coupon`。
+  - 日志 `{service_name="coupon"} | json | level=~"WARN|ERROR"`：`kafka handler failed, retrying`（`redeem coupon of order …`、`release coupon of order …`）带 `breaker: open` 或 `database unavailable` 是库不通，这时 `BreakerOpen`（`coupon-db-0`、`coupon-db-1`）也在响，按 [mysql-down.md](mysql-down.md)、[mysql-connections.md](mysql-connections.md) 查 `mysql-main`；日志里没有 handler 的错误而位点不动，是 coupon 连不上 Kafka，按 [kafka-brokers.md](kafka-brokers.md) 查。
+  - 不用补救：依赖恢复后消费者自己追（R1 里 2600 条 45 秒，R2 里 14000 条一分半钟）。追上之后跑一次 `recon-daily` 确认券和订单对得上（[recon.md](recon.md)）。
 
 ## 怎么确认恢复了
 
@@ -47,12 +54,14 @@
 - 积压在下降、位点在动：第 2 步两条，`delta` 大于 0 且 lag 单调下降。
 - 对账：积压清完之后，订单、库存、商家索引的差异为 0：`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer create job --from=cronjob/recon-hourly recon-manual-$(date +%s)`（[recon.md](recon.md)），先等积压清完，否则 `recon` 会把还没追上的报成差异。
 - 被挡过超过 24 小时的（极端情况）要查有没有消息被 Kafka 删掉：对账会发现订单没落库。
+- `CouponSettleLagging`：`sum(kafka_consumergroup_lag{consumergroup="coupon.order-events"})` 回到几十以内，告警自己消掉。
 
 ## 怎么人为触发它
 
 设计第 5 节第 2 层：把 orderindex、order 的消费者停掉（3a 用过），`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer scale deploy/orderindex --replicas=0`，停掉之后有积压（探针每秒一单会产生消息），`ConsumerNotConsuming` 约 20 分钟后响。`ConsumerBlocked` 要消费者活着但被挡住，停掉的触发的是 `NotConsuming`。触发 `ConsumerBlocked` 要让 handler 在一个依赖上无限重试，例如把 MySQL 或 inventory 弄不可用；待定，建议在 `oppenheimer-e2e` 里做。`ConsumerBlockedTooLong` 要挡 2 小时，建议临时把阈值改到当前值以下，只验证“路是通的”。
 
 故障注入动手前要先登记到 [phase-3-observability.md](../plan/phase-3-observability.md)。
+`CouponSettleLagging`：有带券下单的流量时让 coupon 够不着 Kafka 或者 `mysql-main` 几分钟（2026-12-21 的 R1、R2 的做法，清单的写法在阶段 8 的计划文件里；先登记、先问主人）。规则本身见 `make rules-test` 的 q2。
 
 ## 历史
 

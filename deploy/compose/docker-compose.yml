@@ -40,6 +40,37 @@ x-redis-mode: &redis-mode
     retries: 30
 
 services:
+  # 集成测试专用的 MySQL：数据目录在内存盘（tmpfs）上，容器一停数据就没了。只给 make test 的临时库用
+  # （Makefile 的 OPPENHEIMER_TEST_MYSQL_DSN 指向它），开发和压测的数据仍然在下面的 mysql 上。
+  #
+  # 为什么单独一个：每个用例各建一套库、各跑一遍迁移（order 一套 384 张表），一个包十几万条建表语句排着队做，
+  # 时间几乎全花在每条语句的刷盘上。2026-12-21 量的 order 的 internal/service 包（带 -race）：
+  # 落盘的 mysql 上 814 秒，把刷盘参数放宽 473 秒，内存盘 38 秒。参数和 mysql 一样（binlog、GTID 都开着：
+  # cdc 的测试要读 binlog），所以测到的行为不变，变的只是不落盘。跑完 order 的测试时内存盘用了约 300 MB，容器约 1.2 GiB。
+  mysql-test:
+    image: mysql:9.7.4
+    command:
+      - --server-id=9
+      - --gtid-mode=ON
+      - --enforce-gtid-consistency=ON
+      - --binlog-row-image=FULL
+      - --binlog-row-metadata=FULL
+      - --character-set-server=utf8mb4
+      - --default-time-zone=+00:00
+      - --max-connections=400
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-oppenheimer}
+    ports:
+      - 127.0.0.1:${MYSQL_TEST_PORT:-3307}:3306
+    tmpfs:
+      - /var/lib/mysql:rw,size=4g
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
   mysql:
     image: mysql:9.7.4
     command:

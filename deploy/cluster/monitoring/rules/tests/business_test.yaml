@@ -537,6 +537,34 @@ tests:
           - labels: '{consumergroup="order.payment-events"}'
             value: 1
 
+  # q2. 券的核销落后：coupon.order-events 的积压过 1000 持续 2 分钟才响；短暂的尖峰、别的组的积压都不响；追上之后消掉。
+  #     照着 2026-12-21 的 R2 写的：断开后积压每 30 秒涨约 2300，3 分钟后恢复，一分半钟追上。
+  - name: q2_coupon_settle_lagging
+    interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="coupon.order-events",topic="order.events",partition="0"}'
+        values: '20x4 1500 20x5 0+2300x6 9000 3000 0x10'
+      - series: 'kafka_consumergroup_lag{consumergroup="inventory.order-events",topic="order.events",partition="0"}'
+        values: '5000x40'
+    promql_expr_test:
+      # 2 分 30 秒处有一个 1500 的尖峰，只有一个采样点：不响。
+      - expr: count(ALERTS{alertname="CouponSettleLagging",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      # 5 分 30 秒起积压在涨，6 分钟过 1000；8 分钟时满 2 分钟，响，而且只有 coupon 这一个组。
+      - expr: count(ALERTS{alertname="CouponSettleLagging",alertstate="firing"})
+        eval_time: 7m30s
+        exp_samples: []
+      - expr: count by (consumergroup, service) (ALERTS{alertname="CouponSettleLagging",alertstate="firing"})
+        eval_time: 8m30s
+        exp_samples:
+          - labels: '{consumergroup="coupon.order-events", service="coupon"}'
+            value: 1
+      # 10 分钟追上，之后不响。
+      - expr: count(ALERTS{alertname="CouponSettleLagging",alertstate="firing"})
+        eval_time: 11m
+        exp_samples: []
+
   # r. 过载的压测：探针的下单全部被 429 拒绝（周期 incomplete，每秒 1 个），没有一个 failed。
   #    ProbeFailing（critical）不响：背压的拒绝不是“路断了”。ProbeIncomplete（warning）在 10 分钟之后响。
   - name: r_probe_rejected_is_incomplete_not_failing
