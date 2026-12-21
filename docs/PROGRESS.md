@@ -13,46 +13,45 @@
 
 | | |
 |---|---|
-| 阶段 | **9（风控），9a 的代码写完了，只在本机，PR #53 开着**（[设计 9a](design/9a-risk.md) 主人确认了，[计划](plan/phase-9-risk.md)，ADR-0074 到 0076）。9b（实时特征、回放、攻击脚本、上集群、压测、故障实验）没有开始。阶段 8（优惠券）的任务都勾了，PR #51 合并了，剩 12-22 的一次核对（见“下一步”第 2 条） |
-| 分支 | `phase-9a-risk`（从 `main` 的 `2544971` 开的，PR #53，开着；合并过 `main` 的 `0ccc334`；`3615057` 的 CI 全过（运行 50786855563），之后只多了一个改本文件的提交）。提交时只 add 自己的文件 |
+| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，没有提交**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）的任务都勾了，剩 12-22 的一次核对（见“下一步”第 2 条） |
+| 分支 | `phase-9b-risk`（从 `main` 的 `182b7e9` 开的，**全部改动都没有提交**，没有 PR）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 9a：PR #53 的 CI 和合并；9b 全部。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
+| 没做的 | 9b：主人确认设计、提交；动集群的三项。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 10:35 UTC。**分支 `phase-9a-risk`，提交、推送了，**PR #53 开着**（主人说的）。集群没有动过。更早的断点在 [progress/phase-8.md](progress/phase-8.md) 最上面。
+**写于 2026-12-21 约 13:00 UTC。**PR #53（9a）合并了，`main` 在 `182b7e9`。分支 `phase-9b-risk`（从它开的），**9b 本机的四项写完了，全部没有提交**（主人没有说）。集群没有动过。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
 
-- **阶段 9 细化成了 9a、9b**，设计写在 [9a-risk.md](design/9a-risk.md)，三篇 ADR（[0074](adr/0074-risk-sync-check-at-gateway.md) 接在 gateway 和按场景的预案、[0075](adr/0075-risk-rule-engine.md) 规则引擎、[0076](adr/0076-risk-lists-and-windows.md) 名单和窗口）。**设计第 11 节的八件事主人定了：都按建议**，三篇 ADR 是“已采纳”。
-- **9a 的代码写完了**（每一项做了什么、量到的数、和设计不一样的地方都在[计划文件](plan/phase-9-risk.md)对应的项下面）：
-  - 新服务 `services/risk`（gRPC 9089，内部端口 **8091**）：表达式求值、名单（布隆过滤器加查库确认）、滑动窗口计数（单独的 `redis-risk`，6382）、规则集（库里的版本加指针，每秒轮询、整套编译后原子替换）、决策留痕（Kafka `risk.decisions` 落 `risk_db.decision`）、命令行（`risk rules check|publish|activate|show`、`risk list put|remove`）。
-  - 新包 `pkg/bloom`。`pkg/errx` 多一个降级原因码 `RISK_UNAVAILABLE`。
-  - gateway：下单、领券、支付之前调风控（`RISK_ADDR` 没配就不调）；可选的请求头 `X-Device-Id`；被拦是 403 `RISK_REJECTED` 或 `RISK_VERIFY_REQUIRED`；风控不可用时按 `RISK_FAIL_POLICY`（默认下单和支付放行、领券 503）；开关 `risk`。
-  - 本机的接线：compose 的 `redis-risk`、`risk_db`、边车的 `to_risk`（15087，0.1 秒）、`run-local.sh` 起九个服务、e2e 的六个用例。
-- **检查的结果**：全仓库 `make lint` 0 条、`make test` 全过、`make test-faults` 第二遍全过、`make e2e` 三遍里后两遍全过。**两次偶发失败没有查到原因**：e2e 的 `TestFlashSaleNeverOversells`（闸门的 Redis 调用超时，和风控给本机加的负载有没有关系没有证实）、带故障标签的 `readmark.TestStampConcurrent`（单跑 30 遍没有再出现）。细节在计划文件“e2e”和“提交前的检查”两项。
-- **PR #53 第一次 CI 失败是留痕的一个真缺陷，修了**（`751c69e`）：被拦的决策把 50 毫秒的时限放在 Kafka 发送的 ctx 上，会连累同分区里的记录、Kafka 不可用时还会卡住决策。现在发送在后台、决策只等 50 毫秒。见计划文件“决策留痕”一项。之后又合并了 `main`（只有 `PROGRESS.md` 冲突）。
-- **第二次 CI 失败是边车的配置**，改了（`3615057`）：gateway 到风控的并发上限 128 被 e2e 里秒杀的 300 个并发下单占满，溢出时同一刻的领券按预案答了 503；这一跳的上限改成 1024。见计划文件“e2e”一项。**集群上 mesh 里的对应上限 9b 要按同样的道理定。**
-- **本机量到的**：一次决策在进程里约 115 到 127 微秒，几乎全是那一次 Redis 往返；名单的检查 86 纳秒，20 条规则的求值 225 纳秒。集群上的 P99 要 9b 压测才知道。
-- **改了一个 order 的测试**（`TestHotReadTimeoutIsShorterThanRoutesToOrder` 只看到 order 的路由），没有改 order 的非测试代码。
-- **阶段 8 留下的定时检查没有做完**：到期提醒（12-21 10:24 UTC 之后）见“下一步”第 2 条。
-- **本机**：compose 起着（`make up` 的全部，含 `redis-risk`、`mysql-test`、五个边车），服务都停了。`risk_db` 里有 `run-local` 发布的默认规则集，`e2e_risk_db` 里是基线。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
+- **9b 细化了**：[设计 9b](design/9b-risk.md)，[ADR-0077](adr/0077-risk-event-features-and-replay.md)（事件特征和回放）、[ADR-0078](adr/0078-risk-verify-token.md)（验证凭证），都是“提议”。**设计第 8 节有六件事等主人定**，代码是按建议写的。
+- **本机的四项做完了**（每一项做了什么、和设计不一样的地方在[计划文件](plan/phase-9-risk.md) 9b 各项下面）：
+  - **实时特征**：risk 多一个消费组 `risk.features`，读 `order.events`、`payment.events`，写进和决策同一套滑动窗口。规则集的计数多一种来源 `events`，只能是按用户数不同的订单号或支付单号（重复投递不多数）。
+  - **离线回放**：`risk replay -file <规则集> -since 24h [-attack-users 号段]`，用留痕里的特征给新规则求值，报命中、决策的变化、拦截率和误杀率。只读。
+  - **验证凭证**：`POST /api/v1/risk/verify` 换凭证，请求头 `X-Risk-Token` 带着重来；一次性的 HMAC 签名凭证，绑定用户和场景，5 分钟。密钥在 `RISK_VERIFY_KEYS`（没配就是功能关着；本机脚本每次启动随机生成）。
+  - **攻击脚本**：`test/k6/attack-order.js`、`attack-claim.js`、`attack-pay.js`。**只做了 `k6 inspect`，没有发过压。**
+  - 默认规则集（`services/risk/rules/default.json`）多了两个事件喂的计数和两条观察模式的规则。已经发布过规则集的本机库不会自动换成它。
+- **检查的结果**（各一遍）：全仓库 `make lint` 0 条、`make test`、`make test-faults`、`make e2e`（60 个用例）全过。
+- **动集群的三项没有登记、没有做**：部署、压测、故障实验。部署时要定的事在设计 9b 第 6 节。
+- **本机**：compose 起着（`make up` 的全部），服务都停了。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
 - 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。
 
 ## 等主人定的
 
-1. PR #53 的 CI 过了，要不要合并。
-2. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（12-22 之后）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
-3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
+1. **[设计 9b](design/9b-risk.md) 第 8 节的六件事**（都有建议，代码照建议写的）：事件喂的计数只数不同的编号；桶号按事件时间；凭证是一次性的签名凭证；Redis 不可用时认凭证；“撞库”换成“支付试探”；动集群的三项排在后面。定了之后把两篇 ADR 的状态改掉。
+2. **9b 本机的部分要不要提交、开 PR。**
+3. 本机要不要跑一轮攻击脚本加回放（发压，要主人同意），看拦截率和误杀率。
+4. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（12-22 之后）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
+5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
 
 主人已经定了的：
 
-- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）。
+- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）；合并 PR #53，之后做 9b。
 - 12-20 定的事（分片、压测、第二版的设计）、12-19 定的事搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
 - 12-18 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
 ## 下一步
 
-1. **PR #53 的 CI 过了，等主人说合并。**之后做 9b，先做不动集群的：9b 里不动集群的几项（攻击流量的 k6 脚本、离线回放、实时特征的设计）。9b 每一项动工前先细化；**上集群、发压、故障实验都要先登记、单独问主人**。
+1. **等主人看设计 9b、定“等主人定的”第 1 到 3 条。**之后是动集群的三项：部署（先登记：values、网格的路由和访问控制、`redis-risk`、gateway 到风控的并发上限、`RISK_VERIFY_KEYS` 的 Secret、告警和看板、runbook）、压测、故障实验。**每一项动手前在计划文件里登记具体做法、单独问主人。**
 2. 阶段 8 的两个定时检查（都是只读的）：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。**12-22 07:40 UTC 之后**核对卸载和闸门的内存：批次 43、45 被卸，`coupon:gate:skus` 是空的、`coupon_gate_unloaded_total` 是 2，`redis-gate` 降到约 31%（在那之前不要打 gated 的批次）。细节在[阶段 8 计划](plan/phase-8-coupon.md)“还要看的（12-22）”。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
