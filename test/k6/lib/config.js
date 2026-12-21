@@ -79,6 +79,19 @@ export const claim = {
 if (claim.dupRatio < 0 || claim.dupRatio > 1) throw new Error('DUP_RATIO 必须在 [0, 1]');
 if (!Number.isInteger(claim.retries) || claim.retries < 0) throw new Error('CLAIM_RETRIES 必须是不小于 0 的整数');
 
+// 用券下单场景（couponorder.js）的配置。领券用的速率、时长、用户号范围沿用 RATE、DURATION、STAGES、USER_*。
+export const couponOrder = {
+  // 批次和 claim 用同一个变量 BATCH_ID。
+  batchId: claim.batchId,
+  quantity: num('QUANTITY', 1),
+  // 订单落库之后随机等 0 到这么多秒再支付或取消。大于 0 时任何时刻都有一批锁着券、还没有结局的订单，
+  // 故障实验要的就是它们在故障期间结局。0 表示不等。
+  settleDelayMax: num('SETTLE_DELAY_MAX', 0),
+};
+if (couponOrder.settleDelayMax < 0) throw new Error('SETTLE_DELAY_MAX 不能是负数');
+if (!Number.isInteger(couponOrder.quantity) || couponOrder.quantity < 1) throw new Error('QUANTITY 必须是不小于 1 的整数');
+if (cfg.payRatio < 0 || cfg.payRatio > 1) throw new Error('PAY_RATIO 必须在 [0, 1]');
+
 // 骑手场景（rider.js）的配置。
 const sm = str('SKU_MERCHANTS', '1001:1,1002:1');
 export const rider = {

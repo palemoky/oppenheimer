@@ -89,9 +89,11 @@ export function listOrders(user, group) {
 }
 
 // 返回 {res, order}；202 时 order 是响应里的订单（k6 的响应对象不能加属性，所以另包一层）。
-export function createOrder(user, skuId, quantity, key, group, delivery) {
+// couponId（可选）：这笔订单要用的券，写进 user_coupon_id（int64 的十进制字符串）。
+export function createOrder(user, skuId, quantity, key, group, delivery, couponId) {
   const req = { items: [{ sku_id: String(skuId), quantity }] };
   if (delivery) req.delivery = delivery; // {store_id, destination:{lat,lng}}
+  if (couponId) req.user_coupon_id = String(couponId);
   const body = JSON.stringify(req);
   const res = call('createOrder', 'POST', '/api/v1/orders', user, { body, key, group });
   const tags = group ? { load_group: group } : {};
@@ -204,9 +206,9 @@ export function nextKey() {
 
 // 下单。被受理（202）时输出一行订单号清单（console.log，由包装脚本提取成 orders.jsonl）。
 // 返回 {res, orderId, key, acceptedAtMs}；orderId 为 null 表示没被受理。
-export function placeOrder(user, skuId, quantity, group, delivery) {
+export function placeOrder(user, skuId, quantity, group, delivery, couponId) {
   const key = nextKey();
-  const { res, order } = createOrder(user, skuId, quantity, key, group, delivery);
+  const { res, order } = createOrder(user, skuId, quantity, key, group, delivery, couponId);
   if (res.status !== 202 || !order || !order.order_id) {
     return { res, orderId: null, key, acceptedAtMs: 0 };
   }
