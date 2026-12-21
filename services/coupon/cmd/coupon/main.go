@@ -77,6 +77,8 @@ type config struct {
 	backlog      stockgate.BacklogLimit
 	reaper       service.GateReaperConfig
 	landMaxBatch int
+	// gateMemoryPercent 是闸门内存到上限的百分之多少就停止受理 gated 的领券。
+	gateMemoryPercent int
 }
 
 // 领券第二版的默认值。
@@ -174,6 +176,15 @@ func loadGateConfig(cfg *config) (err error) {
 		return fmt.Errorf("CLAIM_MAX_WAIT (%s) must be shorter than CLAIM_REAP_GRACE (%s)", cfg.backlog.MaxWait, cfg.reaper.Grace)
 	}
 	cfg.backlog.IndexHorizon = 2*cfg.reaper.Grace + cfg.reaper.Interval
+	// 闸门内存的水位（service 包的 gatememory.go），1 到 99。
+	percent, err := envInt("CLAIM_GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent)
+	if err != nil {
+		return err
+	}
+	if percent > 99 {
+		return errors.New("CLAIM_GATE_MEMORY_WATERMARK_PERCENT must be between 1 and 99")
+	}
+	cfg.gateMemoryPercent = int(percent)
 	n, err := envInt("CLAIM_LAND_MAX_BATCH", defaultLandMaxBatch)
 	if err != nil {
 		return err
@@ -313,6 +324,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		service.WithReminders(eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), func(db int) { relays[db].Kick() }),
 		service.WithGate(stockgate.New(rdb, cfg.redisPrefix), producer, service.GateConfig{
 			Topic: eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponClaims), Backlog: cfg.backlog, Off: gateSwitch.Off,
+			MemoryWatermarkPercent: cfg.gateMemoryPercent,
 		}))
 
 	consumer, err := newOrderEventConsumer(ctx, logger, cfg, svc)
@@ -325,6 +337,11 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	}
 	// 回收任务不加互斥：几个副本同时回收是安全的（每笔占用的归还在 Redis 里原子执行，只有第一次生效）。
 	reaper, err := service.NewGateReaper(svc, cfg.reaper)
+	if err != nil {
+		return err
+	}
+	// 每个副本各采各的：受理时看的是自己存下的那个数。
+	gateMemory, err := service.NewGateMemoryWatcher(svc, 0)
 	if err != nil {
 		return err
 	}
@@ -369,7 +386,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		components = append(components, r)
 	}
 	// 落库的消费者排在 gRPC 之前（后停）：受理停了之后它还在把已经放行的写进库里。
-	components = append(components, lander, httpServer, grpcServer, consumer, expirer, reaper)
+	components = append(components, lander, httpServer, grpcServer, consumer, expirer, reaper, gateMemory)
 	if idLease != nil {
 		components = append([]app.Component{idLease}, components...)
 	}

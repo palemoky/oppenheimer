@@ -961,6 +961,57 @@ func (g *Gate) Stock(ctx context.Context, skuID int64) (Stock, bool, error) {
 	return st, true, nil
 }
 
+// unloadScript 把一个没有占用的 SKU 从闸门里拿掉：数量、每人已购数量、已装载的登记。
+// 还有占用（held 大于 0）时什么都不做。大的 hash 用 UNLINK，内存在后台线程里释放，不卡住 Redis。
+// 数量的 key 已经不在时也把另外两样清掉：Redis 丢过数据之后可能只剩下它们。
+var unloadScript = redis.NewScript(`
+local p, sku = ARGV[1], ARGV[2]
+local sk = p .. 'gate:sku:' .. sku
+local held = redis.call('HGET', sk, 'held')
+if held and tonumber(held) > 0 then
+  return -1
+end
+redis.call('UNLINK', sk, p .. 'gate:bought:' .. sku)
+redis.call('SREM', p .. 'gate:skus', sku)
+if held then
+  return 1
+end
+return 0
+`)
+
+// UnloadResult 是 Unload 的结果。
+type UnloadResult int
+
+const (
+	// UnloadNotLoaded 表示这个 SKU 本来就不在闸门里（残留的每人已购数量和登记也清掉了）。
+	UnloadNotLoaded UnloadResult = iota
+	// Unloaded 表示拿掉了。
+	Unloaded
+	// UnloadBusy 表示还有占用（等着落库的，或者已认领没结清的），没有动。过一会儿再试。
+	UnloadBusy
+)
+
+// Unload 把一个 SKU 从闸门里拿掉，连同它的每人已购数量。用在“这个 SKU 再也不会被受理”之后回收内存：
+// 每人已购数量是每个买过的人一项，没有过期时间，不拿掉就一直占着（2026-12-21 量到每人约 53 字节）。
+//
+// 调用方要保证之后不会再有对它的 Hold：Unload 之后的 Hold 得到 NotLoaded，调用方照常规会重新装载，
+// 而重新装载时每人已购数量是空的。幂等键不归它管，它们有自己的过期时间。
+// 有占用时不动（UnloadBusy）：占用结束时要改这个 SKU 的数量和已购数量。重复调用是安全的。
+func (g *Gate) Unload(ctx context.Context, skuID int64) (UnloadResult, error) {
+	n, err := unloadScript.Run(ctx, g.rdb, nil, g.prefix, skuID).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("stockgate: unload sku %d: %w", skuID, err)
+	}
+	switch n {
+	case 1:
+		return Unloaded, nil
+	case -1:
+		return UnloadBusy, nil
+	default:
+		return UnloadNotLoaded, nil
+	}
+}
+
 // SKUs 返回已装载的全部 SKU。
 func (g *Gate) SKUs(ctx context.Context) ([]int64, error) {
 	members, err := g.client.SMembers(ctx, g.prefix+"gate:skus").Result()

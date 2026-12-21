@@ -99,3 +99,4 @@
 | [0070](0070-coupon-sharding-batch-quota-per-slot.md) | 用户券按用户分片（8 个 slot、2 个分片库加全局库）；批次的库存按 slot 分配额，领券仍是本地事务，不超发靠四条单库的关系连起来；要配额的两步带累计值、取大的；已有数据停写搬一次，旧表改名做围栏 | 已采纳，2026-12-20 |
 | [0071](0071-dispatch-consumer-parallel-within-partition.md) | location 消费订单事件时分区内按订单号并行 | 已采纳 |
 | [0072](0072-coupon-claim-gate-then-batch-landing.md) | 领券第二版：复用库存闸门当场放行，写 Kafka 后同步答 200，券服务按批落库；配额要多少给多少；MySQL 的条件更新和唯一键仍是最后一道，Redis 丢数据的代价是有限个人领到了又没了 | 已采纳，2026-12-20 |
+| [0073](0073-coupon-gate-memory-watermark-and-unload.md) | 券在闸门里的内存：coupon 受理 gated 的批次前看闸门的内存，70% 就停（比 order 的 85% 低，先让的是领券）；批次的领取结束 1 小时后从闸门里卸掉每人已领数 | 已采纳，2026-12-21 |

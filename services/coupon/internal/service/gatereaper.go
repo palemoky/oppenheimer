@@ -21,6 +21,11 @@ type GateReaperConfig struct {
 	Grace time.Duration
 	// BatchSize 是每轮最多检查的占用数，默认 1000。
 	BatchSize int
+	// UnloadEvery 是隔多久看一遍有没有领取已经结束的批次可以从闸门里卸掉，默认 1 分钟。
+	UnloadEvery time.Duration
+	// UnloadAfter 是批次的领取结束之后再等多久才卸，默认 1 小时（和幂等键多留的时间一样）。
+	// 正确性不依赖它：卸的时候闸门自己核对没有占用。它盖住的是各副本时钟的出入和结束前最后一刻放行的那些。
+	UnloadAfter time.Duration
 	// Guard 可选：多副本时用分布式锁让只有一个副本在回收。只是为了省事，几个副本同时回收也是安全的。
 	Guard worker.Guard
 }
@@ -30,6 +35,8 @@ const (
 	DefaultGateReapInterval  = 10 * time.Second
 	DefaultGateReapGrace     = time.Minute
 	DefaultGateReapBatchSize = 1000
+	DefaultGateUnloadEvery   = time.Minute
+	DefaultGateUnloadAfter   = idempotencyGrace
 	// stuckAfter 是已认领的占用多久没有结束就报出来。落库的一批最多做几十秒。
 	stuckAfter = 10 * time.Minute
 )
@@ -45,9 +52,11 @@ type GateReaper struct {
 	logger *slog.Logger
 	loop   *worker.Loop
 
-	// 只在 RunOnce 里读写（loop 串行调用）。failing：上一轮列占用时闸门不可用；holdUntil 之前不回收。
-	failing   bool
-	holdUntil time.Time
+	// 只在 RunOnce 里读写（loop 串行调用）。failing：上一轮列占用时闸门不可用；holdUntil 之前不回收；
+	// unloadedAt 是上一次看有没有批次可卸的时刻。
+	failing    bool
+	holdUntil  time.Time
+	unloadedAt time.Time
 }
 
 // NewGateReaper 返回使用 svc 的闸门和时钟的回收任务。svc 要带着 WithGate。
@@ -58,6 +67,8 @@ func NewGateReaper(svc *Service, cfg GateReaperConfig) (*GateReaper, error) {
 	cfg.Interval = cmp.Or(cfg.Interval, DefaultGateReapInterval)
 	cfg.Grace = cmp.Or(cfg.Grace, DefaultGateReapGrace)
 	cfg.BatchSize = cmp.Or(cfg.BatchSize, DefaultGateReapBatchSize)
+	cfg.UnloadEvery = cmp.Or(cfg.UnloadEvery, DefaultGateUnloadEvery)
+	cfg.UnloadAfter = cmp.Or(cfg.UnloadAfter, DefaultGateUnloadAfter)
 	r := &GateReaper{svc: svc, cfg: cfg, logger: svc.logger.With("component", "gate-reaper")}
 	loop, err := worker.New(worker.Config{Name: "gate-reaper", Interval: cfg.Interval, Logger: r.logger, Guard: cfg.Guard},
 		func(ctx context.Context) error {
@@ -145,7 +156,63 @@ func (r *GateReaper) RunOnce(ctx context.Context) (returned int) {
 		gateUnclaimed.Record(ctx, unclaimed)
 		gateClaimed.Record(ctx, claimed)
 	}
+
+	if now.Sub(r.unloadedAt) >= r.cfg.UnloadEvery {
+		r.unloadedAt = now
+		r.UnloadEnded(ctx)
+	}
 	return returned
+}
+
+// UnloadEnded 把领取已经结束（过了 UnloadAfter）的批次从闸门里卸掉，返回卸掉的个数。RunOnce 每隔 UnloadEvery 调一次。
+//
+// 为什么要卸：闸门里每个批次有一个“每人已领数”的 hash，每个领过的人一项，没有过期时间。
+// 不卸的话它一直占着闸门的内存，而闸门和下单共用一个不能淘汰键的 Redis（见 gatememory.go）。
+//
+// 为什么卸了是安全的：领取结束之后 claimGated 不再对这个批次调 Hold（只答重放，读幂等键和库），
+// 所以不会有人把它重新装载成“每人已领数是空的”。还有占用（等着落库，或者已认领没结清）时闸门拒绝卸，下一次再看。
+// 库里查不到的批次不动：闸门里的东西不是这个库的，轮不到这里判断。
+func (r *GateReaper) UnloadEnded(ctx context.Context) (unloaded int) {
+	var ids []int64
+	if err := r.call(ctx, func(ctx context.Context) (err error) {
+		ids, err = r.svc.gate.SKUs(ctx)
+		return err
+	}); err != nil {
+		r.logger.WarnContext(ctx, "list loaded batches failed, will retry", "error", err)
+		return 0
+	}
+	now := r.svc.now()
+	for _, id := range ids {
+		b, found, err := r.svc.batch(ctx, id)
+		if err != nil {
+			r.logger.WarnContext(ctx, "read batch failed, not unloading it this time", "batch_id", id, "error", err)
+			continue
+		}
+		if !found || now.Before(b.ClaimUntil.Add(r.cfg.UnloadAfter)) {
+			continue
+		}
+		var res stockgate.UnloadResult
+		if err := r.call(ctx, func(ctx context.Context) (err error) {
+			res, err = r.svc.gate.Unload(ctx, id)
+			return err
+		}); err != nil {
+			r.logger.WarnContext(ctx, "unload batch failed, will retry", "batch_id", id, "error", err)
+			continue
+		}
+		switch res {
+		case stockgate.Unloaded:
+			unloaded++
+			r.logger.InfoContext(ctx, "batch unloaded from the coupon gate", "batch_id", id, "claim_until", b.ClaimUntil)
+		case stockgate.UnloadBusy:
+			r.logger.WarnContext(ctx, "batch still has holds in the coupon gate, not unloading it yet", "batch_id", id)
+		case stockgate.UnloadNotLoaded:
+			// 两步之间被别的副本卸掉了，或者只剩残留的登记：闸门已经清干净了。
+		}
+	}
+	if unloaded > 0 {
+		batchesUnloaded.Add(ctx, int64(unloaded))
+	}
+	return unloaded
 }
 
 func (r *GateReaper) call(ctx context.Context, fn func(context.Context) error) error {

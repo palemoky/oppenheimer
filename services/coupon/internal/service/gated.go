@@ -40,6 +40,10 @@ type GateConfig struct {
 	FailureSpan time.Duration
 	// Off 可选：返回 true 时 gated 的批次不受理（人工开关，pkg/degrade）。
 	Off func() bool
+	// MemoryWatermarkPercent 是闸门已用内存占上限的百分比到多少就停止受理（gatememory.go），取值 0 到 99。
+	// 零值表示不检查（测试用；cmd/coupon 给 DefaultGateMemoryWatermarkPercent）。
+	// 它只读 GateMemoryWatcher 存下的采样，没有启动那个组件时等于不检查。
+	MemoryWatermarkPercent int
 }
 
 const (
@@ -69,6 +73,7 @@ var errGateUnavailable = errors.New("coupon gate unavailable")
 func WithGate(gate *stockgate.Gate, sender kafkax.Sender, cfg GateConfig) Option {
 	return func(s *Service) {
 		s.gate, s.sender, s.gateCfg = gate, sender, cfg
+		s.gateMemProbe = gate.Memory
 	}
 }
 
@@ -146,7 +151,13 @@ func (s *Service) claimGated(ctx context.Context, b store.Batch, t store.Templat
 		return s.replayClosed(ctx, b, t, userID, key, hash)
 	}
 
-	id, err := s.ids.Next(userID)
+	// 闸门内存到水位：不再放行新的。放在重放（上面的 replayClosed）之后、Hold 之前，什么都还没发生。
+	// 领取期间带旧键的重放也会被拒绝（它本来不写任何东西）：要分开就得先读一次幂等键，热路径上多一次往返，不值得。
+	if s.gateMemoryFull() {
+		claimsGateFull.Add(ctx, 1)
+		return none, t, errGateFull
+	}
+	id, err := s.nextID(ctx, userID)
 	if err != nil {
 		return none, t, err
 	}

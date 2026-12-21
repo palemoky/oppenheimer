@@ -50,6 +50,8 @@
    换主的日志和时间见 [redis-down.md](redis-down.md)、[redis-sentinel.md](redis-sentinel.md)。
 7. coupon 的日志：`{service_name="coupon"} | json | level=~"WARN|ERROR"`，关键词 `gate-reaper`、`unclaimed coupon hold returned`、`claimed coupon holds were never settled`。
 8. 开关 `coupon_gate` 有没有被关：`scripts/cluster/degrade.sh coupon`。
+9. gated 的领券全是 503 而上面都正常：看是不是闸门的内存到了 70% 的水位（ADR-0073）：
+   `scripts/cluster/monitoring.sh promql 'sum(rate(coupon_claim_gate_full_total{k8s_namespace_name="oppenheimer"}[5m]))'`，大于 0 就是。按 [redis-gate-memory.md](redis-gate-memory.md) 处理；已经放行的照常落库。
 
 ## 常见的原因和各自的处理
 

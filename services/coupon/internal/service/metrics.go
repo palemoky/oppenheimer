@@ -62,6 +62,10 @@ var (
 		"受理时闸门调用出错、事后去核对的次数，按结果分：sent 占用在、补发了消息；absent 没有占用；claimed 已经在落库；failed 核对或补发失败；dropped 在等的太多，没有排")
 	claimsBacklogged = otelx.Counter(meter, "coupon.claim.backlogged",
 		"领券被闸门的背压拒绝的次数，按拒绝的那一条规则分：queue、stale、stalled")
+	claimsGateFull = otelx.Counter(meter, "coupon.claim.gate_full",
+		"领券因为闸门的内存到了水位被拒绝的次数（gated 的批次；什么都没有发生，客户端稍后重试）")
+	batchesUnloaded = otelx.Counter(meter, "coupon.gate.unloaded",
+		"领取结束之后从闸门里卸掉的批次数")
 	claimsLost = otelx.Counter(meter, "coupon.claim.lost",
 		"闸门放行、最后没有券的领券次数（用户已经得到过 200），按原因分：库拒绝的 no_stock、user_limit、duplicate_key，和落库时占用已经不在的 hold_gone（被回收了，或者 Redis 丢了）。平时应当是 0；同一条消息重复投递时 hold_gone 可能多记")
 	landSkipped = otelx.Counter(meter, "coupon.land.skipped",
