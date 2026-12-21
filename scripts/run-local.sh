@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在本机启动七个服务。依赖用 make up 启动。
+# 在本机启动九个服务。依赖用 make up 启动。
 #
 # 用法：
 #   scripts/run-local.sh            前台运行，Ctrl-C 停止全部
@@ -70,6 +70,9 @@ stop_all() {
   trap - EXIT INT TERM
   for pid in "${pids[@]:-}"; do
     [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+    # 风控的端到端用例会把 risk 暂停（SIGSTOP）来模拟它不响应；用例没来得及恢复时，暂停的进程收不到 TERM，
+    # 下面的 wait 会一直等。再发一个 CONT，让 TERM 送到。
+    [ -n "$pid" ] && kill -CONT "$pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
 }
@@ -102,7 +105,7 @@ sidecar_setup
 order_to_inventory="$SC_ORDER_INVENTORY"
 order_to_payment="$SC_ORDER_PAYMENT"
 payment_to_order="$SC_PAYMENT_ORDER"
-gateway_addrs="$SC_GATEWAY_ADDRS"
+gateway_addrs="$SC_GATEWAY_ADDRS RISK_ADDR=$SC_GATEWAY_RISK"
 
 # 可观测后端在运行就导出（export 的变量由 start 里的 env 传给每个服务进程）；run-local.sh 默认全量采样，不设采样器。
 # shellcheck source=lib/obs.sh
@@ -145,6 +148,17 @@ start location 8087 MYSQL_DSN="$(dsn location_db)" GEO_REDIS_ADDR="127.0.0.1:${G
 # coupon_db_0、coupon_db_1（用户的券，设计文档 8b（四））。gateway（领券、“我的券”）和 order（落库时锁券）
 # 经各自边车的出站端口连它，见 scripts/lib/sidecar.sh。
 start coupon 8088 MYSQL_DSN="$(dsn coupon_db)" MYSQL_SHARD_DSNS="$(dsn coupon_db_0),$(dsn coupon_db_1)" WORKER_ID=4
+# 风控（设计文档 9a）。库在单实例 mysql 的 risk_db 里；计数在单独的 redis-risk 实例上（不落盘、内存满了拒绝写入）。
+# 库里还没有生效的规则集时（新建的 risk_db）先发布 services/risk/rules/default.json：没有规则集时风控答降级，
+# 领券按预案拒绝（503）。已经有了就不动，不覆盖人发布过的版本；e2e.sh 在这之前发布了自己的基线。
+risk_dsn="$(dsn risk_db)"
+if ! MYSQL_DSN="$risk_dsn" "$BIN/risk" rules show >/dev/null 2>&1; then
+  MYSQL_DSN="$risk_dsn" "$BIN/risk" rules publish -file "$ROOT/services/risk/rules/default.json" -note "run-local default" >/dev/null
+  echo "published services/risk/rules/default.json to ${DB_PREFIX}risk_db"
+fi
+start risk 8091 MYSQL_DSN="$risk_dsn" RISK_REDIS_ADDR="127.0.0.1:${RISK_REDIS_PORT:-6382}" WORKER_ID=5
+# 给 -- 后面的命令用：风控的端到端用例（test/e2e/risk_test.go）暂停、恢复这个进程，模拟风控不响应。
+export E2E_RISK_PID="${pids[${#pids[@]}-1]}"
 # shellcheck disable=SC2086 # 有意按空格拆成几个 KEY=VALUE
 start gateway   8080 $gateway_addrs
 

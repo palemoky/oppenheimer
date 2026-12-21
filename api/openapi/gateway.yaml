@@ -140,8 +140,12 @@ paths:
         有一张券不能用，或者两张不能同用（`COUPON_NOT_STACKABLE`），整笔订单变成 `failed`，不会去掉一张继续下单；
         下单之前可以用 `POST /api/v1/coupons/quote` 试算。只用一张券时写 `user_coupon_id` 或 `user_coupon_ids` 都可以，
         两个都给返回 400。券号算在幂等键对应的请求内容里（和次序无关）。不带券的订单没有任何变化。
+
+        风控：受理之前先过风控（设计文档 9a）。被拦下返回 403（`RISK_VERIFY_REQUIRED` 或 `RISK_REJECTED`）。
+        风控不可用时订单照常受理。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/DeviceId'
       requestBody:
         required: true
         content:
@@ -166,6 +170,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RiskBlocked'
         '404':
           description: 商品不存在；或者 `delivery` 里的门店不存在、没有配送范围（`STORE_NOT_FOUND`）
           headers:
@@ -368,8 +374,12 @@ paths:
       description: |
         支付单受理后返回 202，支付结果异步产生，客户端通过查询支付单或订单轮询结果。
         请求体可以省略。
+
+        风控：受理之前先过风控（设计文档 9a）。被拦下返回 403（`RISK_VERIFY_REQUIRED` 或 `RISK_REJECTED`）。
+        风控不可用时支付照常受理。
       parameters:
         - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/DeviceId'
       requestBody:
         required: false
         content:
@@ -390,6 +400,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RiskBlocked'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -482,9 +494,13 @@ paths:
 
         幂等：同一用户用相同的 `Idempotency-Key` 重复提交，只领到一张券，重复请求返回同一张。
         超时或者 503 之后用同一个键重试，不会多领。
+
+        风控：受理之前先过风控（设计文档 9a）。被拦下返回 403（`RISK_VERIFY_REQUIRED` 或 `RISK_REJECTED`）。
+        风控不可用时返回 503 `RISK_UNAVAILABLE`，什么都没有领，稍后用同一个键重试。
       parameters:
         - $ref: '#/components/parameters/BatchId'
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/DeviceId'
       responses:
         '200':
           description: 领到的券（或幂等重放返回上次领到的那张）
@@ -499,6 +515,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/RiskBlocked'
         '404':
           description: 批次不存在（`COUPON_BATCH_NOT_FOUND`）
           headers:
@@ -1063,6 +1081,16 @@ components:
         type: string
         minLength: 1
         maxLength: 64
+    DeviceId:
+      name: X-Device-Id
+      in: header
+      required: false
+      description: |
+        客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
+        它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
+      schema:
+        type: string
+        maxLength: 128
     OrderId:
       name: order_id
       in: path
@@ -1146,6 +1174,17 @@ components:
   responses:
     BadRequest:
       description: 请求参数非法（`INVALID_ARGUMENT`）。骑手的接口缺少或带了非法的 `X-Rider-Id`、`X-Rider-City` 也是它。
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/TraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RiskBlocked:
+      description: |
+        被风控拦下了，下游什么都没有做。`RISK_VERIFY_REQUIRED`：需要先完成一次验证再重试；
+        `RISK_REJECTED`：拒绝，重试不会变。响应不说明是哪条规则；`decision_id` 是这次决策的编号，报问题时带上它。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'
@@ -2010,4 +2049,7 @@ components:
           examples: [INSUFFICIENT_STOCK]
         message:
           description: 给人看的说明，不要依赖它的内容做判断
+          type: string
+        decision_id:
+          description: 风控决策的编号（十进制字符串）。只在被风控拦下（`RISK_VERIFY_REQUIRED`、`RISK_REJECTED`）时出现。
           type: string

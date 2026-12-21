@@ -171,19 +171,22 @@ func TestShardReadHungAnswersWithinItsOwnTimeout(t *testing.T) {
 // hotReadTimeout 必须比调用方的边车给 order 的每一个路由超时都短：主库挂住时 order 要在边车截断之前自己答出
 // 降级错误。被截断的请求算 order 的 5xx，而且 order 这一侧的熔断器数不到它（ADR-0043）。
 //
-// 这里不解析路由的结构，只取文件里所有的 timeout：集群上 deploy/cluster/mesh/order.yaml 里全是“到 order”的路由；
-// 本机 gateway、payment 的边车里还有到别的服务的路由，一起算进来只会让这个检查更严。
+// 这里不解析路由的结构。集群上 deploy/cluster/mesh/order.yaml 里全是“到 order”的路由，取文件里所有的 timeout。
+// 本机 gateway、payment 的边车里还有到别的服务的路由，只取 `cluster: to_order` 后面紧跟的那一个：
+// 原来是全部取（“只会让检查更严”），阶段 9 加了到风控的路由（0.1 秒，比 hotReadTimeout 短是有意的），不能再这么取。
 func TestHotReadTimeoutIsShorterThanRoutesToOrder(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`(?m)^\s*timeout:\s*([0-9.]+(?:ms|s))\s*(?:#.*)?$`)
-	for _, rel := range []string{
-		"deploy/cluster/mesh/order.yaml",
-		"deploy/envoy/gateway.yaml",
-		"deploy/envoy/payment.yaml",
+	all := regexp.MustCompile(`(?m)^\s*timeout:\s*([0-9.]+(?:ms|s))\s*(?:#.*)?$`)
+	// 路由里 cluster 和 timeout 之间只隔着注释行。
+	toOrder := regexp.MustCompile(`(?m)^\s*cluster:\s*to_order\s*\n(?:\s*#.*\n)*\s*timeout:\s*([0-9.]+(?:ms|s))\s*(?:#.*)?$`)
+	for rel, re := range map[string]*regexp.Regexp{
+		"deploy/cluster/mesh/order.yaml": all,
+		"deploy/envoy/gateway.yaml":      toOrder,
+		"deploy/envoy/payment.yaml":      toOrder,
 	} {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {

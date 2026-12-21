@@ -417,6 +417,9 @@ type ErrorDetail struct {
 	// Examples: INSUFFICIENT_STOCK
 	Code string `json:"code"`
 
+	// DecisionId 风控决策的编号（十进制字符串）。只在被风控拦下（`RISK_VERIFY_REQUIRED`、`RISK_REJECTED`）时出现。
+	DecisionId *string `json:"decision_id,omitempty"`
+
 	// Message 给人看的说明，不要依赖它的内容做判断
 	Message string `json:"message"`
 }
@@ -946,6 +949,9 @@ type UserCouponStatus string
 // BatchId defines model for BatchId.
 type BatchId = string
 
+// DeviceId defines model for DeviceId.
+type DeviceId = string
+
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
@@ -979,6 +985,9 @@ type NotFound = Error
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = Error
 
+// RiskBlocked defines model for RiskBlocked.
+type RiskBlocked = Error
+
 // ServiceUnavailable defines model for ServiceUnavailable.
 type ServiceUnavailable = Error
 
@@ -992,6 +1001,10 @@ type Unauthorized = Error
 type ClaimCouponParams struct {
 	// IdempotencyKey 幂等键，由客户端生成，1 到 64 个字符。
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
+	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
+	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
 }
 
 // ListCouponsParams defines parameters for ListCoupons.
@@ -1034,6 +1047,17 @@ type ListOrdersParams struct {
 type CreateOrderParams struct {
 	// IdempotencyKey 幂等键，由客户端生成，1 到 64 个字符。
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
+	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
+	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
+}
+
+// PayOrderParams defines parameters for PayOrder.
+type PayOrderParams struct {
+	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
+	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
+	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
 }
 
 // RequestRefundParams defines parameters for RequestRefund.
@@ -1118,7 +1142,7 @@ type ServerInterface interface {
 	GetDelivery(c *gin.Context, orderId OrderId)
 	// PayOrder 发起支付
 	// (POST /api/v1/orders/{order_id}/pay)
-	PayOrder(c *gin.Context, orderId OrderId)
+	PayOrder(c *gin.Context, orderId OrderId, params PayOrderParams)
 	// GetPayment 查询订单的支付单
 	// (GET /api/v1/orders/{order_id}/payment)
 	GetPayment(c *gin.Context, orderId OrderId)
@@ -1206,6 +1230,25 @@ func (siw *ServerInterfaceWrapper) ClaimCoupon(c *gin.Context) {
 	} else {
 		siw.ErrorHandler(c, fmt.Errorf("Header parameter Idempotency-Key is required, but not found"), http.StatusBadRequest)
 		return
+	}
+
+	// ------------- Optional header parameter "X-Device-Id" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Device-Id")]; found {
+		var XDeviceId DeviceId
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Device-Id, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Device-Id", valueList[0], &XDeviceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Device-Id: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XDeviceId = &XDeviceId
+
 	}
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1402,6 +1445,25 @@ func (siw *ServerInterfaceWrapper) CreateOrder(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional header parameter "X-Device-Id" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Device-Id")]; found {
+		var XDeviceId DeviceId
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Device-Id, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Device-Id", valueList[0], &XDeviceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Device-Id: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XDeviceId = &XDeviceId
+
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -1502,6 +1564,30 @@ func (siw *ServerInterfaceWrapper) PayOrder(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PayOrderParams
+
+	headers := c.Request.Header
+
+	// ------------- Optional header parameter "X-Device-Id" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Device-Id")]; found {
+		var XDeviceId DeviceId
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Device-Id, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Device-Id", valueList[0], &XDeviceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Device-Id: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XDeviceId = &XDeviceId
+
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -1509,7 +1595,7 @@ func (siw *ServerInterfaceWrapper) PayOrder(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.PayOrder(c, orderId)
+	siw.Handler.PayOrder(c, orderId, params)
 }
 
 // GetPayment operation middleware

@@ -15,6 +15,7 @@ import (
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi/oas"
 )
@@ -43,6 +44,10 @@ func (s *server) ClaimCoupon(c *gin.Context, rawBatchID oas.BatchId, params oas.
 	key := params.IdempotencyKey
 	if key == "" || len(key) > maxIdempotencyKeyLen {
 		badRequest(c, idempotencyKeyHeader+" header is required and must be 1 to "+strconv.Itoa(maxIdempotencyKeyLen)+" characters")
+		return
+	}
+	// 风控在领券之前（设计文档 9a 第 8 节）。风控答不出来时这里默认是拒绝：券是送出去的钱。
+	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_COUPON_CLAIM, BatchId: batchID}, params.XDeviceId) {
 		return
 	}
 	resp, err := client.Claim(c.Request.Context(), &couponv1.ClaimRequest{
