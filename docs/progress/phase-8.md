@@ -4,6 +4,20 @@
 
 ## 按时间的断点
 
+### 2026-12-21 约 07:30 UTC 写的（闸门内存的发现，R1、R2 登记，PR #50）
+
+**写于 2026-12-21 约 07:30 UTC。**分支 `phase-8b-redeem-faults`（从 `main` 开的），**改动都没有提交**。这次会话没有改集群上的任何东西，只读地看过。
+
+- **压测留下的键把 `redis-gate` 占到了 66%**（505 MiB / 768 MiB；告警线 70%，order 在 85% 停止受理下单）。每个领到券的人留约 204 字节：幂等键 12-22 约 07:40 UTC 前陆续过期，`coupon:gate:bought:<批次>` 两个 hash（93 MiB）没有 TTL、没有代码删。coupon 受理时不看内存水位。**清掉之前不要再打 gated 的批次**（再来一轮 C2 那么大的就过 85%）。数字和四条可选的做法在[计划文件](plan/phase-8-coupon.md)“runbook 的命令在集群上试了一遍”一段。
+- **runbook 的命令在集群上试过了**，都能用；[coupon-claim-gate.md](runbooks/coupon-claim-gate.md) 的“历史”补了两次真的响过的，[redis-gate-memory.md](runbooks/redis-gate-memory.md) 加了券的键这一条原因。
+- **核销途中断库（R1）、断 Kafka（R2）的做法和注入前的假设登记了**，在计划文件“故障实验”一项下面，**没有动，等主人看**。发压用的新场景 `test/k6/couponorder.js`（Sonnet 写、主会话读过并加了 `SETTLE_DELAY_MAX`；本机冒烟过：批次 8、每秒 10 人次 30 秒，270 人次全部领到、下单，125 笔支付、145 笔取消，`recon -pairs coupon -settle 10s` 差异 0）。
+- **MCP server 的版本号**：镜像里没有 `.git`，`version()` 取不到提交号；改成退而用 `OTEL_RESOURCE_ATTRIBUTES` 里的 `service.version`（镜像 tag）。只改了代码，agent 的镜像没有重新构建。
+- **order 的测试本机为什么慢**：查到了，见“阻塞项”第一条。
+- **定时的检查**：到期提醒（12-21 10:24 UTC 之后）还没到时间；本次会话里挂了一个 10:33 UTC 的一次性定时任务，会话关了它就没了，那时要手工看。
+- **本机**：`make down` 了。本机库里多了券的模板 3、批次 8（冒烟用）。压测的结果在 `tmp/k6/8b-*`，旧表的导出在 `tmp/8b-moved-tables/`（都不入库）。
+- **集群**：和上一个断点一样，没有动过。coupon `23e461d-p4`，`redis-gate` 的主库在 `redis-gate-1`，在响的只有 Watchdog（07:10 UTC）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。上一个断点标的“约 07:25 UTC”比实际晚（这次会话 07:05 UTC 开始时它已经写好了）。
+
 ### 2026-12-21 写的，标的是“约 07:25 UTC”（悬崖修了并验证过，PR #49 合并）
 
 **写于 2026-12-21 约 07:25 UTC。**PR #47、#48、#49 都合并了，工作区是干净的。**C1 发现的过载悬崖修了、在集群上验证了（C2），集群恢复了原状。**新的工作从 `main` 开分支。

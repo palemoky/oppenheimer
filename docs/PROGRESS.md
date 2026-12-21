@@ -14,31 +14,33 @@
 | | |
 |---|---|
 | 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过，PR #38 合并了。第三项（过期处理，[设计 8b（三）](design/8b-coupon-expiry.md)、ADR-0069）做完，PR #39 合并了，12-20 部署到了集群并验证过，第四项（用户券分片，[设计 8b（四）](design/8b-coupon-sharding.md)、ADR-0070）做完，12-20 部署到了集群并验证过，PR #42 合并了**。**8b 的抢券压测 12-20 做完**（上限每秒 200 到 330 张）。阶段 10 的必做项 12-20 做完；阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-redeem-faults`（从 `main` 开的，改动没有提交）；`main` 上 #47、#48、#49 都合并了。提交时只 add 自己的文件 |
+| 分支 | `phase-8b-redeem-faults`（PR #50，开着）；`main` 上 #47、#48、#49 都合并了。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 剩下的：核销途中断库、断 Kafka 的故障实验（做法登记了，等主人看）；闸门的内存（见“上次做到哪”）。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 的故障实验 12-21 做完了；剩下新的 coupon 镜像上集群（见“等主人定的”）。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 07:30 UTC。**分支 `phase-8b-redeem-faults`（从 `main` 开的），**改动都没有提交**。这次会话没有改集群上的任何东西，只读地看过。
+**写于 2026-12-21 约 08:50 UTC。**分支 `phase-8b-redeem-faults`，PR #50（开着，第一批提交 CI 全过；之后又加了提交）。**集群恢复了原状，新写的代码没有上集群。**
 
-- **压测留下的键把 `redis-gate` 占到了 66%**（505 MiB / 768 MiB；告警线 70%，order 在 85% 停止受理下单）。每个领到券的人留约 204 字节：幂等键 12-22 约 07:40 UTC 前陆续过期，`coupon:gate:bought:<批次>` 两个 hash（93 MiB）没有 TTL、没有代码删。coupon 受理时不看内存水位。**清掉之前不要再打 gated 的批次**（再来一轮 C2 那么大的就过 85%）。数字和四条可选的做法在[计划文件](plan/phase-8-coupon.md)“runbook 的命令在集群上试了一遍”一段。
-- **runbook 的命令在集群上试过了**，都能用；[coupon-claim-gate.md](runbooks/coupon-claim-gate.md) 的“历史”补了两次真的响过的，[redis-gate-memory.md](runbooks/redis-gate-memory.md) 加了券的键这一条原因。
-- **核销途中断库（R1）、断 Kafka（R2）的做法和注入前的假设登记了**，在计划文件“故障实验”一项下面，**没有动，等主人看**。发压用的新场景 `test/k6/couponorder.js`（Sonnet 写、主会话读过并加了 `SETTLE_DELAY_MAX`；本机冒烟过：批次 8、每秒 10 人次 30 秒，270 人次全部领到、下单，125 笔支付、145 笔取消，`recon -pairs coupon -settle 10s` 差异 0）。
-- **MCP server 的版本号**：镜像里没有 `.git`，`version()` 取不到提交号；改成退而用 `OTEL_RESOURCE_ATTRIBUTES` 里的 `service.version`（镜像 tag）。只改了代码，agent 的镜像没有重新构建。
-- **order 的测试本机为什么慢**：查到了，见“阻塞项”第一条。
+- **R1（核销途中断库）、R2（断 Kafka）做完了**，过程和逐条假设的对照在[计划文件](plan/phase-8-coupon.md)“R1、R2 做了的”。两个实验里核销和释放都在依赖恢复后一分半钟内追上，批次核对成立，手工的 `recon-daily`（08:38 到 08:45 UTC，盖住两个实验）差异 0；券没有一张停在锁定。
+- **R1 发现一个缺陷、修了**：断库 20 秒后券号的节点号租约过期，coupon 把它答成了 `Internal`（500），gateway 和 order 的边车据此把 coupon 两个副本都摘了。改成答降级错误（`Service.nextID`），有测试。**没有上集群。**
+- **R2 的一个结果要记住**：3 分钟里上万笔订单的券状态落后于订单，一条告警都没有响（`ConsumerNotConsuming` 的 `for` 是 10 分钟）。没有加规则。
+- **闸门内存的两条做了**（[ADR-0073](adr/0073-coupon-gate-memory-watermark-and-unload.md)）：coupon 受理 gated 的批次前看闸门的内存，70% 就停；批次的领取结束 1 小时后回收任务把它从闸门里卸掉（`stockgate.Unload`）。coupon、pkg 的 `make lint`、`make test` 通过。**没有上集群**；上了之后要看的写在计划文件里。
+- **`redis-gate` 现在 66%**（压测留下的键，主人定了不删、等过期）：幂等键 12-22 约 07:40 UTC 前过期，降到约 31%；两个 `bought` 的 hash 要等新镜像上集群才会被卸掉。**在那之前不要打 gated 的批次。**
+- 更早做的（PR #50 的第一批提交）：runbook 的命令在集群上试过；`couponorder` 场景；MCP server 的版本号；order 测试本机慢的原因（“阻塞项”第一条）。
+- **集群上动了的**：gateway `LOADTEST=1`、钉副本（07:40 到 08:07 UTC，已恢复）；注入的注解、两个 `NetworkChaos` 对象已去掉；多了模板 13、批次 47（direct，8 万张，领了 46806 张）、SKU 14437 到 14456、约 4.7 万笔订单；手工的 `recon-daily` 两次。镜像都没有换。08:45 UTC 在响的只有 Watchdog。
 - **定时的检查**：到期提醒（12-21 10:24 UTC 之后）还没到时间；本次会话里挂了一个 10:33 UTC 的一次性定时任务，会话关了它就没了，那时要手工看。
-- **本机**：`make down` 了。本机库里多了券的模板 3、批次 8（冒烟用）。压测的结果在 `tmp/k6/8b-*`，旧表的导出在 `tmp/8b-moved-tables/`（都不入库）。
-- **集群**：和上一个断点一样，没有动过。coupon `23e461d-p4`，`redis-gate` 的主库在 `redis-gate-1`，在响的只有 Watchdog（07:10 UTC）。
-- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。上一个断点标的“约 07:25 UTC”比实际晚（这次会话 07:05 UTC 开始时它已经写好了）。
+- **本机**：`make down` 了。本机库里多了券的模板 3、批次 8（冒烟用）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库，跑不了 `-pairs coupon`（用手工的 `recon-daily` 代替的）。
 
 ## 等主人定的
 
-1. 本机 order 测试慢怎么治（主人 12-21 问有没有比放宽刷盘更好的办法；几条办法和建议在这次会话的答复里，定了之后记到“阻塞项”第一条）。
-2. 要不要另做一轮量 gated 的批次遇到断库丢多少人（闸门的键过期、内存的两条做完之前不能打 gated 的批次）。
-3. 要不要接着查过载时 coupon 调闸门慢在哪（连接池？），以及采集器在高负载下拒收遥测；`CLAIM_MAX_QUEUE`（默认 2000）没有新的数去定它。
-4. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
+1. **新的 coupon 镜像要不要上集群**（带租约过期的修复和 ADR-0073 的两条；没有迁移，回退用 `23e461d-p4`）。上之前 PR #50 要先过 CI、合并。
+2. 本机 order 测试慢怎么治：几条办法和建议在 12-21 会话的答复里（建议先量“测试专用、数据放内存盘的 MySQL”），主人还没有回。
+3. 要不要加一条“核销的消费滞后”的告警（R2：3 分钟上万笔落后而没有告警）；要不要另做一轮量 gated 的批次遇到断库丢多少人（内存降下来、新镜像上集群之后才能做）。
+4. 要不要接着查过载时 coupon 调闸门慢在哪（连接池？），以及采集器在高负载下拒收遥测；`CLAIM_MAX_QUEUE`（默认 2000）没有新的数去定它。
+5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
@@ -53,7 +55,7 @@
 
 ## 下一步
 
-1. 等主人回“等主人定的”前三条。同意之后：R1、R2 按登记的做（建批次、SKU，gateway `LOADTEST=1`）；内存的两条由主会话写（闸门的 Lua 和受理路径）。领券第二版还剩：F2 用强杀再做一次才看得到丢写入（要问主人）。定时的检查：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。压测里没查的几条在计划文件“这一轮看到、没有查的”。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
+1. 等主人回“等主人定的”第 1 条。同意之后：等 PR #50 合并，用 `main` 的提交构建 coupon 的镜像并部署，看 `coupon_gate_unloaded_total` 和 `redis-gate` 的内存。领券第二版还剩：F2 用强杀再做一次才看得到丢写入（要问主人）。定时的检查：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。压测里没查的几条在计划文件“这一轮看到、没有查的”。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
 2. 提交前跑 `make lint test` 和 `make test-faults`（本机都要带 `GOFLAGS='-timeout=40m'`；一个模块失败后面的就不跑了，要看日志里跑到了哪）；新加 runbook 要有固定的七节（`retrieval/chunk` 的测试会查）；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon（现在是三个库）还没有跑过。
 4. 8b 其余各项（分片、压测）动工前各自细化，分片做完了，剩压测。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
@@ -74,7 +76,7 @@
 - **券的分片（12-20 13:51 UTC 起）**：`mysql-main` 上是全局库 `coupon_db`（迁移到 `00007`；模板、批次、`coupon_batch_slot`；七张 `moved_*` 旧表 12-21 删了）加分片库 `coupon_db_0`（slot 0、2、4、6）、`coupon_db_1`（slot 1、3、5、7），备份带上了这两个库；`mysql-main` 的 release 是 revision 40。下面“券”那一条里说的 `coupon_db` 的表（券、锁定记录、`outbox`）现在都在分片库里。12-20 压测多了模板 11 和批次 11、13、15、17、19、21，共约 26 万张券（用户号 2^39 起，不清）。12-20 分片的冒烟多了模板 9、批次 9（减 1 元，总量 20），88000003 一张已核销的券和一笔已支付的订单，88000004 一张可用的券和一笔取消的订单。
 - **券**：`mysql-main` 上多了 `coupon_db`（备份带上了它）；网格里多了 `coupon` 的路由、两条并发上限和访问控制 `coupon-callers`。库里有冒烟留下的模板 1、批次 1（满 100 减 20，总量 10，12-20 过期）和用户 88000001 的两张券、三笔订单，用户 88000002、88000003 各两张可用的券（验证熔断器时领的）和各一笔 14:01 UTC 下了又取消的订单；12-20 又多了模板 3、批次 3（商家 1 的店铺券，满 100 减 10，总量 100）、88000002 一笔两张券的已支付订单、88000003 三笔失败或取消的订单和三张可用的券；12-20 05:34 UTC 退款的冒烟又多了 88000003 一笔已支付、已退完的订单（两张退款单），它的三张券都可用；SKU 1002 一共卖出 5 件。`coupon_db` 的迁移到 `00004`（`user_coupon.remind_at`、`outbox` 表；Kafka 里多了 topic `coupon.events`）；12-20 09:23 UTC 过期的冒烟又多了模板 5、7 和批次 5、7，88000003 多两张券（一张 `EXPIRED`，一张 12-22 10:23 UTC 到期、等提醒）。别的库的迁移：`payment_db` 到 `00004`、两个订单库到 `00008`（退款的表和 `payments.refunded_amount`），订单表和冷库多了 `coupons` 列。回退：gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
 - **位置服务（阶段 10，12-20 上的集群；没有重新核对，照阶段 10 的断点写的）**：location `0a657dd-p4`（两个副本，带 `ORDER_EVENTS_CONCURRENCY`；退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（压测灌的 10 万家门店、5 万名骑手，没有骑手被占）；命名空间 `redis` 多 `redis-geo`（在 `k3s-server`）；网格里多 location 的路由、并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；`strimzi-cluster-operator` 在 `k3s-server` 上。
-- **SKU 下次从 14347 起**（14326 到 14346 是阶段 10 用的，14286 到 14325 是留出集用的，13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的，14266 到 14285 是验证 `s006` 用的）。gateway 两个副本的重启次数是 2 和 1（12-18 验证 `s006` 时被 OOM 杀的，计划内）。
+- **SKU 下次从 14457 起**（14437 到 14456 是 R1、R2 用的，14326 到 14436 是阶段 10 用的，14286 到 14325 是留出集用的，13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的，14266 到 14285 是验证 `s006` 用的）。gateway 两个副本的重启次数是 2 和 1（12-18 验证 `s006` 时被 OOM 杀的，计划内）。
 - Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
 - Tempo（`tempo-0`）：块列表 12-07 修好了（约 02:30 UTC 看的：块数从 1694 降到 52，轮询没有再出错）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
 - `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
