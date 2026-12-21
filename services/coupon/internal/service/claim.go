@@ -79,6 +79,12 @@ func (s *Service) claim(ctx context.Context, userID, batchID int64, key string) 
 		return c, t, false, errors.New("coupon batch refers to a missing template")
 	}
 
+	if b.Gated {
+		// 第二版：闸门放行、按批落库（gated.go）。claimed 留给落库的时候记：这里返回的券可能还没有写进库里。
+		c, t, err = s.claimGated(ctx, b, t, userID, key)
+		return c, t, false, err
+	}
+
 	slot := s.store.SlotOfUser(userID)
 	sb := slotBatch{batchID: batchID, slot: slot}
 

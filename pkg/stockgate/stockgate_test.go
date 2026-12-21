@@ -1384,3 +1384,66 @@ func TestHoldQueueLimitPerQueueConcurrent(t *testing.T) {
 		t.Fatalf("gate:holds has %d (%v), want 0", n, err)
 	}
 }
+
+// Reject 按原因少还一样（见它的说明）：正本说没有货的，数量不加回、已购数量减回去；
+// 正本说到限购的，数量加回、已购数量不减。两种都删幂等键，重复调用只有第一次生效。
+func TestRejectKeepsTheSideThatWasWrong(t *testing.T) {
+	e := newEnv(t)
+	e.load(1, 10, 1)
+
+	e.holdAs(7, 100, "k", "h", item(1, 1))
+	if ok := must[bool](t)(e.gate.Reject(t.Context(), 7, stockgate.RejectNoStock)); !ok {
+		t.Fatal("reject reported false")
+	}
+	e.assertStock(1, 9, 0)
+	if ok := must[bool](t)(e.gate.Reject(t.Context(), 7, stockgate.RejectNoStock)); ok {
+		t.Fatal("second reject reported true")
+	}
+	// 同一个用户、同一个键再来：是一次全新的受理，没有被限购挡住。
+	if res := e.holdAs(8, 100, "k", "h", item(1, 1)); res.Outcome != stockgate.Held || res.OrderID != 8 {
+		t.Fatalf("after reject for stock = %+v, want a fresh Held", res)
+	}
+
+	must[bool](t)(e.gate.Reject(t.Context(), 8, stockgate.RejectUserLimit))
+	e.assertStock(1, 9, 0)
+	if res := e.holdAs(9, 100, "k", "h", item(1, 1)); res.Outcome != stockgate.LimitExceeded {
+		t.Fatalf("after reject for user limit = %+v, want LimitExceeded", res)
+	}
+	if res := e.holdAs(10, 200, "k", "h", item(1, 1)); res.Outcome != stockgate.Held {
+		t.Fatalf("another user = %+v, want Held", res)
+	}
+	if _, err := e.gate.Reject(t.Context(), 10, 0); err == nil {
+		t.Fatal("reject with an unknown reason did not fail")
+	}
+}
+
+func TestIdempotencyLookup(t *testing.T) {
+	e := newEnv(t)
+	e.load(1, 10, 0)
+	if _, _, found := must3(t)(e.gate.Idempotency(t.Context(), 100, "k", []byte("h"))); found {
+		t.Fatal("found a key that was never used")
+	}
+	e.holdAs(7, 100, "k", "h", item(1, 1))
+	id, same, found := must3(t)(e.gate.Idempotency(t.Context(), 100, "k", []byte("h")))
+	if !found || !same || id != 7 {
+		t.Fatalf("lookup = %d, %v, %v", id, same, found)
+	}
+	if _, same, found := must3(t)(e.gate.Idempotency(t.Context(), 100, "k", []byte("other"))); !found || same {
+		t.Fatalf("lookup with another hash: same = %v, found = %v", same, found)
+	}
+	e.assertStock(1, 9, 1) // 只读，不扣
+	must[bool](t)(e.gate.Abort(t.Context(), 7))
+	if _, _, found := must3(t)(e.gate.Idempotency(t.Context(), 100, "k", []byte("h"))); found {
+		t.Fatal("found the key of an aborted hold")
+	}
+}
+
+func must3(t *testing.T) func(int64, bool, bool, error) (int64, bool, bool) {
+	return func(id int64, same, found bool, err error) (int64, bool, bool) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, same, found
+	}
+}

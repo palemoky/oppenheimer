@@ -548,9 +548,9 @@ spec:
         # order.close.delay 不看：它的“积压”是还没到期的延迟关单消息，是机制本身。指标来自 Kafka Exporter，按组名限定这一套。
         - alert: ConsumerNotConsuming
           expr: |
-            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|location\\.order-events|orderindex\\.cdc-orders"}) > 0
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|location\\.order-events|orderindex\\.cdc-orders"}) > 0
             and
-            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|location\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
+            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|location\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
           for: 10m
           labels:
             severity: warning
@@ -638,6 +638,49 @@ spec:
             summary: "{{ $labels.service_name }} 的过期任务 10 分钟里没有在分片库 {{ $labels.db }} 上做完过一遍，别的库在正常做"
             description: "这个分片库的互斥锁多半被一个卡住的连接占着（过期任务和到期提醒共用这把锁）。不影响下单和用券（券能不能用是读的时候按有效期判断的），但这个库里到期的券不会被标成已过期，这个库的用户也收不到到期提醒。在这个库上查 IS_USED_LOCK('coupon-expirer:<库名>')。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-expire.md
+        # coupon 领券第二版（8b（五），ADR-0072）。gated 批次的领券在闸门放行、消息发出去之后就答 200，落库是异步的：
+        # 用户拿到过 200 而最后没有券，就是丢了一张。平时一次都不该有，所以 critical、没有 for。
+        # 计数器第一次出现时从 0 跳到 N，increase 看不到这一跳，所以和 InventoryOversellDetected 一样补一条“10 分钟前还不存在”的。
+        - alert: CouponClaimLost
+          expr: |
+            sum by (service_name, reason) (increase(coupon_claim_lost_total{k8s_namespace_name="oppenheimer"}[10m])) > 0
+            or
+            sum by (service_name, reason) (coupon_claim_lost_total{k8s_namespace_name="oppenheimer"} unless coupon_claim_lost_total{k8s_namespace_name="oppenheimer"} offset 10m) > 0
+          labels:
+            severity: critical
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "最近 10 分钟有 {{ $value | humanize }} 次领券已经答了 200 而最后没有券（原因 {{ $labels.reason }}）"
+            description: "闸门放行、用户得到过 200，落库时没有给出券。按 reason：hold_gone 是落库时闸门里的占用已经不在了，被回收任务还掉（消息排队超过宽限期）或者 redis-gate 丢了数据（主从切换）；no_stock、user_limit、duplicate_key 是库拒掉了闸门放行的那一张，多半是 Redis 丢过数据之后闸门多放了，库是最后一道，会自己收敛，不要手工改 Redis 里的数。先看 coupon_gate_reaped_total 有没有涨、redis-gate 有没有切换。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
+        # 从闸门放行到券写进库里的时间。15 秒是回收宽限期（CLAIM_REAP_GRACE，1 分钟）和背压等待上限（CLAIM_MAX_WAIT，30 秒）里
+        # 较小的那个的一半：落库延迟到 15 秒，说明队尾的消息离被回收（那就是 CouponClaimLost 的 hold_gone）已经不远。
+        # 阈值是拟的，等第二版的压测量到真实的落库延迟之后再定。平时没有 gated 批次的流量，没有观测值，这一条不响。
+        - alert: CouponLandingSlow
+          expr: |
+            histogram_quantile(0.99, sum by (le, service_name) (rate(coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer"}[5m]))) > 15
+          for: 2m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "{{ $labels.service_name }} 的领券落库延迟 p99 是 {{ $value | humanizeDuration }}"
+            description: "从闸门放行到券写进库里要等很久。再慢下去排队的消息会超过回收宽限期（1 分钟）被还掉，用户拿到过 200 而没有券（CouponClaimLost 的 hold_gone）。看 coupon.claims 的消费者滞后、每批的条数（coupon_land_batch_size）、分片库的写入压力。阈值是拟的，压测之后再定。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
+        # 闸门里“已认领”的占用：落库的事务提交之后占用才被结清（Settle 或 Reject）。平时接近 0；持续大于 0 说明有占用被认领了
+        # 而没有人结清：多半是落库的消息进了死信（数据不对、重试也不会成功），或者提交之后结清一直失败。
+        # 回收任务只还未认领的占用，不会动它，10 分钟没结束的它会在日志里报 ERROR；这里 15 分钟才响，让落库的重试先走完。
+        - alert: CouponGateHoldsStuck
+          expr: |
+            max by (service_name) (coupon_gate_claimed_holds{k8s_namespace_name="oppenheimer"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "{{ $labels.service_name }} 的闸门里有 {{ $value | humanize }} 个占用已认领 15 分钟还没有结清"
+            description: "有占用被认领了而没有结清。多半是落库的消息进了死信（ConsumerDeadLettered 也会响），或者事务提交之后的结清一直失败。回收任务不会动已认领的占用，要人工核对：这些券在不在库里（见 runbook）。不要直接改 Redis 里的数。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
         # 支付单从创建到出结果的时间。模拟的支付渠道是秒级的；p99 到 60 秒说明处理支付单的进程跟不上（round-1）。
         # 支付的时限是 15 分钟，到了时限订单会被关掉。
         - alert: PaymentResultSlow

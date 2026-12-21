@@ -84,6 +84,19 @@ snapshot() { # 窗口秒数 [往回偏移的秒数，默认 35]
   section "领到的券（每秒）" "sum(rate(coupon_claimed_total{$ns}$R))"
   section "领券被拒（每秒），按原因" "sum by (reason) (rate(coupon_claim_rejections_total{$ns}$R)) > 0"
   section "向全局库要到配额的次数（每秒；改的是全局库的批次行）" "sum(rate(coupon_quota_grants_total{$ns}$R))"
+  # 领券第二版（gated 的批次，设计文档 8b（五））。“领到的券”在第二版里是落库的速率，放行的是下面这一条。
+  section "闸门放行的领券（每秒）" "sum(rate(coupon_claim_admitted_total{$ns}$R))"
+  section "领券被背压拒绝（每秒），按规则" "sum by (rule) (rate(coupon_claim_backlogged_total{$ns}$R)) > 0"
+  section "放行了最后没有券（这一段的个数），按原因" "sum by (reason) (increase(coupon_claim_lost_total{$ns}$R)) > 0"
+  for q in 0.5 0.99; do
+    section "领券落库延迟 p${q}（秒，放行到写进库）" \
+      "histogram_quantile($q, sum by (le) (rate(coupon_land_delay_seconds_bucket{$ns}$R)))"
+    section "领券落库每批的条数 p${q}" \
+      "histogram_quantile($q, sum by (le) (rate(coupon_land_batch_size_bucket{$ns}$R)))"
+  done
+  section "领券的闸门里未认领、已认领的占用（这一段的最大值）" \
+    "max(max_over_time(coupon_gate_unclaimed_holds{$ns}$R)) or max(max_over_time(coupon_gate_claimed_holds{$ns}$R))"
+  section "回收任务还掉的占用（这一段的个数）" "sum(increase(coupon_gate_reaped_total{$ns}$R))"
   section "订单读（每秒），按方式和来源" "sum by (mode,source,partial) (rate(order_reads_total{$ns}$R)) > 0"
   section "限流的判定（每秒）" "sum by (rule,outcome) (rate(gateway_ratelimit_decisions_total{$ns}$R)) > 0"
   section "舱壁拒绝（每秒）" "sum by (name) (rate(order_bulkhead_rejected_total{$ns}$R)) > 0"

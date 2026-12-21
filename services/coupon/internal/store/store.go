@@ -100,6 +100,8 @@ type Batch struct {
 	PerUserLimit int32
 	ClaimFrom    time.Time
 	ClaimUntil   time.Time
+	// Gated 为真时这个批次走领券第二版（闸门放行、按批落库，设计文档 8b（五），ADR-0072）。建好之后不变。
+	Gated bool
 }
 
 // UserCoupon 是 user_coupon 的一行。
@@ -290,8 +292,8 @@ func (s *Store) GetTemplate(ctx context.Context, id int64) (t Template, found bo
 // CreateBatch 插入一个批次，返回它的 ID。
 func (s *Store) CreateBatch(ctx context.Context, b Batch) (int64, error) {
 	res, err := s.global.ExecContext(ctx, `
-		INSERT INTO coupon_batch (template_id, total, per_user_limit, claim_from, claim_until) VALUES (?, ?, ?, ?, ?)`,
-		b.TemplateID, b.Total, b.PerUserLimit, b.ClaimFrom, b.ClaimUntil)
+		INSERT INTO coupon_batch (template_id, total, per_user_limit, claim_from, claim_until, claim_mode) VALUES (?, ?, ?, ?, ?, ?)`,
+		b.TemplateID, b.Total, b.PerUserLimit, b.ClaimFrom, b.ClaimUntil, b.Gated)
 	if err != nil {
 		return 0, fmt.Errorf("insert coupon batch: %w", err)
 	}
@@ -305,9 +307,9 @@ func (s *Store) CreateBatch(ctx context.Context, b Batch) (int64, error) {
 // GetBatch 读一个批次。不存在时 found 为 false。
 func (s *Store) GetBatch(ctx context.Context, id int64) (b Batch, found bool, err error) {
 	err = s.global.QueryRowContext(ctx, `
-		SELECT batch_id, template_id, total, allocated, per_user_limit, claim_from, claim_until
+		SELECT batch_id, template_id, total, allocated, per_user_limit, claim_from, claim_until, claim_mode
 		  FROM coupon_batch WHERE batch_id = ?`, id,
-	).Scan(&b.ID, &b.TemplateID, &b.Total, &b.Allocated, &b.PerUserLimit, &b.ClaimFrom, &b.ClaimUntil)
+	).Scan(&b.ID, &b.TemplateID, &b.Total, &b.Allocated, &b.PerUserLimit, &b.ClaimFrom, &b.ClaimUntil, &b.Gated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Batch{}, false, nil
 	}
@@ -596,6 +598,54 @@ func (t *Tx) IncUserClaim(ctx context.Context, userID, batchID int64, limit int3
 func (t *Tx) IncSlotClaimed(ctx context.Context, batchID int64) (ok bool, err error) {
 	return t.updateOne(ctx, fmt.Sprintf("increase claimed of batch %d in slot %d", batchID, t.slot),
 		`UPDATE `+t.tb.quota+` SET claimed = claimed + 1 WHERE batch_id = ? AND claimed < quota`, batchID)
+}
+
+// SlotQuotaForUpdate 锁住这个 slot 在这个批次里的配额行，读出配额和已领数。还没分到过（没有这一行）时 found 为 false。
+//
+// 只给按批落库用（LandClaims 的调用方，设计文档 8b（五）第 3 节）：它在事务开头就拿这把锁，拿到提交，
+// 同一个 slot 上别的落库事务（再平衡时短暂重叠的另一个消费者）在这里排队。领券第一版不能这样做：那边每张券一个事务，
+// 先拿这把锁等于让同一个 slot 的事务从头排到尾（它把这一行放在最后，见 Claim 的说明）。
+// 两条路不会在同一行上碰见：一个批次只有一种领法。
+func (t *Tx) SlotQuotaForUpdate(ctx context.Context, batchID int64) (q SlotQuota, found bool, err error) {
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	err = t.tx.QueryRowContext(ctx, `SELECT quota, claimed FROM `+t.tb.quota+` WHERE batch_id = ? FOR UPDATE`, batchID).
+		Scan(&q.Quota, &q.Claimed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SlotQuota{}, false, nil
+	}
+	if err != nil {
+		return SlotQuota{}, false, fmt.Errorf("lock quota of batch %d in slot %d: %w", batchID, t.slot, err)
+	}
+	return q, true, nil
+}
+
+// RaiseSlotQuota 在事务里把这个 slot 在这个批次里的配额提到 quota（全局库里记的累计值），已经不小于它时不变。
+// 和 Store.RaiseQuota 是同一条语句，只是在落库的事务里做：配额和用掉它的那些券一起提交。
+func (t *Tx) RaiseSlotQuota(ctx context.Context, batchID, quota int64) error {
+	//nolint:gosec // 表名只来自 sharding.Table，不含外部输入
+	if _, err := t.tx.ExecContext(ctx, `
+		INSERT INTO `+t.tb.quota+` (batch_id, quota) VALUES (?, ?)
+		ON DUPLICATE KEY UPDATE quota = GREATEST(quota, ?)`, batchID, quota, quota); err != nil {
+		return fmt.Errorf("raise quota of batch %d in slot %d: %w", batchID, t.slot, err)
+	}
+	return nil
+}
+
+// DecUserClaim 把这个用户在这个批次里的已领数减一。只给落库的事务撤销它自己在同一个事务里加的那一次用
+// （加了之后才知道配额不够）。减不动（已经是 0）时 ok 为 false。
+func (t *Tx) DecUserClaim(ctx context.Context, userID, batchID int64) (ok bool, err error) {
+	return t.updateOne(ctx, fmt.Sprintf("decrease claim count of user %d in batch %d", userID, batchID), `
+		UPDATE `+t.tb.userClaim+` SET claimed = claimed - 1 WHERE user_id = ? AND batch_id = ? AND claimed > 0`, userID, batchID)
+}
+
+// AddSlotClaimed 把这个 slot 在这个批次里的已领数加 n，前提是加完不超过配额。超过时 ok 为 false，什么都不改。
+// n 不是正数时返回错误。
+func (t *Tx) AddSlotClaimed(ctx context.Context, batchID, n int64) (ok bool, err error) {
+	if n <= 0 {
+		return false, fmt.Errorf("add claimed of batch %d in slot %d: n is %d", batchID, t.slot, n)
+	}
+	return t.updateOne(ctx, fmt.Sprintf("add %d to claimed of batch %d in slot %d", n, batchID, t.slot),
+		`UPDATE `+t.tb.quota+` SET claimed = claimed + ? WHERE batch_id = ? AND claimed + ? <= quota`, n, batchID, n)
 }
 
 // InsertUserCoupon 插入一张券。撞上领取的幂等键（同一用户、同一个键已经领过）时 inserted 为 false。
@@ -1157,6 +1207,21 @@ func GrantSize(remaining int64, slots int, limit int64) int64 {
 // 全局已经分完时什么都不改，但仍然返回这个 slot 的累计配额：上一次分配在“全局提交之后、带到分片库之前”崩溃的话，
 // 调用方照样拿着它去 RaiseQuota，把少的那一份补上。
 func (s *Store) GrantQuota(ctx context.Context, batchID int64, slot int, limit int64) (g Grant, found bool, err error) {
+	return s.grant(ctx, batchID, slot, func(remaining, _ int64) int64 { return GrantSize(remaining, s.router.Slots(), limit) })
+}
+
+// GrantUpTo 让 slot 在这个批次里的累计配额至少是 target：不够的从批次里分，全局剩下的不够时有多少给多少
+// （这时返回的 Quota 小于 target）；已经够了什么都不分。其余同 GrantQuota。
+//
+// 给闸门放行的批次落库用（设计文档 8b（五）的 4.2）：闸门放进来的正好是总量那么多人，他们落在哪个 slot 是随机的，
+// 按份给的话尾声时一个 slot 手里剩着没人领的配额，另一个 slot 已经被告知领到的人却要不到。所以要多少给多少。
+// 带的是目标的累计值而不是“再要 n 张”：同一批重做（事务回滚、消息重新投递）时目标是同一个数，不会再分一次。
+func (s *Store) GrantUpTo(ctx context.Context, batchID int64, slot int, target int64) (g Grant, found bool, err error) {
+	return s.grant(ctx, batchID, slot, func(remaining, quota int64) int64 { return max(min(target-quota, remaining), 0) })
+}
+
+// grant 是 GrantQuota、GrantUpTo 共用的那个事务；size 由全局还没分出去的张数和这个 slot 已有的累计配额算出这一次分多少。
+func (s *Store) grant(ctx context.Context, batchID int64, slot int, size func(remaining, quota int64) int64) (g Grant, found bool, err error) {
 	if slot < 0 || slot >= s.router.Slots() {
 		return Grant{}, false, fmt.Errorf("grant quota: slot %d out of range", slot)
 	}
@@ -1172,7 +1237,12 @@ func (s *Store) GrantQuota(ctx context.Context, batchID int64, slot int, limit i
 			return fmt.Errorf("lock coupon batch %d: %w", batchID, err)
 		}
 		found = true
-		n := GrantSize(total-allocated, s.router.Slots(), limit)
+		var quota int64
+		err = tx.QueryRowContext(ctx, `SELECT quota FROM coupon_batch_slot WHERE batch_id = ? AND slot = ?`, batchID, slot).Scan(&quota)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("select quota of coupon batch %d in slot %d: %w", batchID, slot, err)
+		}
+		n := size(total-allocated, quota)
 		if n > 0 {
 			// 条件再写一遍：上面是在行锁下面读的，这里不会不成立；写上是为了哪天有人改了上面的读法时它还挡得住。
 			res, err := tx.ExecContext(ctx,
@@ -1193,12 +1263,7 @@ func (s *Store) GrantQuota(ctx context.Context, batchID int64, slot int, limit i
 				return fmt.Errorf("grant %d of coupon batch %d to slot %d: %w", n, batchID, slot, err)
 			}
 		}
-		var quota int64
-		err = tx.QueryRowContext(ctx, `SELECT quota FROM coupon_batch_slot WHERE batch_id = ? AND slot = ?`, batchID, slot).Scan(&quota)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("select quota of coupon batch %d in slot %d: %w", batchID, slot, err)
-		}
-		g = Grant{Granted: n, Quota: quota, Remaining: total - allocated - n}
+		g = Grant{Granted: n, Quota: quota + n, Remaining: total - allocated - n}
 		return nil
 	})
 	if err != nil {
@@ -1247,6 +1312,54 @@ func (s *Store) GetSlotQuota(ctx context.Context, slot int, batchID int64) (q Sl
 		return SlotQuota{}, false, fmt.Errorf("select quota of batch %d in slot %d: %w", batchID, slot, err)
 	}
 	return q, true, nil
+}
+
+// ClaimedOfBatch 把一个批次在所有 slot 里的已领数加起来（各 slot 的 batch_quota 行，不数券）。
+// 是明确豁免的全分片读取：只在闸门装载一个批次时用一次（设计文档 8b（五）第 5 节）。各 slot 不是同一时刻读的，
+// 读的过程中落库的券可能算进去也可能没算进去。
+func (s *Store) ClaimedOfBatch(ctx context.Context, batchID int64) (int64, error) {
+	var total int64
+	for slot := range s.router.Slots() {
+		q, _, err := s.GetSlotQuota(ctx, slot, batchID)
+		if err != nil {
+			return 0, err
+		}
+		total += q.Claimed
+	}
+	return total, nil
+}
+
+// ExistingCoupons 返回 ids 里已经在这个 slot 的券表里的那些券号。ids 都要属于这个 slot（调用方保证）。
+//
+// 按批落库在要配额之前用它数出“这一批里真正要新写的有几张”（设计文档 8b（五）的 4.2）：
+// 重复投递的一批里大多数券已经在库里了，按消息的条数去要配额会多要，多出来的留在这个 slot 上没人领。
+func (s *Store) ExistingCoupons(ctx context.Context, slot int, ids []int64) (map[int64]struct{}, error) {
+	out := make(map[int64]struct{}, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	db, tb := s.shard(slot)
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	//nolint:gosec // 表名只来自 sharding.Table，占位符的个数来自 len(ids)
+	rows, err := db.QueryContext(ctx, `SELECT user_coupon_id FROM `+tb.userCoupon+` WHERE user_coupon_id IN (`+placeholders(len(ids))+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select existing coupons in slot %d: %w", slot, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan existing coupon: %w", err)
+		}
+		out[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("select existing coupons in slot %d: %w", slot, err)
+	}
+	return out, nil
 }
 
 // GlobalSlotQuota 读全局库里记的一个 slot 在一个批次里的累计配额，没有分过时是 0。给测试和对账用。

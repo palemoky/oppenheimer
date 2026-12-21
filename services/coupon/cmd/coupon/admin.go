@@ -236,6 +236,7 @@ func parseBatch(args []string) (func(now time.Time) (store.Batch, error), error)
 		perUser  = fs.Int("per-user", 1, "how many one user may claim")
 		from     = fs.String("claim-from", "", "start of the claim window, RFC 3339 (default: now)")
 		until    = fs.String("claim-until", "", "end of the claim window (exclusive), RFC 3339 (default: 24h after the start)")
+		gated    = fs.Bool("gated", false, "claim through the Redis gate and land in batches (claim v2) instead of one transaction per claim")
 	)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -256,6 +257,7 @@ func parseBatch(args []string) (func(now time.Time) (store.Batch, error), error)
 			TemplateID: *template, Total: *total,
 			PerUserLimit: int32(*perUser), //nolint:gosec // 上面限制在 1 到 1000
 			ClaimFrom:    now,
+			Gated:        *gated,
 		}
 		var err error
 		if *from != "" {

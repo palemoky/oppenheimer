@@ -29,6 +29,9 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/outbox"
+	"github.com/palemoky/oppenheimer/pkg/redisx"
+	"github.com/palemoky/oppenheimer/pkg/sharding"
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/pkg/worker"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/service"
 )
@@ -64,7 +67,30 @@ type config struct {
 	expireInterval time.Duration
 	// drainDelay 是收到退出信号后摘流的等待，见 app.Options.DrainDelay。
 	drainDelay time.Duration
+
+	// 领券第二版（设计文档 8b（五），ADR-0072）。闸门在 redisAddr 的 Redis 上，键的前缀是 redisPrefix 加 "coupon:"
+	// （集群上和 order 的库存闸门共用 redis-gate，靠前缀分开）。Redis 是可选的依赖：连不上时进程照样起来，
+	// gated 的批次答“暂时不可用”，direct 的批次和其他接口不受影响。
+	redisAddr   string
+	redisPrefix string
+	// backlog 是受理的背压，按 slot 计数；reaper 是回收任务的配置；landMaxBatch 是落库一个事务最多多少条消息。
+	backlog      stockgate.BacklogLimit
+	reaper       service.GateReaperConfig
+	landMaxBatch int
 }
+
+// 领券第二版的默认值。
+const (
+	// defaultClaimMaxQueue 是 CLAIM_MAX_QUEUE 的默认值：一个 slot 上等着落库的领券数上限。
+	// 应取“一个 slot 的落库吞吐 × 允许的等待”。落库吞吐还没有在集群上量过，先按每秒 400 张、等 5 秒取；压测之后再定。
+	defaultClaimMaxQueue = 2000
+	// defaultClaimMaxStale 是 CLAIM_MAX_STALE 的默认值：一个 slot 上允许排队超过 CLAIM_MAX_WAIT 的占用个数
+	// （零星的孤儿），也是落库没有动静时放进来探路的个数。
+	defaultClaimMaxStale = 16
+	// defaultLandMaxBatch 是 CLAIM_LAND_MAX_BATCH 的默认值。一条消息在事务里是四五条语句，
+	// 200 条是八九百次往返，本机库上几百毫秒；再大事务拿着配额行和用户计数行的锁的时间也跟着长。
+	defaultLandMaxBatch = 200
+)
 
 func loadConfig() (config, error) {
 	cfg := config{
@@ -79,6 +105,8 @@ func loadConfig() (config, error) {
 		workerID:         idgen.Leased,
 		eventConcurrency: defaultEventConcurrency,
 		expireInterval:   time.Minute,
+		redisAddr:        cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
+		redisPrefix:      os.Getenv("REDIS_PREFIX") + "coupon:",
 	}
 	// 没设 WORKER_ID 就从 coupon 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
 	// 券号和订单号、支付单号是各自独立的号段，节点号只要在 coupon 的实例之间不重复。
@@ -118,7 +146,69 @@ func loadConfig() (config, error) {
 		return config{}, err
 	}
 	cfg.drainDelay = d
+	if err := loadGateConfig(&cfg); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+// loadGateConfig 读领券第二版的配置。
+func loadGateConfig(cfg *config) (err error) {
+	if cfg.reaper.Grace, err = envDuration("CLAIM_REAP_GRACE", service.DefaultGateReapGrace); err != nil {
+		return err
+	}
+	if cfg.reaper.Interval, err = envDuration("CLAIM_REAP_INTERVAL", service.DefaultGateReapInterval); err != nil {
+		return err
+	}
+	if cfg.backlog.MaxQueue, err = envInt("CLAIM_MAX_QUEUE", defaultClaimMaxQueue); err != nil {
+		return err
+	}
+	if cfg.backlog.MaxStale, err = envInt("CLAIM_MAX_STALE", defaultClaimMaxStale); err != nil {
+		return err
+	}
+	// 允许的等待默认是宽限期的一半：排队超过宽限期的占用会被回收，那个用户得到过 200、券却没有了。
+	if cfg.backlog.MaxWait, err = envDuration("CLAIM_MAX_WAIT", cfg.reaper.Grace/2); err != nil {
+		return err
+	}
+	if cfg.backlog.MaxWait >= cfg.reaper.Grace {
+		return fmt.Errorf("CLAIM_MAX_WAIT (%s) must be shorter than CLAIM_REAP_GRACE (%s)", cfg.backlog.MaxWait, cfg.reaper.Grace)
+	}
+	cfg.backlog.IndexHorizon = 2*cfg.reaper.Grace + cfg.reaper.Interval
+	n, err := envInt("CLAIM_LAND_MAX_BATCH", defaultLandMaxBatch)
+	if err != nil {
+		return err
+	}
+	if n > 5000 {
+		return errors.New("CLAIM_LAND_MAX_BATCH must not exceed 5000")
+	}
+	cfg.landMaxBatch = int(n)
+	return nil
+}
+
+// envInt 读一个正整数的环境变量，没设时用 def。
+func envInt(key string, def int64) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s: want a positive integer, got %q", key, v)
+	}
+	return n, nil
+}
+
+// envDuration 读一个正的时长的环境变量，没设时用 def。
+func envDuration(key string, def time.Duration) (time.Duration, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s: want a positive duration, got %q", key, v)
+	}
+	return d, nil
 }
 
 // splitList 按逗号切分并去掉空白和空项。
@@ -204,17 +294,41 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		}
 	}
 
+	// 降级开关（pkg/degrade）。能关的是后台任务和领券第二版的受理；请求路径上别的功能没有“关掉还能答”的做法。
+	switches := degrade.New(serviceName, logger)
+
+	// 领券第二版的闸门（设计文档 8b（五））。Redis 此刻连不上也照样起来（redisx.OpenLazy）。
+	rctx, cancelRedis := context.WithTimeout(ctx, 5*time.Second)
+	rdb, err := redisx.OpenLazy(rctx, redisx.Config{Addr: cfg.redisAddr}, logger)
+	cancelRedis()
+	if err != nil {
+		return fmt.Errorf("open redis: %w", err)
+	}
+	defer func() { _ = rdb.Close() }()
+	gateSwitch := switches.Switch("coupon_gate",
+		"领券第二版的受理：关掉之后 gated 的批次答“暂时不可用”，已经放行的照常落库；direct 的批次不受影响")
+
 	svc := service.New(dbs.store, ids, logger,
 		service.WithGrantLimit(cfg.grantLimit),
-		service.WithReminders(eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), func(db int) { relays[db].Kick() }))
+		service.WithReminders(eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), func(db int) { relays[db].Kick() }),
+		service.WithGate(stockgate.New(rdb, cfg.redisPrefix), producer, service.GateConfig{
+			Topic: eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponClaims), Backlog: cfg.backlog, Off: gateSwitch.Off,
+		}))
 
 	consumer, err := newOrderEventConsumer(ctx, logger, cfg, svc)
 	if err != nil {
 		return err
 	}
+	lander, err := newClaimConsumer(ctx, logger, cfg, svc)
+	if err != nil {
+		return err
+	}
+	// 回收任务不加互斥：几个副本同时回收是安全的（每笔占用的归还在 Redis 里原子执行，只有第一次生效）。
+	reaper, err := service.NewGateReaper(svc, cfg.reaper)
+	if err != nil {
+		return err
+	}
 
-	// 降级开关（pkg/degrade）。coupon 只有后台任务可以关：请求路径上的功能没有“关掉还能答”的做法。
-	switches := degrade.New(serviceName, logger)
 	expirer, err := newExpirer(logger, cfg, svc, switches)
 	if err != nil {
 		return err
@@ -250,11 +364,12 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	// 再 gRPC、HTTP、本地消息表的中继（后台任务停了之后再发一轮，把刚写的提醒带走），
 	// 再 gRPC、HTTP，最后是节点号的租约（发号的组件都停了才让出）和调试端口。
 	// MySQL 的连接在所有组件都停了之后才关（见上面的 defer）。
-	components := make([]app.Component, 0, len(relays)+5)
+	components := make([]app.Component, 0, len(relays)+7)
 	for _, r := range relays {
 		components = append(components, r)
 	}
-	components = append(components, httpServer, grpcServer, consumer, expirer)
+	// 落库的消费者排在 gRPC 之前（后停）：受理停了之后它还在把已经放行的写进库里。
+	components = append(components, lander, httpServer, grpcServer, consumer, expirer, reaper)
 	if idLease != nil {
 		components = append([]app.Component{idLease}, components...)
 	}
@@ -293,6 +408,47 @@ func newExpirer(logger *slog.Logger, cfg config, svc *service.Service, switches 
 		}
 		return errors.Join(errs...)
 	})
+}
+
+// newClaimConsumer 建 coupon.claims 的批消费者（领券第二版的落库，service.HandleClaims）。
+//
+// coupon.claims 的分区数等于券的 slot 数：受理时按用户的 slot 指定分区，一个分区的一批因此都在同一个 slot、同一个库里，
+// 一批一个事务。分区数建好之后不能随便改：改了之后一批会跨 slot（落库仍然正确，只是一批拆成几个事务）。
+//
+// 重试不设上限的理由同 order.events 的消费者：库或者 Redis 坏了，后面的每一条都会同样失败，挪走没有用，
+// 而一条被放弃的消息就是一个得到过 200 却没有券的人。死信只收数据本身不对的。
+func newClaimConsumer(ctx context.Context, logger *slog.Logger, cfg config, svc *service.Service) (*kafkax.Consumer, error) {
+	ctx, cancel := context.WithTimeout(ctx, kafkaSetupTimeout)
+	defer cancel()
+
+	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
+	topic := eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponClaims)
+	admin, err := kafkax.NewClient(ctx, kcfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect kafka: %w", err)
+	}
+	defer admin.Close()
+	err = kafkax.EnsureTopics(ctx, admin,
+		kafkax.TopicSpec{Name: topic, Partitions: sharding.CouponSlots},
+		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("ensure topics: %w", err)
+	}
+	consumer, err := kafkax.NewBatchConsumer(ctx, kafkax.BatchConsumerConfig{
+		Config:      kcfg,
+		Group:       eventx.Group(cfg.kafkaPrefix, eventx.GroupCouponClaims),
+		Topics:      []string{topic},
+		Logger:      logger,
+		DLQSuffix:   eventx.DLQSuffix,
+		MaxAttempts: math.MaxInt,
+		RetryMax:    5 * time.Second,
+		MaxBatch:    cfg.landMaxBatch,
+	}, svc.HandleClaims)
+	if err != nil {
+		return nil, fmt.Errorf("new claim consumer: %w", err)
+	}
+	return consumer, nil
 }
 
 // newProducer 连上 Kafka，确认 coupon.events 在，返回发提醒用的生产者。

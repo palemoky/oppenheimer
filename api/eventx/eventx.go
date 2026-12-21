@@ -236,3 +236,31 @@ func UnmarshalCouponEvent(value []byte) (*eventv1.CouponEvent, error) {
 	}
 	return ev, nil
 }
+
+// TopicCouponClaims 是闸门放行之后等着落库的领券（设计文档 8b（五），ADR-0072）。分区是用户的 slot，由发的一方指定，
+// 所以分区数必须等于券的 slot 数。券服务自己发、自己消费。
+const TopicCouponClaims = "coupon.claims"
+
+// GroupCouponClaims 是券服务按批落库的消费者组。
+const GroupCouponClaims = "coupon.claims"
+
+// MarshalCouponClaim 把一次放行的领券编码成消息的 key（用户号）和 value。
+func MarshalCouponClaim(c *eventv1.CouponClaim) (key, value []byte, err error) {
+	if c.GetUserId() <= 0 || c.GetUserCouponId() <= 0 || c.GetBatchId() <= 0 {
+		return nil, nil, errors.New("eventx: coupon claim without user_id, user_coupon_id or batch_id")
+	}
+	value, err = proto.Marshal(c)
+	if err != nil {
+		return nil, nil, fmt.Errorf("eventx: marshal coupon claim: %w", err)
+	}
+	return UserKey(c.GetUserId()), value, nil
+}
+
+// UnmarshalCouponClaim 解码 coupon.claims 的消息。
+func UnmarshalCouponClaim(value []byte) (*eventv1.CouponClaim, error) {
+	c := &eventv1.CouponClaim{}
+	if err := proto.Unmarshal(value, c); err != nil {
+		return nil, fmt.Errorf("eventx: unmarshal coupon claim: %w", err)
+	}
+	return c, nil
+}

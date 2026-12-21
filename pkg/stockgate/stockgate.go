@@ -539,6 +539,7 @@ func (g *Gate) readHold(ctx context.Context, orderID int64, mode string, nowMill
 //   - abort     加回数量，并删除指向这个订单的幂等键（订单没有落库，用户重试应当能重新下单）。
 //   - unclaimed 同 abort，但只处理未认领的占用；已认领返回 2。
 //   - settle    不加回数量（已经卖掉），只把占用从 held 里减掉。用户的已购数量也不动。
+//   - reject_stock、reject_user 见 Reject：正本拒绝了这笔占用，闸门里偏了的那个数不还回去。
 //
 // SKU 的 key 不存在（Redis 丢过数据后还没重新装载）时不创建它：
 // 凭空造出一个只有部分字段的 hash 会让它看起来像已装载。这部分偏差由对账修正。
@@ -557,11 +558,11 @@ for sku, q in string.gmatch(h[2], '(%d+):(%d+)') do
   local sk = p .. 'gate:sku:' .. sku
   if redis.call('EXISTS', sk) == 1 then
     redis.call('HINCRBY', sk, 'held', -qty)
-    if mode ~= 'settle' then
+    if mode ~= 'settle' and mode ~= 'reject_stock' then
       redis.call('HINCRBY', sk, 'avail', qty)
     end
   end
-  if mode ~= 'settle' then
+  if mode ~= 'settle' and mode ~= 'reject_user' then
     local bk = p .. 'gate:bought:' .. sku
     if redis.call('HINCRBY', bk, h[1], -qty) <= 0 then
       redis.call('HDEL', bk, h[1])
@@ -574,7 +575,7 @@ if h[5] then
   redis.call('ZREM', p .. 'gate:holds:q:' .. h[5], order)
 end
 redis.call('ZREM', p .. 'gate:claimed', order)
-if (mode == 'abort' or mode == 'unclaimed') and h[4] then
+if mode ~= 'return' and mode ~= 'settle' and h[4] then
   local ik = p .. 'gate:idem:' .. h[1] .. ':' .. h[4]
   local cur = redis.call('GET', ik)
   if cur and string.sub(cur, 1, #order + 1) == order .. ':' then
@@ -608,6 +609,41 @@ func (g *Gate) Return(ctx context.Context, orderID int64) (bool, error) {
 // 消费者可能已经认领并在落库，这时归还会让闸门比 MySQL 多出一份。受理方要用 ReturnIfUnclaimed。
 func (g *Gate) Abort(ctx context.Context, orderID int64) (bool, error) {
 	n, err := g.release(ctx, orderID, "abort")
+	return n == 1, err
+}
+
+// RejectReason 说明正本（MySQL）为什么拒绝了一笔闸门已经放行的占用，见 Reject。
+type RejectReason int
+
+// Reject 的两种原因。
+const (
+	// RejectNoStock：正本说没有这份数量了。闸门的可放行数量偏大。
+	RejectNoStock RejectReason = iota + 1
+	// RejectUserLimit：正本说这个用户已经到了限购，或者这个幂等键早就有结果了。闸门里这个用户的已购数量偏小。
+	RejectUserLimit
+)
+
+// Reject 结束一笔被正本拒绝的占用，并删除它的幂等键。和 Abort 一样只能由已经认领了它的一方调用。
+//
+// 闸门只会因为丢数据而放行正本不认的占用（主从切换丢了最后一段写入，或者整份数据没了又装载）。
+// 这时闸门里有一个数是偏的，用 Abort 会把这笔占用扣的数量和已购数量都加回去，也就是把偏差原样还回去：
+// 下一个人照样被放行、照样被正本拒绝，只要还有人来就没有尽头。所以按原因少还一样，每拒绝一笔偏差就小一份：
+//
+//   - RejectNoStock：数量不加回（正本没有这一份），用户的已购数量减回去（他没有买到）。
+//   - RejectUserLimit：数量加回（这一份别人还能买），用户的已购数量不减（按正本他本来就该有这么多）。
+//
+// 返回这次调用是否真的结束了占用（已不存在时为 false）。
+func (g *Gate) Reject(ctx context.Context, orderID int64, why RejectReason) (bool, error) {
+	var mode string
+	switch why {
+	case RejectNoStock:
+		mode = "reject_stock"
+	case RejectUserLimit:
+		mode = "reject_user"
+	default:
+		return false, fmt.Errorf("stockgate: reject hold %d: unknown reason %d", orderID, why)
+	}
+	n, err := g.release(ctx, orderID, mode)
 	return n == 1, err
 }
 
@@ -653,6 +689,26 @@ func (g *Gate) PointIdempotency(ctx context.Context, userID int64, key string, o
 		return fmt.Errorf("stockgate: point idempotency key: %w", err)
 	}
 	return nil
+}
+
+// Idempotency 读一个幂等键指向的订单号，不改任何东西。没有（没受理过、已过期、受理被撤销）时 found 为 false。
+// sameRequest 表示记下的请求哈希和 requestHash 相同。
+//
+// 给“这一次不能再受理（比如活动结束了），但以前受理过的要照旧作答”的调用方用：Hold 也查幂等键，但查不到就会扣减。
+func (g *Gate) Idempotency(ctx context.Context, userID int64, key string, requestHash []byte) (orderID int64, sameRequest, found bool, err error) {
+	k := g.prefix + "gate:idem:" + strconv.FormatInt(userID, 10) + ":" + key
+	v, err := g.client.Get(ctx, k).Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, false, false, nil
+	}
+	if err != nil {
+		return 0, false, false, fmt.Errorf("stockgate: read idempotency key: %w", err)
+	}
+	id, hash, ok := strings.Cut(v, ":")
+	if orderID, err = strconv.ParseInt(id, 10, 64); !ok || err != nil {
+		return 0, false, false, fmt.Errorf("stockgate: idempotency key holds %q", v)
+	}
+	return orderID, hash == hex.EncodeToString(requestHash), true, nil
 }
 
 // HoldsBefore 返回登记时间早于 before、**尚未被认领**的占用的订单号，最多 limit 个，最早的在前。

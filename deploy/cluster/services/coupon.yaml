@@ -11,6 +11,10 @@ config:
   DEBUG_BLOCK_RATE: "1ms"
   # 消费 order.events：已支付核销、取消和关单和失败释放（设计文档 8a 第 6 节）。
   KAFKA_BROKERS: kafka-kafka-bootstrap.kafka.svc:9092
+  # 领券第二版的闸门（设计文档 8b（五），ADR-0072）：和 order、payment、inventory 用同一个 redis-gate，键前缀 coupon: 写在代码里，和 order 的键不冲突。
+  # 地址和 order 的写法一样（哨兵），redis-gate 没有密码和 ACL，所以没有对应的 Secret。端口 26379、6379 在边车的 excludeOutboundPorts 里，不经过边车。
+  # 不设这一行时默认连 127.0.0.1:6379，连不上：coupon 照常启动（OpenLazy），gated 的批次答 503，不是 gated 的批次不受影响。CLAIM_* 都用代码里的默认值，压测之后再定。
+  REDIS_ADDR: sentinel://gate@redis-gate-sentinel.redis.svc:26379
 
 # 库在共享实例上，和 inventory_db、payment_db 一起（deploy/cluster/mysql/mysql-main.yaml 的 databases）。
 secretEnv:

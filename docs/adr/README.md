@@ -98,3 +98,4 @@
 | [0069](0069-coupon-expiry-lazy-check-plus-sweeper.md) | 券过期靠读时判断，后台任务只把 `AVAILABLE` 落成 `EXPIRED`（进程里每分钟一轮、小批、`GET_LOCK` 互斥只是省事）；任务先不加锁找候选、再按券号加锁核对，和 `Lock` 一个加锁次序；到期提醒用 `remind_at` 列加扫表，按用户合并成一条事件经本地消息表发出，不用延迟消息 | 已采纳，2026-12-20 |
 | [0070](0070-coupon-sharding-batch-quota-per-slot.md) | 用户券按用户分片（8 个 slot、2 个分片库加全局库）；批次的库存按 slot 分配额，领券仍是本地事务，不超发靠四条单库的关系连起来；要配额的两步带累计值、取大的；已有数据停写搬一次，旧表改名做围栏 | 已采纳，2026-12-20 |
 | [0071](0071-dispatch-consumer-parallel-within-partition.md) | location 消费订单事件时分区内按订单号并行 | 已采纳 |
+| [0072](0072-coupon-claim-gate-then-batch-landing.md) | 领券第二版：复用库存闸门当场放行，写 Kafka 后同步答 200，券服务按批落库；配额要多少给多少；MySQL 的条件更新和唯一键仍是最后一道，Redis 丢数据的代价是有限个人领到了又没了 | 已采纳，2026-12-20 |
