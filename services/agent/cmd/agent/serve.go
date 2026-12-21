@@ -787,7 +787,9 @@ func promptHash() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// version 返回构建时的提交号，取不到时是 unknown。
+// version 返回这个进程的版本：构建时的提交号；没有（镜像构建时不带 .git）就用部署时写在
+// OTEL_RESOURCE_ATTRIBUTES 里的 service.version（镜像的 tag）；都没有是 unknown。
+// 它写进每次运行的 meta.json，也是 MCP server 报给客户端的版本。
 func version() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range info.Settings {
@@ -796,5 +798,20 @@ func version() string {
 			}
 		}
 	}
+	if v := resourceAttr(os.Getenv("OTEL_RESOURCE_ATTRIBUTES"), "service.version"); v != "" {
+		return v
+	}
 	return "unknown"
+}
+
+// resourceAttr 从 OTEL_RESOURCE_ATTRIBUTES 的写法（逗号分隔的 key=value）里取一个键的值，没有时返回空串。
+// 同一个键出现几次时取最后一次，和 SDK 的做法一样。
+func resourceAttr(attrs, key string) string {
+	var val string
+	for pair := range strings.SplitSeq(attrs, ",") {
+		if k, v, ok := strings.Cut(pair, "="); ok && strings.TrimSpace(k) == key {
+			val = strings.TrimSpace(v)
+		}
+	}
+	return val
 }
