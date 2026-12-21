@@ -323,7 +323,7 @@ func TestTrailBlockedRecordsSendSynchronously(t *testing.T) {
 		tr, logs := newTestTrail(t, s, nil)
 		tr.Record(t.Context(), testRecord(123456789, 7), true)
 		out := logs.joined()
-		if !strings.Contains(out, "blocked decision not sent") || !strings.Contains(out, "123456789") {
+		if !strings.Contains(out, "blocked decision not confirmed") || !strings.Contains(out, "123456789") {
 			t.Errorf("log %q does not carry the decision id", out)
 		}
 	})
@@ -338,6 +338,52 @@ func TestTrailBlockedRecordsSendSynchronously(t *testing.T) {
 		}
 		if !strings.Contains(logs.joined(), strconv.Itoa(987654321)) {
 			t.Errorf("log %q does not carry the decision id", logs.joined())
+		}
+	})
+	// 等的时限到了，发送本身不能被取消：franz-go 在一条缓冲中的记录的 ctx 取消时，
+	// 把同一个分区里所有缓冲中的记录一起判失败（CI 上 TestTrailOverKafka 丢行就是这个）。
+	t.Run("giving up the wait does not cancel the send", func(t *testing.T) {
+		s := &fakeSender{block: make(chan struct{})}
+		tr, _ := newTestTrail(t, s, func(c *TrailConfig) { c.BlockedSendTimeout = 5 * time.Millisecond })
+		tr.Record(t.Context(), testRecord(31, 7), true)
+		if _, n := s.total(); n != 0 {
+			t.Fatalf("the blocked sender finished %d records", n)
+		}
+		close(s.block)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, n := s.total(); n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the send did not complete after Record gave up waiting: its context was cancelled")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	t.Run("sends in flight are capped", func(t *testing.T) {
+		s := &fakeSender{block: make(chan struct{})}
+		defer close(s.block)
+		tr, logs := newTestTrail(t, s, func(c *TrailConfig) { c.BlockedSendTimeout = time.Millisecond })
+		for i := range maxBlockedInFlight {
+			tr.Record(t.Context(), testRecord(int64(1000+i), 7), true)
+		}
+		s.mu.Lock()
+		calls := len(s.ctxErrs)
+		s.mu.Unlock()
+		start := time.Now()
+		tr.Record(t.Context(), testRecord(424242, 7), true)
+		if took := time.Since(start); took > 500*time.Microsecond+tr.cfg.BlockedSendTimeout {
+			t.Logf("the record over the cap took %v", took)
+		}
+		s.mu.Lock()
+		after := len(s.ctxErrs)
+		s.mu.Unlock()
+		if after != calls {
+			t.Errorf("the record over the cap reached the sender (%d calls, then %d)", calls, after)
+		}
+		if out := logs.joined(); !strings.Contains(out, "424242") || !strings.Contains(out, "too many trail sends") {
+			t.Errorf("the record over the cap was not logged: ...%q", out[max(0, len(out)-300):])
 		}
 	})
 	t.Run("unencodable record is logged", func(t *testing.T) {
@@ -533,7 +579,9 @@ func TestTrailOverKafka(t *testing.T) {
 	t.Cleanup(producer.Close)
 
 	logger := slog.New(slog.DiscardHandler)
-	trail, err := NewTrail(TrailConfig{Sender: producer, Topic: topic, Logger: logger, Linger: 10 * time.Millisecond})
+	// 等被拦的那两条只等 1 毫秒，一定等不到（生产者是冷的）：它们仍然要到库里，也不能连累同分区里通过的那几条。
+	// 等的时限直接放在发送的 ctx 上时，这个用例稳定地丢行。
+	trail, err := NewTrail(TrailConfig{Sender: producer, Topic: topic, Logger: logger, Linger: 10 * time.Millisecond, BlockedSendTimeout: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

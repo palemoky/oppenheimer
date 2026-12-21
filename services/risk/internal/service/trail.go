@@ -26,7 +26,9 @@ const (
 	DefaultTrailLinger = 20 * time.Millisecond
 	// DefaultBlockedSendTimeout 是被拦的决策同步发的时限。
 	DefaultBlockedSendTimeout = 50 * time.Millisecond
-	// trailSendTimeout 是后台发一批的时限。
+	// maxBlockedInFlight 是在途的被拦决策的发送个数的上限。
+	maxBlockedInFlight = 512
+	// trailSendTimeout 是后台发一批的时限，也是被拦的决策那一次发送本身的时限（等它的时限是 BlockedSendTimeout）。
 	trailSendTimeout = 5 * time.Second
 )
 
@@ -47,7 +49,7 @@ type TrailConfig struct {
 //
 //   - 通过的决策：放进一个有界的队列，后台攒成批发。队列满了就丢、记指标。通过的是绝大多数，
 //     丢几条不影响什么；让它们等 Kafka 的确认，等于把 Kafka 的延迟加到每一次决策上。
-//   - 被拦的决策（需验证、拒绝）：当场发、等确认，最多等 BlockedSendTimeout。发不出去就把整条记录打进日志，
+//   - 被拦的决策（需验证、拒绝）：当场发、等确认，最多等 BlockedSendTimeout。没等到就把整条记录打进日志（发送留在后台继续），
 //     结果不变。被拦的人会来问“为什么拦我”，这些不能丢；被拦的请求多等几毫秒没有人在乎。
 //
 // 它是一个 app.Component：Start 跑后台的发送，Stop 把队列里剩下的发完。
@@ -55,8 +57,10 @@ type Trail struct {
 	cfg   TrailConfig
 	queue chan *riskv1.DecisionRecord
 	stop  chan struct{}
-	once  sync.Once
-	done  chan struct{}
+	// blocked 限制在途的同步发送的个数，见 sendBlocked。
+	blocked chan struct{}
+	once    sync.Once
+	done    chan struct{}
 }
 
 // NewTrail 创建 Trail。
@@ -77,10 +81,11 @@ func NewTrail(cfg TrailConfig) (*Trail, error) {
 		cfg.BlockedSendTimeout = DefaultBlockedSendTimeout
 	}
 	return &Trail{
-		cfg:   cfg,
-		queue: make(chan *riskv1.DecisionRecord, cfg.Queue),
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
+		cfg:     cfg,
+		queue:   make(chan *riskv1.DecisionRecord, cfg.Queue),
+		stop:    make(chan struct{}),
+		blocked: make(chan struct{}, maxBlockedInFlight),
+		done:    make(chan struct{}),
 	}, nil
 }
 
@@ -97,20 +102,62 @@ func (t *Trail) Record(ctx context.Context, rec *riskv1.DecisionRecord, blocked 
 		}
 		return
 	}
-	kr, err := t.record(rec)
-	if err == nil {
-		// 不跟着请求的 ctx 取消：调用方超时放手了，这条留痕也要发出去。链路信息还留着。
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.cfg.BlockedSendTimeout)
-		_, err = t.cfg.Sender.Send(sctx, kr)
-		cancel()
-	}
-	if err == nil {
-		trailRecords.Add(ctx, 1, trailSent)
+	if err := t.sendBlocked(ctx, rec); err != nil {
+		trailRecords.Add(ctx, 1, trailLogged)
+		t.cfg.Logger.WarnContext(ctx, "blocked decision not confirmed by the trail topic in time, logging it instead",
+			"error", err, "record", protojson.Format(rec))
 		return
 	}
-	trailRecords.Add(ctx, 1, trailLogged)
-	t.cfg.Logger.WarnContext(ctx, "blocked decision not sent to the trail topic, logging it instead",
-		"error", err, "record", protojson.Format(rec))
+	trailRecords.Add(ctx, 1, trailSent)
+}
+
+// errBlockedSendSlow 是被拦的决策等了 BlockedSendTimeout 还没有得到 Kafka 的确认。
+var errBlockedSendSlow = errors.New("service: trail send not confirmed in time")
+
+// errBlockedSendBusy 是在途的同步发送已经到了上限（Kafka 多半不可用），这一条不再发。
+var errBlockedSendBusy = errors.New("service: too many trail sends in flight")
+
+// sendBlocked 发一条被拦的决策，最多等 BlockedSendTimeout。返回错误时调用方把记录打进日志。
+//
+// 等的时限和发的时限是两个：发在另一个协程里，用 trailSendTimeout；这里只等 BlockedSendTimeout，到了就走，
+// 那一次发送留在后台继续（之后可能成功：日志里一条、库里也一条，按决策号是同一条）。
+// 不能把 BlockedSendTimeout 直接放在发送的 ctx 上（2026-12-21 CI 上查到的，franz-go 的 Produce 文档）：
+//
+//   - 一条已经进了缓冲的记录，它的 ctx 取消时，客户端把**同一个分区里所有还在缓冲的记录**一起判失败。
+//     Kafka 慢了 50 毫秒，一条被拦的决策就会带走同分区里一批通过的决策。
+//   - 取消只看一批里第一条记录的 ctx。被拦的这一条排在别的记录后面时，它的 ctx 到了也不会返回，
+//     要等前面那条的时限（5 秒）：Kafka 不可用时每个被拦的决策都卡 5 秒，超过 gateway 给风控的 100 毫秒，
+//     风控就被当成不可用。
+//
+// 在途的发送有上限（blocked 信号量）：Kafka 不可用时每条被拦的决策都会留下一个等 5 秒的协程，
+// 攻击流量下被拦的可以很多。满了就不发，直接进日志。
+func (t *Trail) sendBlocked(ctx context.Context, rec *riskv1.DecisionRecord) error {
+	kr, err := t.record(rec)
+	if err != nil {
+		return err
+	}
+	select {
+	case t.blocked <- struct{}{}:
+	default:
+		return errBlockedSendBusy
+	}
+	// 不跟着请求的 ctx 取消：调用方超时放手了，这条留痕也要发出去。链路信息还留着。
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trailSendTimeout)
+	done := make(chan error, 1)
+	go func() {
+		defer func() { <-t.blocked }()
+		defer cancel()
+		_, err := t.cfg.Sender.Send(sctx, kr)
+		done <- err
+	}()
+	timer := time.NewTimer(t.cfg.BlockedSendTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errBlockedSendSlow
+	}
 }
 
 func (t *Trail) record(rec *riskv1.DecisionRecord) (kafkax.Record, error) {
