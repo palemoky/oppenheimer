@@ -36,7 +36,10 @@ spec:
       timeout: 3s
       retries: {attempts: 0}
 ---
-# gateway 对 coupon 的并发上限和摘除。数值和 gateway 到 payment 的一样；抢券的并发 8b 压测之后再定。
+# gateway 对 coupon 的并发上限和摘除。
+# 并发上限 512（2026-12-21，和 gateway 到 order 的一样）：原来是 128，领券第二版落库改成多行语句之后，
+# 每秒 2500 人次以上 gateway 开始答 503，coupon 自己没有拒绝（阶段计划 8b 的 M2）。抢券的请求一个约 10 到 60 毫秒，
+# 每秒 3000 人次、两个 gateway 时每个 Pod 平均在途约 90 个，突发就过了 128。
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
@@ -48,7 +51,7 @@ spec:
   trafficPolicy:
     connectionPool:
       tcp: {connectTimeout: 1s}
-      http: {http2MaxRequests: 128, http1MaxPendingRequests: 128}
+      http: {http2MaxRequests: 512, http1MaxPendingRequests: 512}
     outlierDetection:
       consecutive5xxErrors: 5
       interval: 1s
@@ -92,7 +95,8 @@ metadata:
 spec:
   workloadSelector:
     labels: {app.kubernetes.io/name: coupon}
+  # 入站 1024（和 order 的一样）：每个 gateway 的 Pod 最多同时发来 512 个，入站不该比一个调用方的出站先满。
   inboundConnectionPool:
-    http: {http2MaxRequests: 512, http1MaxPendingRequests: 512}
+    http: {http2MaxRequests: 1024, http1MaxPendingRequests: 1024}
   egress:
     - hosts: ["./*", "istio-system/*"]

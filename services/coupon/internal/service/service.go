@@ -103,6 +103,11 @@ type Service struct {
 	gateBreaker     *breaker.Breaker
 	gateRecoveredAt atomic.Int64
 	loads           sync.Map // 批次号 -> chan struct{}（容量 1，装载时当锁用）
+	// unknown 是在等着核对的“结果不明的受理”（finishUnknownAdmission）；unknownSlots 限制同时在等的个数；
+	// unknownDelay 是等多久再去看（给那一次还在路上的调用留出执行的时间）。
+	unknown      sync.WaitGroup
+	unknownSlots chan struct{}
+	unknownDelay time.Duration
 }
 
 // slotBatch 是“一个批次在一个 slot 上”。
@@ -143,6 +148,7 @@ func New(st *store.Store, ids IDGenerator, logger *slog.Logger, opts ...Option) 
 	s := &Service{
 		store: st, ids: ids, logger: logger, now: time.Now, txRetry: defaultTxRetry,
 		remindLead: DefaultRemindLead, grantLimit: DefaultGrantLimit,
+		unknownSlots: make(chan struct{}, maxUnknownAdmissions), unknownDelay: unknownAdmissionDelay,
 	}
 	for _, opt := range opts {
 		opt(s)

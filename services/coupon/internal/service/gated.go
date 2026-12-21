@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"google.golang.org/grpc/codes"
 
 	"github.com/palemoky/oppenheimer/api/eventx"
@@ -51,6 +53,11 @@ const (
 	// idempotencyGrace 是幂等键在批次的领取结束之后再保留多久。领取期间键一直在，
 	// 所以领取期间的重放只要一次 Redis 往返；结束之后的重放先看键、再按幂等键读库。
 	idempotencyGrace = time.Hour
+	// unknownAdmissionDelay 是受理时闸门调用出错之后，等多久再去核对那笔占用在不在（finishUnknownAdmission）。
+	// 要比一次调用从发出到在 Redis 里执行长得多，又要比背压里“排队超过多久算超时”（默认是回收宽限期的一半，30 秒）短得多。
+	unknownAdmissionDelay = time.Second
+	// maxUnknownAdmissions 是同时在等着核对的受理的上限。C1 那一轮每秒约 23 到几百个超时，等 1 秒，这个数留了几倍的余量。
+	maxUnknownAdmissions = 2048
 	// DefaultGateFailureSpan 同 order 的同名常量：把几百毫秒的停顿和“Redis 真的不可用”分开。
 	DefaultGateFailureSpan = time.Second
 )
@@ -150,13 +157,18 @@ func (s *Service) claimGated(ctx context.Context, b store.Batch, t store.Templat
 		Backlog: s.gateCfg.Backlog, Queue: strconv.Itoa(slot),
 	}
 	res, err := s.hold(ctx, req)
-	if err == nil && res.Outcome == stockgate.NotLoaded {
-		if err = s.loadBatch(ctx, b); err == nil {
-			res, err = s.hold(ctx, req)
-		}
-	}
 	if err != nil {
+		s.finishUnknownAdmission(ctx, s.mint(b, t, userID, id, key, now))
 		return none, t, err
+	}
+	if res.Outcome == stockgate.NotLoaded {
+		if err = s.loadBatch(ctx, b); err != nil {
+			return none, t, err
+		}
+		if res, err = s.hold(ctx, req); err != nil {
+			s.finishUnknownAdmission(ctx, s.mint(b, t, userID, id, key, now))
+			return none, t, err
+		}
 	}
 
 	switch res.Outcome {
@@ -196,6 +208,64 @@ func (s *Service) hold(ctx context.Context, req stockgate.HoldRequest) (res stoc
 		return err
 	})
 	return res, err
+}
+
+// finishUnknownAdmission 在受理的那一次闸门调用出错（多半是超时）之后，过一会儿去看它到底放行了没有，放行了就把消息补发出去。
+//
+// 调闸门超时不等于没执行：命令可能已经到了 Redis，占用登记了，只是回复没有在时限里读到。这一头答的是“暂时不可用”，
+// 也没有发消息，那笔占用就没有人认领，要等回收任务过了宽限期才还。平时这样的占用很少，无所谓；过载时每秒几十个，
+// 半分钟之后“排队超时的占用太多”那条背压（stale）被它们触发，几乎所有人被拒，而被拒的请求照样要跑一次受理的脚本，
+// 负载不降，超时继续：2026-12-21 的 C1 那一轮里放行从每秒 2000 掉到 600 并且不恢复（阶段计划 8b）。
+//
+// 为什么是补发而不是归还：客户端收到“暂时不可用”会带同一个键重试，重试在闸门里是重放，重放看到占用还在、
+// 没被认领，会自己把消息发出去并且答 200（replayGated）。这时再把占用还掉，那条消息落库时认领不到，
+// 一个得到过 200 的人就没有券了。补发和重放做的是同一件事，做两遍无害（同一批里的重复落库认得出来）；
+// 归还和重放是相反的两件事，谁先谁后要在 Redis 里另加一把锁才分得清。
+// 代价是没有重试的人也领到了一张：超时的含义本来就是“不知道成没成”，这里把它定成“成了”，和第一版提交超时的情形一样。
+//
+// 尽力而为：等的时候进程退出了、那时闸门还不通、消息发不出去，都不再管，占用留给回收任务。
+// 同时在等的个数有上限，满了就不排（闸门整个不可用时每个请求都会走到这里，那时占用也并没有登记上）。
+func (s *Service) finishUnknownAdmission(ctx context.Context, c store.UserCoupon) {
+	select {
+	case s.unknownSlots <- struct{}{}:
+	default:
+		unknownAdmissions.Add(ctx, 1, unknownDropped)
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	s.unknown.Go(func() {
+		defer func() { <-s.unknownSlots }()
+		if s.unknownDelay > 0 {
+			time.Sleep(s.unknownDelay)
+		}
+		unknownAdmissions.Add(ctx, 1, s.resolveUnknownAdmission(ctx, c))
+	})
+}
+
+// resolveUnknownAdmission 看一笔结果不明的受理：占用在、没被认领就补发消息。返回值是记到指标上的结果。
+func (s *Service) resolveUnknownAdmission(ctx context.Context, c store.UserCoupon) metric.AddOption {
+	var (
+		info  stockgate.HoldInfo
+		found bool
+	)
+	err := s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) (err error) {
+		info, found, err = s.gate.Get(ctx, c.ID)
+		return err
+	})
+	switch {
+	case err != nil:
+		return unknownFailed
+	case !found:
+		return unknownAbsent // 那一次调用确实没有执行；或者已经落库结清、被回收了
+	case info.Claimed:
+		return unknownClaimed // 重放已经把消息发了，落库正在做
+	}
+	if err := s.sendClaim(ctx, c); err != nil {
+		s.logger.WarnContext(ctx, "hold of a timed-out admission found but its claim could not be queued, leaving it to the reaper",
+			"user_coupon_id", c.ID, "user_id", c.UserID, "batch_id", c.BatchID, "error", err.Error())
+		return unknownFailed
+	}
+	return unknownSent
 }
 
 // sendClaim 把一张放行的券发到 coupon.claims，分区是用户的 slot。
