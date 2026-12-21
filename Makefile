@@ -213,7 +213,7 @@ seed-report: ## 灌数之后量分片均匀度、查询延迟、偏移量对游�
 
 # up 和 up-core 共用：启动核心依赖并建 inventory_db、payment_db。
 # order 的 4 个 MySQL 容器不在 CORE_SERVICES 里。redis-geo 是 location 的骑手位置索引（设计文档 10a 第 6 节）。
-CORE_SERVICES := mysql mysql-test redis redis-cache redis-geo postgres kafka
+CORE_SERVICES := mysql mysql-test redis redis-cache redis-geo redis-risk postgres kafka
 
 .PHONY: up-core
 up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪，不含 order 主从；给不需要 order 主从的场景用（如按模块的测试）
@@ -222,9 +222,9 @@ up-core: ## 只启动 MySQL、Redis（含缓存实例）、Kafka 并等待就绪
 		"CREATE DATABASE IF NOT EXISTS inventory_db; CREATE DATABASE IF NOT EXISTS payment_db; \
 		 CREATE DATABASE IF NOT EXISTS merchant_index_db_0; CREATE DATABASE IF NOT EXISTS merchant_index_db_1; \
 		 CREATE DATABASE IF NOT EXISTS order_archive_db; CREATE DATABASE IF NOT EXISTS location_db; \
-		 CREATE DATABASE IF NOT EXISTS coupon_db; \
+		 CREATE DATABASE IF NOT EXISTS coupon_db; CREATE DATABASE IF NOT EXISTS risk_db; \
 		 CREATE DATABASE IF NOT EXISTS coupon_db_0; CREATE DATABASE IF NOT EXISTS coupon_db_1;" 2>/dev/null
-	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db coupon_db coupon_db_0 coupon_db_1"
+	@echo "databases ready: inventory_db payment_db merchant_index_db_0 merchant_index_db_1 order_archive_db location_db coupon_db coupon_db_0 coupon_db_1 risk_db"
 	@# Postgres 没有 CREATE DATABASE IF NOT EXISTS：查不到才生成建库语句，交给 \gexec 执行。
 	@for db in retrieval_db location_db; do \
 		echo "SELECT 'CREATE DATABASE $$db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$$db')\gexec" | \

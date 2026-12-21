@@ -87,6 +87,9 @@ const (
 	ReasonFeatureDisabled = "FEATURE_DISABLED"
 	// ReasonCouponUnavailable：券服务的库不可用。是“服务用不了”，不是“这张券用不了”（那是下面几个 COUPON_ 开头的）。
 	ReasonCouponUnavailable = "COUPON_UNAVAILABLE"
+	// ReasonRiskUnavailable：风控答不出来（还没有加载到规则集）。gateway 在风控不可用、而场景的预案是拒绝时
+	// 也用它回给客户端（设计文档 9a 第 8 节）。
+	ReasonRiskUnavailable = "RISK_UNAVAILABLE"
 )
 
 // 优惠券的业务原因码（设计文档 8a）。
@@ -124,6 +127,7 @@ var degradedReasons = map[string]bool{
 	ReasonRiderLocationUnavailable: true,
 	ReasonFeatureDisabled:          true,
 	ReasonCouponUnavailable:        true,
+	ReasonRiskUnavailable:          true,
 }
 
 // Degraded 构造“这个服务是好的，但它的某个依赖不可用（或功能被关掉），所以这个请求现在做不了”的错误。

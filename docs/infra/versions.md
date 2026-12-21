@@ -31,7 +31,7 @@
 | yq | v4.54.3 | 稳定版 | 2026-11-22 | mikefarah/yq，来源 github.com/mikefarah/yq/releases（`yq_<os>_<arch>`，校验发布页 `checksums` 里的 SHA-256）。从 `PrometheusRule` 清单里抽 `.spec.groups` 给 promtool；`make yq` 装进 `./bin`。ubuntu-latest 预装了同版本，但本机没有，两边统一用 `./bin` 里的；没有 LTS |
 | MySQL | 9.7.4 | LTS | 2026-11-11 | 集群上也是这个版本，server-id：`mysql-order-0` 11、12，`mysql-order-1` 21、22，`mysql-main` 1（和本机 compose 对应）。Docker Hub 的 `lts` 标签指向 9.7 系列；`latest` 是创新版 26.10，不用 |
 | Envoy | v1.40.2 | 稳定版 | 2026-11-14 | 服务之间的熔断和并发隔离（ADR-0020）。镜像 `envoyproxy/envoy:v1.40.2`。没有 LTS，同时维护最近四个小版本 |
-| Redis | 8.10.3 | 稳定版 | 2026-11-11 | compose 里有三个实例，同一个镜像：`redis`（闸门和锁，`noeviction`，AOF）、`redis-cache`（查询缓存和 gateway 的限流状态，`allkeys-lru`，不持久化；限流的桶丢了只是重新装满）和 `redis-geo`（location 的骑手位置索引，`noeviction`，不持久化，宿主机端口 6381；2026-11-30 加的，只在本机 compose 里，集群上还没有），升级时一起改 |
+| Redis | 8.10.3 | 稳定版 | 2026-11-11 | compose 里有四个实例，同一个镜像：`redis`（闸门和锁，`noeviction`，AOF）、`redis-cache`（查询缓存和 gateway 的限流状态，`allkeys-lru`，不持久化；限流的桶丢了只是重新装满）和 `redis-geo`（location 的骑手位置索引，`noeviction`，不持久化，宿主机端口 6381；2026-11-30 加的，只在本机 compose 里，集群上还没有）和 `redis-risk`（risk 的滑动窗口计数，`noeviction`，不落盘，宿主机端口 6382，只在本机 compose 里），升级时一起改 |
 | Kafka | 4.4.0 | 稳定版 | 2026-11-11 | `apache/kafka` 镜像，KRaft 模式 |
 | buf | v1.75.0 | 稳定版 | 2026-11-11 | 版本写在 `Makefile` 和 CI 里，升级时一起改 |
 | protoc-gen-go | v1.36.12 | 稳定版 | 2026-11-11 | 同上 |

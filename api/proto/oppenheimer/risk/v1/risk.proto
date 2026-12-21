@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package oppenheimer.risk.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// RiskService 在下单、领券、支付之前给出一个同步的决策：通过、拒绝、需验证（设计文档 9a）。
+//
+// 共同的约定：
+//   - 决策的正常路径不碰数据库：规则和名单的过滤器在进程内存里，计数在 Redis 里（一次往返）。只有名单的过滤器
+//     报“可能在”、进程里又没有缓存时才查一次库确认。调用方给这一跳的预算是 100 毫秒。
+//   - 风控自己的依赖（Redis）坏了不是错误：用不到计数的规则照常求值，用到的跳过，答复里 degraded=true。
+//     只有风控自己答不出来（没有可用的规则集）才答 FAILED_PRECONDITION reason=RISK_UNAVAILABLE。
+//   - 风控答不出来时放行还是拒绝由调用方按场景定（设计文档 9a 第 8 节），不由风控定。
+service RiskService {
+  // Decide 对一次动作给出决策。它有副作用：这一次动作会记进频控的计数里，所以同一个请求重试会被数两次。
+  //
+  // 错误：
+  //   INVALID_ARGUMENT     reason=INVALID_ARGUMENT   scene 未指定，或者 user_id 不是正数
+  //   FAILED_PRECONDITION  reason=RISK_UNAVAILABLE   还没有加载到任何规则集，降级
+  rpc Decide(DecideRequest) returns (DecideResponse);
+}
+
+// Scene 是接入点。规则、计数、失败时的预案都按它分开。
+enum Scene {
+  SCENE_UNSPECIFIED = 0;
+  // 下单受理之前。
+  SCENE_ORDER_SUBMIT = 1;
+  // 领券之前。
+  SCENE_COUPON_CLAIM = 2;
+  // 发起支付之前。
+  SCENE_PAY = 3;
+}
+
+// Decision 是决策的结果，数值越大越严。多条规则命中时取最严的一个。
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  DECISION_PASS = 1;
+  // 需要用户先完成一次验证（验证码这一类）再重试。
+  DECISION_VERIFY = 2;
+  DECISION_REJECT = 3;
+}
+
+message DecideRequest {
+  Scene scene = 1;
+  int64 user_id = 2;
+  // 客户端自报的设备号（X-Device-Id）。没有带时是空串，按设备的规则跳过。它不可信：能挡的是不换设备号的脚本。
+  string device_id = 3;
+  // gateway 认定的客户端地址（和按地址限流用的是同一个）。IPv6 是 /64 的前缀。
+  string client_ip = 4;
+  // 收货地址的键。现在是配送终点的坐标量化到万分之一度（约 11 米）之后的字符串，没有配送信息时是空串。
+  string address_key = 5;
+  // 下面几个按场景给，没有的是 0。
+  int64 order_id = 6;
+  int64 batch_id = 7;
+  // 下单的商品件数（各行数量之和）。受理时还没有价格，所以没有金额。
+  int64 item_quantity = 8;
+  // 这次下单带了几张券。
+  int32 coupon_count = 9;
+  // 调用方收到请求的时间。没有带时用风控收到的时间。
+  google.protobuf.Timestamp occur_time = 10;
+}
+
+message DecideResponse {
+  Decision decision = 1;
+  // 决定了结果的那条规则的原因码（规则里配的，有限的枚举）。通过时是空串。
+  string reason = 2;
+  // 这次决策的编号，留痕里按它查。调用方把它放进错误响应和 span。
+  int64 decision_id = 3;
+  // 求值用的规则集版本。
+  int64 rule_set_version = 4;
+  // 有规则因为取不到特征被跳过了。
+  bool degraded = 5;
+  // 命中的规则，包括只观察、不生效的。
+  repeated RuleHit hits = 6;
+}
+
+// RuleMode 是一条规则命中之后算不算数。
+enum RuleMode {
+  RULE_MODE_UNSPECIFIED = 0;
+  // 生效：参与决定结果。
+  RULE_MODE_ENFORCE = 1;
+  // 观察：只留痕，不影响结果。规则是观察状态，或者这个用户没有落在灰度的比例里。
+  RULE_MODE_SHADOW = 2;
+}
+
+message RuleHit {
+  string rule_id = 1;
+  Decision action = 2;
+  RuleMode mode = 3;
+  string reason = 4;
+}
+
+// DecisionRecord 是一次决策的留痕，发到 risk.decisions，key 是用户号。
+// 它带着求值时看到的特征值：离线回放新规则时不用重算特征（设计文档 9a 第 7 节）。
+message DecisionRecord {
+  int64 decision_id = 1;
+  DecideRequest request = 2;
+  Decision decision = 3;
+  string reason = 4;
+  int64 rule_set_version = 5;
+  bool degraded = 6;
+  repeated RuleHit hits = 7;
+  // 求值时取到的特征。取不到的不在里面。
+  repeated Feature features = 8;
+  // 因为取不到特征被跳过的规则。
+  repeated string skipped_rule_ids = 9;
+  google.protobuf.Timestamp decide_time = 10;
+  // 风控进程里从收到请求到得出结果用的时间，微秒。
+  int64 elapsed_micros = 11;
+}
+
+message Feature {
+  string name = 1;
+  oneof value {
+    int64 int_value = 2;
+    string string_value = 3;
+    bool bool_value = 4;
+  }
+}
