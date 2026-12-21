@@ -9,7 +9,7 @@
 //   - 过滤器答“可能在”：先看进程里的短缓存（默认 10 秒，“在名单 X 上”和“不在名单上”都缓存），
 //     没有再按唯一键查库确认（默认时限 15 毫秒，前面有熔断器）。同一个键同时有多个请求要确认时只查一次。
 //   - 确认不了（库出错、超时、熔断器打开，缓存里也没有）：黑名单过滤器阳性按“在黑名单上”算，
-//     白名单和灰名单过滤器阳性按“不在”算，结果带 Unconfirmed。两头都往严的方向偏：
+//     白名单和灰名单过滤器阳性按“不在”算，结果带 Unconfirmed。IP 维度的黑名单阳性例外，也按“不在”算（Dim.failClosed）。两头都往严的方向偏：
 //     代价是库坏的这段时间里，约千分之一（过滤器的误判率）的正常用户被当成黑名单。
 //
 // # 同步
@@ -119,7 +119,7 @@ type Key struct {
 // Result 是 Check 的结果。
 type Result struct {
 	Black, White, Grey bool
-	// Unconfirmed 表示至少有一个过滤器阳性没能确认，结果里按“黑算在、白和灰算不在”处理了。
+	// Unconfirmed 表示至少有一个过滤器阳性没能确认，结果里按“黑算在（IP 维度除外）、白和灰算不在”处理了。
 	Unconfirmed bool
 	// BlackDim 是第一个命中黑名单的键的维度，没有命中时为 0。
 	BlackDim Dim
@@ -319,9 +319,9 @@ func (l *Lists) Check(ctx context.Context, now time.Time, keys []Key) (Result, e
 		}
 		st, ok := l.confirm(ctx, cacheKey{k.Dim, k.Value})
 		if !ok {
-			// 确认不了：黑名单阳性按在，白、灰按不在。
+			// 确认不了：黑名单阳性按在，白、灰按不在。IP 除外，它的黑名单阳性也按不在（见 failClosed）。
 			res.Unconfirmed = true
-			if pos[Black-1] {
+			if pos[Black-1] && k.Dim.failClosed() {
 				res.mark(Black, k.Dim)
 			}
 			continue
@@ -334,6 +334,12 @@ func (l *Lists) Check(ctx context.Context, now time.Time, keys []Key) (Result, e
 	}
 	return res, nil
 }
+
+// failClosed 回答这个维度的黑名单阳性在确认不了时算不算命中。只有 IP 不算（主人 2026-12-21 定的，ADR-0076）：
+// 一个 IP 后面可能是一整个运营商出口的用户，假阳性碰上库不可用会把他们一起拦；用户、设备、地址一个键只对着一个人。
+// 代价是库不可用的那一段 IP 黑名单失效（真在名单上的和假阳性在进程里分不出来）。按 IP 的频控计数在 Redis 里，
+// 不靠这个库，仍然在；决策带 degraded，能从留痕里数出这段时间放过了多少。
+func (d Dim) failClosed() bool { return d != DimIP }
 
 func (r *Result) mark(t Type, d Dim) {
 	switch t {

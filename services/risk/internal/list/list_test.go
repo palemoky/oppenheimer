@@ -367,11 +367,20 @@ func TestListUnconfirmedWhenDBDown(t *testing.T) {
 	mustPut(t, db, entry(DimUser, "b", Black))
 	mustPut(t, db, entry(DimUser, "w", White))
 	mustPut(t, db, entry(DimUser, "g", Grey))
+	mustPut(t, db, entry(DimIP, "10.9.8.7", Black))
+	mustPut(t, db, entry(DimDevice, "bd", Black))
 	mustLoad(t, l)
 	_ = db.Close()
 
 	if res := check(t, l, now, key(DimUser, "b")); !res.Black || res.BlackDim != DimUser || !res.Unconfirmed {
 		t.Errorf("black positive, db down: %+v", res)
+	}
+	// IP 是例外：确认不了时黑名单阳性也按不在算（一个 IP 后面可能是很多人）。同一次检查里别的维度照旧。
+	if res := check(t, l, now, key(DimIP, "10.9.8.7")); res.Black || !res.Unconfirmed {
+		t.Errorf("black ip with the db down: %+v, want not listed and unconfirmed", res)
+	}
+	if res := check(t, l, now, append(key(DimIP, "10.9.8.7"), key(DimDevice, "bd")...)); !res.Black || res.BlackDim != DimDevice || !res.Unconfirmed {
+		t.Errorf("black ip and black device with the db down: %+v, want black by device", res)
 	}
 	if res := check(t, l, now, key(DimUser, "w")); res.White || !res.Unconfirmed {
 		t.Errorf("white positive, db down: %+v", res)
