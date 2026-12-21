@@ -13,33 +13,34 @@
 
 | | |
 |---|---|
-| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，没有提交**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）的任务都勾了，剩 12-22 的一次核对（见“下一步”第 2 条） |
-| 分支 | `phase-9b-risk`（从 `main` 的 `182b7e9` 开的，**全部改动都没有提交**，没有 PR）。提交时只 add 自己的文件 |
+| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，PR #54 开着**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）的任务都勾了，剩 12-22 的一次核对（见“下一步”第 2 条） |
+| 分支 | `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 9b：主人确认设计、提交；动集群的三项。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
+| 没做的 | 9b：主人确认设计、合并 PR #54；动集群的三项。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 13:00 UTC。**PR #53（9a）合并了，`main` 在 `182b7e9`。分支 `phase-9b-risk`（从它开的），**9b 本机的四项写完了，全部没有提交**（主人没有说）。集群没有动过。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
+**写于 2026-12-21 约 12:15 UTC。**PR #53（9a）合并了，`main` 在 `182b7e9`。分支 `phase-9b-risk`，**9b 本机的四项写完了，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着**（`764f336` 的 CI 41 个检查全过；之后又推了攻击脚本的修复和这一轮的记录）。集群没有动过。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
 
 - **9b 细化了**：[设计 9b](design/9b-risk.md)，[ADR-0077](adr/0077-risk-event-features-and-replay.md)（事件特征和回放）、[ADR-0078](adr/0078-risk-verify-token.md)（验证凭证），都是“提议”。**设计第 8 节有六件事等主人定**，代码是按建议写的。
 - **本机的四项做完了**（每一项做了什么、和设计不一样的地方在[计划文件](plan/phase-9-risk.md) 9b 各项下面）：
   - **实时特征**：risk 多一个消费组 `risk.features`，读 `order.events`、`payment.events`，写进和决策同一套滑动窗口。规则集的计数多一种来源 `events`，只能是按用户数不同的订单号或支付单号（重复投递不多数）。
   - **离线回放**：`risk replay -file <规则集> -since 24h [-attack-users 号段]`，用留痕里的特征给新规则求值，报命中、决策的变化、拦截率和误杀率。只读。
   - **验证凭证**：`POST /api/v1/risk/verify` 换凭证，请求头 `X-Risk-Token` 带着重来；一次性的 HMAC 签名凭证，绑定用户和场景，5 分钟。密钥在 `RISK_VERIFY_KEYS`（没配就是功能关着；本机脚本每次启动随机生成）。
-  - **攻击脚本**：`test/k6/attack-order.js`、`attack-claim.js`、`attack-pay.js`。**只做了 `k6 inspect`，没有发过压。**
+  - **攻击脚本**：`test/k6/attack-order.js`、`attack-claim.js`、`attack-pay.js`，`scripts/k6-local.sh` 能跑。
+- **本机跑了一轮攻击流量加回放**（主人同意的）：攻击的用户拦到 98.4%，正常的用户误杀 0.27%（按请求算是 62.7% 和 6.2%，口径差一个数量级）。两条事件喂的规则能工作，但照现在的阈值生效会把正常请求的误杀抬到 15%。数字和读法在[计划文件](plan/phase-9-risk.md)“本机跑一轮攻击流量加回放”那一项。
   - 默认规则集（`services/risk/rules/default.json`）多了两个事件喂的计数和两条观察模式的规则。已经发布过规则集的本机库不会自动换成它。
 - **检查的结果**（各一遍）：全仓库 `make lint` 0 条、`make test`、`make test-faults`、`make e2e`（60 个用例）全过。
 - **动集群的三项没有登记、没有做**：部署、压测、故障实验。部署时要定的事在设计 9b 第 6 节。
-- **本机**：compose 起着（`make up` 的全部），服务都停了。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
+- **本机**：compose 起着（`make up` 的全部），服务都停了。`inventory_db` 里 1001、1002 的库存是 1000 万（这一轮改的），`risk_db` 的规则集是第 2 版。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
 - 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。
 
 ## 等主人定的
 
 1. **[设计 9b](design/9b-risk.md) 第 8 节的六件事**（都有建议，代码照建议写的）：事件喂的计数只数不同的编号；桶号按事件时间；凭证是一次性的签名凭证；Redis 不可用时认凭证；“撞库”换成“支付试探”；动集群的三项排在后面。定了之后把两篇 ADR 的状态改掉。
-2. **9b 本机的部分要不要提交、开 PR。**
-3. 本机要不要跑一轮攻击脚本加回放（发压，要主人同意），看拦截率和误杀率。
+2. **PR #54 要不要合并。**
+3. 两条事件喂的规则（`order.many_unpaid`、`pay.many_failed`）的阈值要不要调、什么时候从观察改成生效。
 4. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（12-22 之后）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
 5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
 

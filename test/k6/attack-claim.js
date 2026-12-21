@@ -16,7 +16,7 @@
 // 该被哪类规则拦：设备上不同账号的个数（同一台设备上冒出很多个账号）。
 //
 // 结果计数（lt_attack{op:claimCoupon,outcome}）：pass（200）、rejected、verify、unavailable（RISK_UNAVAILABLE，503）、
-// rate_limited（429）、other_error（领完了、到上限等 409 也在这里，原因码另见 lt_reason）。403 和 RISK_UNAVAILABLE 的 503 不算 http_req_failed。
+// rate_limited（429）、other_error（领完了、到上限等 409 也在这里，原因码另见 lt_reason）。403 不算 http_req_failed（503 都算）。
 // 本机 gateway 默认按用户和按地址限流，429 会先于风控出现，且领券要关掉按地址限流：见 README。
 //
 // 跑完之后算拦截率：risk replay -attack-users 9000100000-9000899999，本脚本的号段是 ATTACK_USER_BASE+100000 到 ATTACK_USER_BASE+899999

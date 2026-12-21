@@ -18,13 +18,10 @@ export function fakeAddr(prefix, n) {
   return `${prefix}.${(x >> 16) & 255}.${(x >> 8) & 255}.${x & 255}`;
 }
 
-// 攻击脚本（attack-*.js）用的预期状态码：2xx、409、429，加上被风控拦下的 403，
-// 以及风控不可用（503 且原因码是 RISK_UNAVAILABLE）。其余的 503 和 5xx 仍然算失败。
-function riskExpected(res) {
-  const s = res.status;
-  if ((s >= 200 && s < 300) || s === 403 || s === 409 || s === 429) return true;
-  return s === 503 && typeof res.body === 'string' && res.body.indexOf('RISK_UNAVAILABLE') >= 0;
-}
+// 攻击脚本（attack-*.js）用的预期状态码：2xx、409、429，加上被风控拦下的 403。
+// k6 的 responseCallback 只收 http.expectedStatuses() 的返回值，给一个普通函数会让每个请求都失败
+// （“unsupported responseCallback”），所以没法按响应体区分：503 不管是不是 RISK_UNAVAILABLE 都算失败。
+const riskExpected = http.expectedStatuses({ min: 200, max: 299 }, 403, 409, 429);
 
 function headers(user, extra) {
   const h = { 'X-User-Id': String(user), 'X-Load-Run': cfg.runId };
@@ -68,7 +65,7 @@ function call(op, method, path, user, opts = {}) {
     timeout: cfg.reqTimeout,
     responseType: opts.discard ? 'none' : 'text',
   };
-  // 攻击脚本：设备号头，以及把风控的 403、RISK_UNAVAILABLE 的 503 当作预期结果。
+  // 攻击脚本：设备号头，以及把风控的 403 当作预期结果。
   if (opts.json) params.headers['Content-Type'] = 'application/json';
   if (opts.device) params.headers['X-Device-Id'] = opts.device;
   if (opts.risk) params.responseCallback = riskExpected;

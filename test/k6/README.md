@@ -260,7 +260,7 @@ gateway 限流和 rider 场景一样（每个请求带按用户号算出的 `X-F
 
 ### 用法
 
-`scripts/k6-local.sh` 和 `scripts/cluster/k6.sh` 目前的场景白名单里没有这三个脚本，下面直接用 k6（本机 `k6` 或 `grafana/k6:2.4.0` 都行；这三个脚本不读数据文件）。变量用 `-e` 传，和其他场景同名的（`RATE`、`DURATION`、`STAGES`、`MAX_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT`、`SKUS`）含义不变。
+本机用 `scripts/k6-local.sh attack-order` 这样跑（它认这三个场景名，`ATTACK_USER_BASE`、`ATTACKERS`、`DEVICES`、`PAYS_PER_ORDER` 会传进去，结果照常放在 `tmp/k6/<RUN_ID>/`）；`scripts/cluster/k6.sh` 的白名单里还没有它们。下面的例子直接用 k6（这三个脚本不读数据文件），变量用 `-e` 传，和其他场景同名的（`RATE`、`DURATION`、`STAGES`、`MAX_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT`、`SKUS`）含义不变。
 
 ```sh
 # 刷单：20 个账号，共 10 次/秒，跑 2 分钟
@@ -306,7 +306,7 @@ wait
 | `rate_limited` | 429 |
 | `other_error` | 其余（409 领完了、到上限，5xx，超时，意外的 4xx）；原因码另见 `lt_reason` |
 
-风控的 403 和 `RISK_UNAVAILABLE` 的 503 是这三个脚本的预期结果，不进 `http_req_failed`（请求带自己的 `responseCallback`，其他场景不受影响）；其余 5xx、超时仍算失败，阈值还是 `http_req_failed` 比例 < 0.1%。汇总按接口一行给出六类的计数和耗时。`lt_reason` 里新增了 `RISK_REJECTED`、`RISK_VERIFY_REQUIRED`、`RISK_UNAVAILABLE` 三个原因码。
+风控的 403 是这三个脚本的预期结果，不进 `http_req_failed`（请求带自己的 `responseCallback`，其他场景不受影响）；5xx、超时仍算失败，`RISK_UNAVAILABLE` 的 503 也算（k6 的 `responseCallback` 只能按状态码分，分不出 503 的原因码；风控不可用的那一类单独看 `lt_attack` 的 `unavailable`）。mixed 这类正常流量的脚本没有把 403 声明成预期，被风控拦的请求会进它们的 `http_req_failed`，阈值还是 `http_req_failed` 比例 < 0.1%。汇总按接口一行给出六类的计数和耗时。`lt_reason` 里新增了 `RISK_REJECTED`、`RISK_VERIFY_REQUIRED`、`RISK_UNAVAILABLE` 三个原因码。
 
 跑完用 `risk replay -attack-users <号段>`（号段见上表，含两端）算拦截率和误杀率，实际的流量以 `risk replay` 读到的事件为准，k6 的计数只是发出去的量。
 

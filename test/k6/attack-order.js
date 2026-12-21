@@ -14,7 +14,7 @@
 // 该被哪类规则拦：请求喂的计数（每个账号每分钟的下单数）；事件喂的计数（24 小时里关掉的订单数，要运行一阵之后才起作用）。
 //
 // 结果计数（lt_attack{op:createOrder,outcome}）：pass（202）、rejected（RISK_REJECTED）、verify（RISK_VERIFY_REQUIRED）、
-// unavailable（RISK_UNAVAILABLE）、rate_limited（429）、other_error。403 和 RISK_UNAVAILABLE 的 503 是预期结果，不算 http_req_failed。
+// unavailable（RISK_UNAVAILABLE）、rate_limited（429）、other_error。403 是预期结果，不算 http_req_failed（503 都算）。
 // 本机 gateway 默认按用户和按地址限流，429 会先于风控出现：见 README。
 //
 // 跑完之后算拦截率：
