@@ -42,6 +42,8 @@
 #                  探针和六个服务不必是同一个 tag：它只走对外的 HTTP 接口。
 #   LOADTEST_RIDER deploy 时设为 1，再叠 deploy/cluster/services/loadtest-rider/<服务>.yaml（阶段 10 的压测：gateway 多信发压机的地址、
 #                  入口放开骑手的路由；只有 gateway 有这一层）。压完不带它再部署一次。
+#   LOADTEST_GRANT1 deploy 时设为 1，再叠 deploy/cluster/services/loadtest-grant1/<服务>.yaml（8b 抢券压测的对照组：coupon 的
+#                  COUPON_GRANT_MAX=1）。恢复时不带它再 deploy 一次。
 #   LOADTEST_EMPTY deploy 时设为 1，再叠 deploy/cluster/services/loadtest-empty/（空表对照：DSN 指到 e2e_* 空库，Kafka、Redis 带前缀）。
 #                  不要手工设：库要先建好，由 scripts/cluster/loadtest.sh empty-up、empty-down 成对地做。
 # 服务之间走 Istio 的边车（设计文档 2d）：deploy、e2e-up 要求 istiod 已经装好（make mesh-up），在部署任何 release
@@ -196,6 +198,10 @@ helm_args() { # 服务 tag
   # LOADTEST_RIDER=1：阶段 10 的压测那一层（gateway 多信发压机的地址、入口放开骑手的路由）。可以和 LOADTEST=1 一起设，后叠的覆盖先叠的。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST_RIDER:-0}" == 1 && -f "$VALUES/loadtest-rider/$s.yaml" ]]; then
     HELM_ARGS+=(-f "$VALUES/loadtest-rider/$s.yaml")
+  fi
+  # LOADTEST_GRANT1=1：8b 抢券压测的对照组（coupon 的一份配额只有一张）。
+  if [[ $E2E_MODE -eq 0 && "${LOADTEST_GRANT1:-0}" == 1 && -f "$VALUES/loadtest-grant1/$s.yaml" ]]; then
+    HELM_ARGS+=(-f "$VALUES/loadtest-grant1/$s.yaml")
   fi
   # LOADTEST_EMPTY=1：空表对照，长期运行的那一套指到 e2e_* 空库（只由 scripts/cluster/loadtest.sh empty-up 设）。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST_EMPTY:-0}" == 1 ]]; then

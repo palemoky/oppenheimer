@@ -1,9 +1,11 @@
 package mysqlx_test
 
 import (
+	"context"
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -154,6 +156,71 @@ func TestInTxRollsBackOnError(t *testing.T) {
 	}
 	if _, ok := counterValue(t, db, 1); ok {
 		t.Error("row exists after rollback")
+	}
+}
+
+// ctx 在 fn 做完之后、提交之前结束：database/sql 自己回滚了事务，Commit 报 sql.ErrTxDone。
+// InTx 返回的错误里要认得出 ctx 的错误（否则调用方把超时当成内部错误），这一行不在库里。
+func TestInTxReportsContextErrorWhenCommitFindsTxDone(t *testing.T) {
+	db := testdb.New(t, migrations, migrationsDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	err := mysqlx.InTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO counter (id, value) VALUES (1, 10)"); err != nil {
+			return err
+		}
+		cancel()
+		// 回滚是 database/sql 的一个 goroutine 看到 ctx 结束之后做的，等它做完再让 InTx 去提交。
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			// 用没有被取消的 ctx 问：问的是事务还在不在，不是这个 ctx 结束了没有。
+			_, err := tx.ExecContext(context.WithoutCancel(ctx), "SELECT 1")
+			if errors.Is(err, sql.ErrTxDone) {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("transaction still open after cancel: %w", err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("InTx = %v, want an error wrapping context.Canceled", err)
+	}
+	if !errors.Is(err, sql.ErrTxDone) {
+		t.Errorf("InTx = %v, want it to keep sql.ErrTxDone", err)
+	}
+	if _, ok := counterValue(t, db, 1); ok {
+		t.Error("row exists after the transaction was rolled back")
+	}
+}
+
+// ctx 在事务中间结束：fn 的下一条语句拿到 sql.ErrTxDone，InTx 返回的错误里同样要认得出 ctx 的错误。
+func TestInTxReportsContextErrorWhenStatementFindsTxDone(t *testing.T) {
+	db := testdb.New(t, migrations, migrationsDir)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	err := mysqlx.InTx(ctx, db, func(tx *sql.Tx) error {
+		cancel()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := tx.ExecContext(context.WithoutCancel(ctx), "INSERT INTO counter (id, value) VALUES (1, 10) ON DUPLICATE KEY UPDATE value = value")
+			if errors.Is(err, sql.ErrTxDone) {
+				return fmt.Errorf("insert counter: %w", err)
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("transaction still open after cancel: %w", err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("InTx = %v, want an error wrapping context.Canceled and sql.ErrTxDone", err)
+	}
+	if _, ok := counterValue(t, db, 1); ok {
+		t.Error("row exists after the transaction was rolled back")
 	}
 }
 

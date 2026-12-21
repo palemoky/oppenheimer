@@ -8,6 +8,7 @@
 # 本机（网关在 127.0.0.1:8080，容器里自动换成 host.docker.internal）
 RATE=30 DURATION=20s scripts/k6-local.sh order
 FLASH_SKU=1001 RATE=50 DURATION=20s scripts/k6-local.sh flash
+BATCH_ID=2 RATE=100 DURATION=10s scripts/k6-local.sh claim
 RATE=50 DURATION=20s scripts/k6-local.sh mixed
 A_RATE=200 B_RATE=50 DURATION=20s scripts/k6-local.sh ratelimit
 
@@ -62,6 +63,9 @@ SKUS=3001 RATE=30 DURATION=20s make k6 SCENARIO=order     # 等价于 scripts/cl
 | `REQ_TIMEOUT` | 10s | 单个请求的超时，超时算失败 |
 | `FLASH_SKU` | 必填 | flash 场景抢的 SKU |
 | `RAMP` | 5s | flash 场景速率从 0 升到 `RATE` 的时间（给了 `STAGES` 时不起作用，按阶梯走） |
+| `BATCH_ID` | 必填 | claim 场景领的批次 |
+| `DUP_RATIO` | 0 | claim 场景：这一比例的迭代用上一个迭代的用户号、带不同的幂等键（同一个人几乎同时点两次） |
+| `CLAIM_RETRIES` / `CLAIM_RETRY_BASE_MS` | 2 / 200 | claim 场景：5xx、超时之后带同一个幂等键最多再试几次；退避的基数（每次翻倍，带抖动）。找容量拐点时设 0，发出去的量才等于 `RATE` |
 | `ZIPF_S` | 1.1 | mixed 场景的 Zipf 指数 |
 | `A_USERS` / `A_RATE` / `B_RATE` | 10 / 500 / 50 | ratelimit 场景：A 组用户数、A 组合计速率、B 组速率 |
 
@@ -93,6 +97,7 @@ SKUS=3001 RATE=30 DURATION=20s make k6 SCENARIO=order     # 等价于 scripts/cl
 - **order 普通下单**：一次购买的完整链路：受理耗时、落库耗时、落库成功率，支付和取消的可用性。每个迭代含轮询，迭代时间约等于落库耗时，所需虚拟用户数约为 速率 x 迭代时间。
 - **flash 秒杀**：单个 SKU 上的热点：先查库存再下单，受理和落库的数量，库存不足（`INSUFFICIENT_STOCK`）的数量，闸门和落库在突发流量下的表现。汇总末尾有“秒杀”一行。
 - **mixed 混合读写**：读写混合权重（文件顶部常量：查库存 50、查订单 25、订单列表 10、商家订单列表 5、下单 8、支付 2），用户和 SKU 按 Zipf 分布，少数用户和商品被反复访问，看热点上的限流（`RATE_LIMITED`，包括 `hot` 维度）和读名额（`READ_BUSY`）。不轮询。查订单、支付用本虚拟用户最近受理的 20 个订单；没有可用的时退化成下单。支付只选受理超过 1 秒的订单，避免打到还没落库的订单上。Zipf：SKU 这类小集合预先算好累积分布；用户（默认 100 万）用连续分布的反函数近似，免得每个虚拟用户背一张几 MB 的表。
+- **claim 抢券**：所有人领同一个批次。第 i 次迭代的用户是 `USER_BASE + (i mod USER_COUNT)`：迭代数不超过 `USER_COUNT` 时每个人只来一次（批次总量给够，量到的是“每个请求都是一次写入”的吞吐）；超过之后转回来的人按每人限领得到 `COUPON_CLAIM_LIMIT_REACHED`。领完之后的请求得到 `COUPON_SOLD_OUT`。5xx 和超时按接口规范带同一个幂等键重试。汇总末尾有“抢券”一行；`lt_claim_ok_ms` 只记领到的那一次请求（409 走的路短得多，混在一起看不出写入的耗时）。批次用 `coupon template`、`coupon batch` 两个子命令建。gateway 按地址的限流要关掉（本机 `RATE_LIMIT_IP=off make run`，集群上 `LOADTEST=1` 部署 gateway）。发完之后的核对：`recon -pairs coupon` 的计数核对（配额账、张数、每人已领数、不超过总量）。
 - **ratelimit 限流验证**：A 组（`A_USERS` 个用户合计 `A_RATE`/s）远超单用户限额，B 组（`B_RATE`/s，大量用户）正常。指标按 `load_group=A/B` 拆开。汇总里每组有：下单请求数、受理比例、`RATE_LIMITED` 比例、`BACKLOGGED` 比例、下单耗时和受理耗时。看 A 组被限流的比例，以及 B 组的耗时和成功率是否被 A 组拖累。两组都只下单、不轮询。
 
 ## 订单号清单怎么出来的

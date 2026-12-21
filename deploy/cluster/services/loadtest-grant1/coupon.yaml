@@ -1,0 +1,6 @@
+# 8b 抢券压测的对照组：LOADTEST_GRANT1=1 部署 coupon 时叠在 ../coupon.yaml 之上（scripts/cluster/services.sh）。
+# 一份配额只有一张，相当于没有配额：每领一张券都改一次全局库的批次行（设计文档 8b（四）的 4.4、第 8 节）。
+# 只影响之后新要的配额；已经分到各 slot 手里的不收回，所以对照要用新建的批次。
+# 恢复：不带 LOADTEST_GRANT1=1 再部署一次。
+config:
+  COUPON_GRANT_MAX: "1"

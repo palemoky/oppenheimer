@@ -18,15 +18,15 @@ K6_IMAGE="${K6_IMAGE:-grafana/k6:2.4.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit | rider | nearby) ;;
+  order | flash | mixed | ratelimit | rider | nearby | claim) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim）" >&2
     exit 2
     ;;
 esac
@@ -35,7 +35,8 @@ esac
 VARS="BASE_URL HOST_HEADER RUN_ID USER_BASE USER_COUNT SKUS MERCHANTS RATE DURATION STAGES MAX_VUS PRE_VUS
 POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE
 RIDERS REPORT_INTERVAL_S ACCEPT_RATIO REJECT_RATIO DELIVER_S ORDER_RATE TRACK_RATIO TRACK_TIMEOUT_S TRACK_INTERVAL_MS SKU_MERCHANTS ORDER_START_S DRAIN_S
-DELIVERABLE_RATIO JITTER_M RADIUS_MIX NEARBY_LIMIT"
+DELIVERABLE_RATIO JITTER_M RADIUS_MIX NEARBY_LIMIT
+BATCH_ID DUP_RATIO CLAIM_RETRIES CLAIM_RETRY_BASE_MS"
 
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%S)-$SCENARIO}"
 export RUN_ID
