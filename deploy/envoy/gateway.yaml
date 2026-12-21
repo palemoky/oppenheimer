@@ -432,8 +432,12 @@ static_resources:
         thresholds:
           - priority: DEFAULT
             # 并发隔离：这个调用方对这个下游同时在途的请求数上限。超过的立刻返回 UNAVAILABLE（overflow）。
-            max_requests: 128
-            max_pending_requests: 128
+            # 比别的下游（128）大：下单、领券、支付都先过风控，它看到的是入口的全部并发；而这一跳的时限只有 0.1 秒
+            # （别的是 3 秒），在途的请求最多占 0.1 秒，上限放大 8 倍，风控挂住时压在 gateway 里的请求时间总量仍然更小。
+            # 128 的时候（2026-12-21，PR #53 的 CI）：e2e 里秒杀的 300 个并发下单把它占满，溢出了 23 个请求，
+            # 下单按预案放行看不出来，同一时刻的一次领券按预案答了 503 RISK_UNAVAILABLE。
+            max_requests: 1024
+            max_pending_requests: 1024
             max_connections: 16
             # 同步调用链上不重试，由客户端带幂等键重试。
             max_retries: 0
