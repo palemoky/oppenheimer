@@ -416,6 +416,92 @@ func TestGatedLandingSameKeyTwoCouponsInOneBatch(t *testing.T) {
 	}
 }
 
+// lostReply 让闸门的受理脚本在 Redis 里照常执行，回复却“丢了”：调用方看到的是超时。
+type lostReply struct{ on atomic.Bool }
+
+func (*lostReply) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (*lostReply) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h *lostReply) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if n := cmd.Name(); (n == "evalsha" || n == "eval") && h.on.CompareAndSwap(true, false) {
+			err = errors.New("i/o timeout (reply dropped by the test)")
+			cmd.SetErr(err)
+		}
+		return err
+	}
+}
+
+// 受理时闸门调用超时、其实执行了：过一会儿核对到占用还在，把消息补发出去，这张券照常落库；
+// 用户带同一个键重试拿到的是同一张。没有这一步时，这笔占用要等回收任务，过载时成堆的这种占用会触发背压（C1）。
+func TestGatedAdmissionWithLostReplyIsFinished(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	g.svc.unknownDelay = 0
+	hook := &lostReply{}
+	g.rdb.AddHook(hook)
+	batch := g.gatedBatch(t, 10, 1)
+	g.mustClaim(t, 6, batch, "warm") // 批次装进闸门
+
+	hook.on.Store(true)
+	_, err := g.claim(t.Context(), 7, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	g.svc.unknown.Wait()
+	if st := g.land(t); st.landed != 2 || st.lost != 0 {
+		t.Fatalf("land = %+v, want the warm-up claim and the finished one", st)
+	}
+	g.checkBooks(t, batch, 2)
+	// 重试是重放：同一张券，已经在库里，不再发消息。
+	c := g.mustClaim(t, 7, batch, "k")
+	if msgs := g.q.take(); len(msgs) != 0 {
+		t.Errorf("replay queued %d messages", len(msgs))
+	}
+	got, found, err := g.store.GetUserCoupon(t.Context(), 7, c.GetUserCouponId())
+	if err != nil || !found || !got.ClaimedAt.Equal(c.GetClaimTime().AsTime()) {
+		t.Errorf("landed coupon = %+v (found %v, err %v), replay answered %v", got, found, err, c)
+	}
+}
+
+// 重试先到（重放把消息发了），核对后到：消息多发一遍，落库只写一张，没有人丢券。
+// 这是选“补发”而不选“归还”的那个次序：归还的话，重放发出去的那条消息会认领不到占用。
+func TestGatedAdmissionWithLostReplyRacesTheRetry(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	g.svc.unknownDelay = 200 * time.Millisecond
+	hook := &lostReply{}
+	g.rdb.AddHook(hook)
+	batch := g.gatedBatch(t, 10, 1)
+	g.mustClaim(t, 6, batch, "warm")
+	g.land(t)
+
+	hook.on.Store(true)
+	_, err := g.claim(t.Context(), 7, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	retried := g.mustClaim(t, 7, batch, "k") // 重放：占用在、没被认领，补发消息并答 200
+	g.svc.unknown.Wait()
+	msgs := g.q.take()
+	if len(msgs) != 2 {
+		t.Fatalf("%d messages queued, want 2 (the replay's and the follow-up's)", len(msgs))
+	}
+	if st := g.landMsgs(t, msgs); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v, want 1 landed and nobody lost", st)
+	}
+	g.checkBooks(t, batch, 2)
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), retried)
+}
+
+// 闸门调用出错而且确实没有执行：核对不到占用，什么都不发。
+func TestGatedAdmissionThatNeverRanIsLeftAlone(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+	c := g.svc.mint(store.Batch{ID: batch}, store.Template{}, 7, 922697686360391687, "k", t0)
+	g.svc.resolveUnknownAdmission(t.Context(), c)
+	if msgs := g.q.take(); len(msgs) != 0 {
+		t.Errorf("%d messages queued for a hold that does not exist", len(msgs))
+	}
+}
+
 // 事务提交之后、结清之前崩溃：重新投递时认出券已经在库里，只把占用结清，不多要配额。
 func TestGatedLandingSettlesAfterCrashBeforeSettle(t *testing.T) {
 	g := newGatedEnv(t, stockgate.BacklogLimit{})

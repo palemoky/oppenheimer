@@ -58,6 +58,8 @@ var (
 	// 第二版在落库时记，受理时记的是 coupon.claim.admitted。两个数的差是还在路上的，加上丢掉的。
 	claimsAdmitted = otelx.Counter(meter, "coupon.claim.admitted",
 		"闸门放行、消息已经发出去的领券次数（已经答了 200；幂等重放不计）")
+	unknownAdmissions = otelx.Counter(meter, "coupon.claim.unknown_admissions",
+		"受理时闸门调用出错、事后去核对的次数，按结果分：sent 占用在、补发了消息；absent 没有占用；claimed 已经在落库；failed 核对或补发失败；dropped 在等的太多，没有排")
 	claimsBacklogged = otelx.Counter(meter, "coupon.claim.backlogged",
 		"领券被闸门的背压拒绝的次数，按拒绝的那一条规则分：queue、stale、stalled")
 	claimsLost = otelx.Counter(meter, "coupon.claim.lost",
@@ -87,6 +89,12 @@ var (
 	lostUserLimit = metric.WithAttributes(attribute.String("reason", "user_limit"))
 	lostDuplicate = metric.WithAttributes(attribute.String("reason", "duplicate_key"))
 	lostHoldGone  = metric.WithAttributes(attribute.String("reason", "hold_gone"))
+
+	unknownSent    = metric.WithAttributes(attribute.String("outcome", "sent"))
+	unknownAbsent  = metric.WithAttributes(attribute.String("outcome", "absent"))
+	unknownClaimed = metric.WithAttributes(attribute.String("outcome", "claimed"))
+	unknownFailed  = metric.WithAttributes(attribute.String("outcome", "failed"))
+	unknownDropped = metric.WithAttributes(attribute.String("outcome", "dropped"))
 )
 
 // rejectReasons 是领券和锁券会返回的业务拒绝原因码。标签预先建好，热路径上不分配；

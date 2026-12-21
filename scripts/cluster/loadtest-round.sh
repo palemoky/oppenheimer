@@ -97,6 +97,7 @@ snapshot() { # 窗口秒数 [往回偏移的秒数，默认 35]
   section "领券的闸门里未认领、已认领的占用（这一段的最大值）" \
     "max(max_over_time(coupon_gate_unclaimed_holds{$ns}$R)) or max(max_over_time(coupon_gate_claimed_holds{$ns}$R))"
   section "回收任务还掉的占用（这一段的个数）" "sum(increase(coupon_gate_reaped_total{$ns}$R))"
+  section "受理时闸门调用出错、事后核对的（这一段的个数），按结果" "sum by (outcome) (increase(coupon_claim_unknown_admissions_total{$ns}$R)) > 0"
   section "订单读（每秒），按方式和来源" "sum by (mode,source,partial) (rate(order_reads_total{$ns}$R)) > 0"
   section "限流的判定（每秒）" "sum by (rule,outcome) (rate(gateway_ratelimit_decisions_total{$ns}$R)) > 0"
   section "舱壁拒绝（每秒）" "sum by (name) (rate(order_bulkhead_rejected_total{$ns}$R)) > 0"
