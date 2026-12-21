@@ -99,6 +99,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [cdc.md](cdc.md) | `CDCLagging`、`CDCLaggingTooLong`、`CDCPipelineMissing`、`CDCPipelineFailing` |
 | [breaker.md](breaker.md) | `BreakerOpen`、`OrderLandingBreakerOpen` |
 | [coupon-expire.md](coupon-expire.md) | `CouponExpireStalled`、`CouponExpireFailing`、`CouponExpireShardIdle` |
+| [coupon-claim-gate.md](coupon-claim-gate.md) | `CouponClaimLost`、`CouponLandingSlow`、`CouponGateHoldsStuck` |
 | [degrade.md](degrade.md) | `DegradeSwitchLeftOff` |
 | [ratelimit-fallback.md](ratelimit-fallback.md) | `RateLimitFallingBack` |
 | [order-read-busy.md](order-read-busy.md) | `OrderReadBulkheadRejecting` |

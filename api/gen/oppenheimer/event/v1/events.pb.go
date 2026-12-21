@@ -1762,6 +1762,87 @@ func (x *CouponsExpiringSoon) GetEarliestExpireTime() *timestamppb.Timestamp {
 	return nil
 }
 
+// CouponClaim 是 topic coupon.claims 的消息：闸门已经放行、等着落库的一次领券（设计文档 8b（五），ADR-0072）。
+// 券服务自己发、自己按批消费；分区是用户的 slot（发的时候指定），一批消息因此都在同一个 slot、同一个库里。
+// 券的其余内容（模板、有效期、提醒时间）由批次、模板和 claim_time_ms 算出来，受理时答复的和落库时写的是同一个算法。
+// 按至少一次投递：落库按券号和幂等键去重。
+type CouponClaim struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	UserCouponId   int64                  `protobuf:"varint,1,opt,name=user_coupon_id,json=userCouponId,proto3" json:"user_coupon_id,omitempty"`
+	UserId         int64                  `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	BatchId        int64                  `protobuf:"varint,3,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	// 受理时间，Unix 毫秒。闸门的占用上记的是同一个数。
+	ClaimTimeMs   int64 `protobuf:"varint,5,opt,name=claim_time_ms,json=claimTimeMs,proto3" json:"claim_time_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CouponClaim) Reset() {
+	*x = CouponClaim{}
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CouponClaim) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CouponClaim) ProtoMessage() {}
+
+func (x *CouponClaim) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_event_v1_events_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CouponClaim.ProtoReflect.Descriptor instead.
+func (*CouponClaim) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_event_v1_events_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *CouponClaim) GetUserCouponId() int64 {
+	if x != nil {
+		return x.UserCouponId
+	}
+	return 0
+}
+
+func (x *CouponClaim) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *CouponClaim) GetBatchId() int64 {
+	if x != nil {
+		return x.BatchId
+	}
+	return 0
+}
+
+func (x *CouponClaim) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *CouponClaim) GetClaimTimeMs() int64 {
+	if x != nil {
+		return x.ClaimTimeMs
+	}
+	return 0
+}
+
 var File_oppenheimer_event_v1_events_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
@@ -1889,7 +1970,13 @@ const file_oppenheimer_event_v1_events_proto_rawDesc = "" +
 	"\x04body\"\x8b\x01\n" +
 	"\x13CouponsExpiringSoon\x12&\n" +
 	"\x0fuser_coupon_ids\x18\x01 \x03(\x03R\ruserCouponIds\x12L\n" +
-	"\x14earliest_expire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x12earliestExpireTime*\x84\x01\n" +
+	"\x14earliest_expire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x12earliestExpireTime\"\xb4\x01\n" +
+	"\vCouponClaim\x12$\n" +
+	"\x0euser_coupon_id\x18\x01 \x01(\x03R\fuserCouponId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12\x19\n" +
+	"\bbatch_id\x18\x03 \x01(\x03R\abatchId\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\x12\"\n" +
+	"\rclaim_time_ms\x18\x05 \x01(\x03R\vclaimTimeMs*\x84\x01\n" +
 	"\x12PaymentDisposition\x12#\n" +
 	"\x1fPAYMENT_DISPOSITION_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cPAYMENT_DISPOSITION_ACCEPTED\x10\x01\x12'\n" +
@@ -1909,7 +1996,7 @@ func file_oppenheimer_event_v1_events_proto_rawDescGZIP() []byte {
 }
 
 var file_oppenheimer_event_v1_events_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_oppenheimer_event_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_oppenheimer_event_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_oppenheimer_event_v1_events_proto_goTypes = []any{
 	(PaymentDisposition)(0),       // 0: oppenheimer.event.v1.PaymentDisposition
 	(*OrderEvent)(nil),            // 1: oppenheimer.event.v1.OrderEvent
@@ -1935,11 +2022,12 @@ var file_oppenheimer_event_v1_events_proto_goTypes = []any{
 	(*DispatchFailed)(nil),        // 21: oppenheimer.event.v1.DispatchFailed
 	(*CouponEvent)(nil),           // 22: oppenheimer.event.v1.CouponEvent
 	(*CouponsExpiringSoon)(nil),   // 23: oppenheimer.event.v1.CouponsExpiringSoon
-	(*timestamppb.Timestamp)(nil), // 24: google.protobuf.Timestamp
-	(*v1.Money)(nil),              // 25: oppenheimer.common.v1.Money
+	(*CouponClaim)(nil),           // 24: oppenheimer.event.v1.CouponClaim
+	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
+	(*v1.Money)(nil),              // 26: oppenheimer.common.v1.Money
 }
 var file_oppenheimer_event_v1_events_proto_depIdxs = []int32{
-	24, // 0: oppenheimer.event.v1.OrderEvent.occur_time:type_name -> google.protobuf.Timestamp
+	25, // 0: oppenheimer.event.v1.OrderEvent.occur_time:type_name -> google.protobuf.Timestamp
 	2,  // 1: oppenheimer.event.v1.OrderEvent.paid:type_name -> oppenheimer.event.v1.OrderPaid
 	4,  // 2: oppenheimer.event.v1.OrderEvent.cancelled:type_name -> oppenheimer.event.v1.OrderCancelled
 	5,  // 3: oppenheimer.event.v1.OrderEvent.closed:type_name -> oppenheimer.event.v1.OrderClosed
@@ -1949,25 +2037,25 @@ var file_oppenheimer_event_v1_events_proto_depIdxs = []int32{
 	9,  // 7: oppenheimer.event.v1.OrderEvent.refunded:type_name -> oppenheimer.event.v1.OrderRefunded
 	3,  // 8: oppenheimer.event.v1.OrderPaid.delivery:type_name -> oppenheimer.event.v1.PaidDelivery
 	0,  // 9: oppenheimer.event.v1.PaymentResultHandled.disposition:type_name -> oppenheimer.event.v1.PaymentDisposition
-	25, // 10: oppenheimer.event.v1.RefundRequested.amount:type_name -> oppenheimer.common.v1.Money
+	26, // 10: oppenheimer.event.v1.RefundRequested.amount:type_name -> oppenheimer.common.v1.Money
 	10, // 11: oppenheimer.event.v1.OrderRefunded.lines:type_name -> oppenheimer.event.v1.RefundedLine
-	24, // 12: oppenheimer.event.v1.PaymentEvent.occur_time:type_name -> google.protobuf.Timestamp
+	25, // 12: oppenheimer.event.v1.PaymentEvent.occur_time:type_name -> google.protobuf.Timestamp
 	12, // 13: oppenheimer.event.v1.PaymentEvent.completed:type_name -> oppenheimer.event.v1.PaymentCompleted
 	13, // 14: oppenheimer.event.v1.PaymentEvent.refund_completed:type_name -> oppenheimer.event.v1.RefundCompleted
-	25, // 15: oppenheimer.event.v1.PaymentCompleted.amount:type_name -> oppenheimer.common.v1.Money
-	25, // 16: oppenheimer.event.v1.RefundCompleted.amount:type_name -> oppenheimer.common.v1.Money
+	26, // 15: oppenheimer.event.v1.PaymentCompleted.amount:type_name -> oppenheimer.common.v1.Money
+	26, // 16: oppenheimer.event.v1.RefundCompleted.amount:type_name -> oppenheimer.common.v1.Money
 	16, // 17: oppenheimer.event.v1.OrderSubmitted.items:type_name -> oppenheimer.event.v1.SubmittedItem
-	24, // 18: oppenheimer.event.v1.OrderSubmitted.accept_time:type_name -> google.protobuf.Timestamp
-	24, // 19: oppenheimer.event.v1.OrderSubmitted.expire_time:type_name -> google.protobuf.Timestamp
+	25, // 18: oppenheimer.event.v1.OrderSubmitted.accept_time:type_name -> google.protobuf.Timestamp
+	25, // 19: oppenheimer.event.v1.OrderSubmitted.expire_time:type_name -> google.protobuf.Timestamp
 	15, // 20: oppenheimer.event.v1.OrderSubmitted.delivery:type_name -> oppenheimer.event.v1.SubmittedDelivery
-	24, // 21: oppenheimer.event.v1.OrderCloseDue.expire_time:type_name -> google.protobuf.Timestamp
-	24, // 22: oppenheimer.event.v1.DispatchEvent.occur_time:type_name -> google.protobuf.Timestamp
+	25, // 21: oppenheimer.event.v1.OrderCloseDue.expire_time:type_name -> google.protobuf.Timestamp
+	25, // 22: oppenheimer.event.v1.DispatchEvent.occur_time:type_name -> google.protobuf.Timestamp
 	19, // 23: oppenheimer.event.v1.DispatchEvent.accepted:type_name -> oppenheimer.event.v1.DispatchAccepted
 	20, // 24: oppenheimer.event.v1.DispatchEvent.delivered:type_name -> oppenheimer.event.v1.DispatchDelivered
 	21, // 25: oppenheimer.event.v1.DispatchEvent.failed:type_name -> oppenheimer.event.v1.DispatchFailed
-	24, // 26: oppenheimer.event.v1.CouponEvent.occur_time:type_name -> google.protobuf.Timestamp
+	25, // 26: oppenheimer.event.v1.CouponEvent.occur_time:type_name -> google.protobuf.Timestamp
 	23, // 27: oppenheimer.event.v1.CouponEvent.expiring_soon:type_name -> oppenheimer.event.v1.CouponsExpiringSoon
-	24, // 28: oppenheimer.event.v1.CouponsExpiringSoon.earliest_expire_time:type_name -> google.protobuf.Timestamp
+	25, // 28: oppenheimer.event.v1.CouponsExpiringSoon.earliest_expire_time:type_name -> google.protobuf.Timestamp
 	29, // [29:29] is the sub-list for method output_type
 	29, // [29:29] is the sub-list for method input_type
 	29, // [29:29] is the sub-list for extension type_name
@@ -2007,7 +2095,7 @@ func file_oppenheimer_event_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_event_v1_events_proto_rawDesc), len(file_oppenheimer_event_v1_events_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -1,0 +1,108 @@
+# 领券第二版：丢券、落库慢、占用没结清
+
+覆盖的告警：`CouponClaimLost`（critical）、`CouponLandingSlow`（warning）、`CouponGateHoldsStuck`（warning）
+
+规则：[business.yaml](../../deploy/cluster/monitoring/rules/business.yaml) 的 `business.pipeline` 组。出处：[ADR-0072](../adr/0072-coupon-claim-gate-then-batch-landing.md)、设计 [8b（五）](../design/8b-coupon-claim-v2.md)。
+
+## 这条告警在说什么
+
+批次是 `gated` 时，领券不直接写库。流程是：
+
+1. 请求在 Redis 闸门（redis-gate，键前缀 `coupon:`）上放行，占住一个名额。
+2. 发一条消息到 Kafka 的 `coupon.claims`（8 个分区，等于券的 slot 数），同步答 200。
+3. coupon 自己用消费者组 `coupon.claims` 按批消费，一个事务写一批券，提交之后结清占用。
+4. 回收任务（日志里的 `gate-reaper`，10 秒一轮）还掉放行后超过宽限期（1 分钟）仍没被认领的占用。
+
+用户在第 2 步已经拿到 200。所以第 3 步没写出券，就是“用户得到过 200、最后没有券”。
+
+- **`CouponClaimLost`**：`coupon_claim_lost_total` 在 10 分钟里有增加（按 `reason`）。平时应当是 0，没有 `for`，一次就响。`reason` 的含义：
+  - `hold_gone`：落库时闸门里的占用已经不在，券也不在库里。占用被回收任务还掉了（消息排队超过宽限期），或者 redis-gate 丢了数据（主从切换最后几百毫秒的写入没复制过去，或整个实例的数据没了）。同一条消息重复投递时这个值可能多记。
+  - `no_stock`、`user_limit`、`duplicate_key`：占用还在，但库拒掉了。库里这个 slot 的配额不够、这个用户已到上限、或者幂等键早已有一张券。原因是闸门里的数偏了（Redis 丢过数据之后装载，闸门多放了人），库是最后一道关，所以拒掉。
+- **`CouponLandingSlow`**：`coupon_land_delay_seconds`（从放行到写进库）的 p99 超过 15 秒，持续 2 分钟。15 秒是回收宽限期（1 分钟）和背压等待上限（`CLAIM_MAX_WAIT`，默认 30 秒）的一半，意思是队尾的消息离被回收已经不远。阈值是拟的，等第二版压测量到真实的落库延迟后再定。平时没有 gated 批次的流量，没有观测值，不响。
+- **`CouponGateHoldsStuck`**：`coupon_gate_claimed_holds`（闸门里已认领、还没结清的占用数，回收任务每轮读一次）大于 0，持续 15 分钟。平时接近 0。回收任务只还未认领的占用，不会动已认领的，所以它们要人看。
+
+## 影响
+
+- `CouponClaimLost`：**有用户拿到过 200 而没有券**。数量不会超过偏差本身，不会超发、不会超过每人的限领。当天看，响了就开始查。
+- `CouponLandingSlow`：用户已经得到 200，但券晚些才进“我的券”。再慢下去就变成 `hold_gone`。有 gated 批次在抢时现在就看。
+- `CouponGateHoldsStuck`：用户的券多半已经在库里，影响的是闸门的计数（占着一个名额没结清）。当天看。
+
+## 先看什么
+
+1. 哪个原因、多少：
+   `scripts/cluster/monitoring.sh promql 'sum by (reason) (increase(coupon_claim_lost_total{k8s_namespace_name="oppenheimer"}[1h]))'`
+2. 放行了多少、落库了多少、被回收了多少，三个数对得上吗（放行减落库约等于还在路上的加丢的）：
+   `scripts/cluster/monitoring.sh promql 'sum(increase(coupon_claim_admitted_total{k8s_namespace_name="oppenheimer"}[1h]))'`
+   `scripts/cluster/monitoring.sh promql 'sum(increase(coupon_claimed_total{k8s_namespace_name="oppenheimer"}[1h]))'`
+   `scripts/cluster/monitoring.sh promql 'sum(increase(coupon_gate_reaped_total{k8s_namespace_name="oppenheimer"}[1h]))'`
+3. 落库延迟和每批条数、被背压拒绝的情况：
+   `scripts/cluster/monitoring.sh promql 'histogram_quantile(0.99, sum by (le) (rate(coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer"}[5m])))'`
+   `scripts/cluster/monitoring.sh promql 'histogram_quantile(0.99, sum by (le) (rate(coupon_land_batch_size_bucket{k8s_namespace_name="oppenheimer"}[5m])))'`
+   `scripts/cluster/monitoring.sh promql 'sum by (rule) (increase(coupon_claim_backlogged_total{k8s_namespace_name="oppenheimer"}[10m]))'`
+4. 闸门里现在有多少占用：
+   `scripts/cluster/monitoring.sh promql 'max(coupon_gate_unclaimed_holds{k8s_namespace_name="oppenheimer"})'`（等着落库的）
+   `scripts/cluster/monitoring.sh promql 'max(coupon_gate_claimed_holds{k8s_namespace_name="oppenheimer"})'`（已认领没结清的）
+5. 消费者的滞后和有没有被挡住：
+   `scripts/cluster/monitoring.sh promql 'sum by (partition) (kafka_consumergroup_lag{consumergroup="coupon.claims"})'`
+   `scripts/cluster/monitoring.sh promql 'max by (messaging_consumer_group_name) (kafkax_consumer_oldest_pending_age_seconds{k8s_namespace_name="oppenheimer",messaging_consumer_group_name=~".*coupon.claims"})'`
+6. redis-gate 有没有换过主：看 `RedisDown`、`RedisSentinelDown` 有没有响过，再查 Sentinel：
+   `KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n redis exec redis-gate-sentinel-0 -c sentinel -- redis-cli -p 26379 sentinel get-master-addr-by-name gate`
+   换主的日志和时间见 [redis-down.md](redis-down.md)、[redis-sentinel.md](redis-sentinel.md)。
+7. coupon 的日志：`{service_name="coupon"} | json | level=~"WARN|ERROR"`，关键词 `gate-reaper`、`unclaimed coupon hold returned`、`claimed coupon holds were never settled`。
+8. 开关 `coupon_gate` 有没有被关：`scripts/cluster/degrade.sh coupon`。
+
+## 常见的原因和各自的处理
+
+**`CouponClaimLost`**
+
+- **`hold_gone`，同时 `coupon_gate_reaped_total` 在涨。** 消息排队超过了宽限期，被回收任务还掉。落库太慢，按下面“落库慢”处理；已经丢的券无法补（用户拿到的 200 里有券号，可以用券号去库里核对是否真的没有）。要降低再发生的概率，先降背压的上限（`CLAIM_MAX_QUEUE`、`CLAIM_MAX_WAIT`），这两个值压测之后再定。
+- **`hold_gone`，`coupon_gate_reaped_total` 没涨。** 多半是 redis-gate 丢了数据：第 6 步确认有没有换主，或者实例重启过。丢的人数不超过当时还在路上的消息数。闸门重新装载之后会把这些名额放给后来的人，不超发。不需要补救，记下发生的时间和数量。
+- **`no_stock`、`user_limit`、`duplicate_key`。** Redis 丢过数据，闸门多放了人，库拒掉了。这是设计内的结果，**会自己收敛**：每拒一笔，闸门的偏差就小一份，丢的人数不会超过偏差本身。**不要手工改 Redis 里的数。**
+- **不是 Redis 的事而一直在涨。** 查日志里这几条拒绝的细节（批次、用户），可能是代码或数据的问题，交给开发者。
+
+**`CouponLandingSlow`（落库慢）**
+
+- **消费者跟不上或不在。** 第 5 步的滞后在涨、位点不动：看 coupon 的 Pod（`KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer get pods`）、有没有在再均衡；同时 `ConsumerNotConsuming`、`ConsumerBlocked` 会响，按 [consumer-blocked.md](consumer-blocked.md) 处理。
+- **每批条数很小。** `coupon_land_batch_size` 的 p50 一直是 1 到 2，说明每批的开销摊不开，往往是消息在各分区上很分散或消费者被别的事拖着。
+- **分片库慢。** 一批是在一个事务里写的，库慢整批都慢：见 [mysql-locks.md](mysql-locks.md)、[mysql-connections.md](mysql-connections.md)；全局库的配额行争用也会拖慢（向全局库要配额时）。
+- **redis-gate 慢。** 落库要逐条认领占用，每条一次往返：看 Redis 的延迟，见 [redis-down.md](redis-down.md)、[redis-gate-memory.md](redis-gate-memory.md)。
+- 处理不了时，用开关停掉新的受理，见下面。
+
+**停掉受理（开关 `coupon_gate`）**
+
+- 关掉：`scripts/cluster/degrade.sh coupon coupon_gate off`。关掉之后 gated 批次的领券答 503 `COUPON_UNAVAILABLE`，**已经放行的照常落库**，不是 gated 的批次不受影响。
+- 恢复：`scripts/cluster/degrade.sh coupon coupon_gate auto`。
+- 开关在进程内存里、每个 Pod 各管各的，脚本会逐个 Pod 改并打印各 Pod 的当前值；之后新起的 Pod 回到初始值。关着超过 1 小时会响 `DegradeSwitchLeftOff`，见 [degrade.md](degrade.md)。
+- 关掉受理之后，消费者追上、`coupon_gate_unclaimed_holds` 回到 0 再看别的。
+
+**`CouponGateHoldsStuck`（已认领的占用没结清）**
+
+- **落库的消息进了死信。** `ConsumerDeadLettered` 同时响（topic `coupon.claims`）：按 [consumer-dead-letter.md](consumer-dead-letter.md) 看死信里是什么消息、为什么不对。
+- **提交之后结清一直失败。** 日志里有 `finish hold <券号>` 开头的错误（消费者把落库函数返回的错误记下来），或者 `coupon gate breaker changed`：先恢复 redis-gate，下一次投递会再结清（结清对不存在的占用什么都不做）。
+- **人工核对。** 回收任务在日志里报 `claimed coupon holds were never settled`，带第一个券号。列出已认领的占用（只读）：
+  `KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n redis exec redis-gate-0 -c redis -- redis-cli zrange coupon:gate:claimed 0 20 withscores`
+  （redis-gate-0 不一定是主库，读用哪个都行；密码以集群清单为准，现在没有设。）每个券号到两个分片库里查：
+  `SELECT user_coupon_id, user_id, batch_id, status FROM user_coupon WHERE user_coupon_id = <券号>;`（在 `coupon_db_0` 和 `coupon_db_1` 上各查一次，有一边会有。）
+  - **券在库里。** 用户拿到了券，只是闸门里的占用没清。记下券号。这时批次的剩余数在闸门里是对的（数量不加回），只有“已认领”的记录留着，不影响放行。**不要手工删 Redis 里的键。**
+  - **券不在库里。** 这是丢了一张，按 `CouponClaimLost` 记下批次、用户、券号，交给开发者。
+  对库的操作先向主人确认。
+
+## 怎么确认恢复了
+
+- `CouponClaimLost`：`sum(increase(coupon_claim_lost_total[10m]))` 回到 0，告警在 10 分钟后自己恢复。丢掉的券不会回来，要把时间、批次、数量记在“历史”里。
+- `CouponLandingSlow`：落库延迟的 p99 回到 15 秒以下，`coupon.claims` 的滞后回到 0。
+- `CouponGateHoldsStuck`：`coupon_gate_claimed_holds` 回到 0 附近。
+- 开关改过的：`scripts/cluster/degrade.sh coupon` 里 `coupon_gate` 回到 `auto`。
+- 放行数、落库数和回收数重新对得上（第 2 步）。
+
+## 怎么人为触发它
+
+都没有验证过。故障注入动手前要先登记到阶段计划（[phase-8-coupon.md](../plan/phase-8-coupon.md)），并先拿到主人对具体做法的同意：
+
+- `CouponLandingSlow`：压测抢 gated 批次时把 coupon 缩到 1 个副本或给分片库加压，让落库延迟升到 15 秒以上；或者只验证规则本身（`make rules-test` 的 cs1、cs2）。
+- `CouponClaimLost`：对 redis-gate 做一次主从切换（见 [redis-down.md](redis-down.md)）同时有 gated 批次的领券在路上；或者把回收宽限期（`CLAIM_REAP_GRACE`）调得比落库延迟还短。规则本身的验证见 `make rules-test` 的 cl1、cl2。
+- `CouponGateHoldsStuck`：让一条 `coupon.claims` 的消息进死信（handler 标 `Permanent` 的数据错误），15 分钟后响；规则本身见 ch1、ch2。
+
+## 历史
+
+（还没有真的响过）

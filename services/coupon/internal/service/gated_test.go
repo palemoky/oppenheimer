@@ -1,0 +1,648 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"google.golang.org/grpc/codes"
+
+	"github.com/palemoky/oppenheimer/api/eventx"
+	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/kafkax"
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
+	"github.com/palemoky/oppenheimer/pkg/testredis"
+	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
+)
+
+// 领券第二版的测试（设计文档 8b（五），ADR-0072）。闸门对着真的 Redis；Kafka 用 queue 代替：
+// 受理发出去的消息留在内存里，测试决定什么时候把它们交给落库（land），这样“放行了还没落库”是一个可以停住的时刻。
+
+// queue 是假的 kafkax.Sender。
+type queue struct {
+	mu   sync.Mutex
+	recs []kafkax.Record
+	// fail 不为 nil 时 Send 返回它，消息不进队列；drop 为真时 Send 说成功、消息却丢掉（进程在放行之后、发出之前崩溃）。
+	fail error
+	drop bool
+}
+
+func (q *queue) Send(_ context.Context, recs ...kafkax.Record) ([]error, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.fail != nil {
+		errs := make([]error, len(recs))
+		for i := range errs {
+			errs[i] = q.fail
+		}
+		return errs, q.fail
+	}
+	if !q.drop {
+		q.recs = append(q.recs, recs...)
+	}
+	return make([]error, len(recs)), nil
+}
+
+// take 取走队列里的全部消息。
+func (q *queue) take() []kafkax.Message {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	msgs := make([]kafkax.Message, len(q.recs))
+	for i, r := range q.recs {
+		msgs[i] = kafkax.Message{Topic: r.Topic, Partition: r.Partition, Key: r.Key, Value: r.Value}
+	}
+	q.recs = nil
+	return msgs
+}
+
+func (q *queue) set(fail error, drop bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.fail, q.drop = fail, drop
+}
+
+type gatedEnv struct {
+	*env
+	rdb    redis.UniversalClient
+	prefix string
+	gate   *stockgate.Gate
+	q      *queue
+}
+
+func newGatedEnv(t *testing.T, backlog stockgate.BacklogLimit) *gatedEnv {
+	t.Helper()
+	rdb, prefix := testredis.New(t)
+	// WithRequestTime：占用的年龄按测试的时钟算，回收任务的宽限期才能用 setNow 走过去。
+	g := &gatedEnv{rdb: rdb, prefix: prefix, gate: stockgate.New(rdb, prefix, stockgate.WithRequestTime()), q: &queue{}}
+	g.env = newEnvWith(t, WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog}))
+	return g
+}
+
+// gatedBatch 建一个现在可以领的 gated 批次。
+func (g *gatedEnv) gatedBatch(t *testing.T, total int64, perUser int32) int64 {
+	t.Helper()
+	id, err := g.store.CreateBatch(t.Context(), store.Batch{
+		TemplateID: g.template(t, fixed20), Total: total, PerUserLimit: perUser,
+		ClaimFrom: t0.Add(-time.Hour), ClaimUntil: t0.Add(time.Hour), Gated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// land 把队列里的消息交给落库，一个分区一批，各分区并行（和消费者一样）。
+func (g *gatedEnv) land(t *testing.T) landStats {
+	t.Helper()
+	return g.landMsgs(t, g.q.take())
+}
+
+func (g *gatedEnv) landMsgs(t *testing.T, msgs []kafkax.Message) landStats {
+	t.Helper()
+	byPartition := map[int32][]kafkax.Message{}
+	for _, m := range msgs {
+		byPartition[m.Partition] = append(byPartition[m.Partition], m)
+	}
+	var (
+		mu    sync.Mutex
+		total landStats
+		wg    sync.WaitGroup
+	)
+	for _, batch := range byPartition {
+		wg.Go(func() {
+			st, err := g.svc.handleClaims(t.Context(), batch)
+			if err != nil {
+				t.Errorf("land: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			total.landed += st.landed
+			total.lost += st.lost
+		})
+	}
+	wg.Wait()
+	return total
+}
+
+// wipe 删掉闸门在 Redis 里的全部数据。
+func (g *gatedEnv) wipe(t *testing.T) {
+	t.Helper()
+	iter := g.rdb.Scan(t.Context(), 0, g.prefix+"*", 1000).Iterator()
+	for iter.Next(t.Context()) {
+		if err := g.rdb.Del(t.Context(), iter.Val()).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *gatedEnv) coupons(t *testing.T, batch int64) (n int) {
+	t.Helper()
+	if err := g.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM user_coupon WHERE batch_id = ?`, batch).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// checkBooks 核对一个批次的账：库里的张数、各 slot 的已领数之和都是 want；全局分出去的等于各 slot 的配额之和，不超过总量；
+// 闸门里没有留下占用。
+func (g *gatedEnv) checkBooks(t *testing.T, batch int64, want int) {
+	t.Helper()
+	if n := g.coupons(t, batch); n != want {
+		t.Errorf("%d coupons in the database, want %d", n, want)
+	}
+	b, _, err := g.store.GetBatch(t.Context(), batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quota, claimed int64
+	for slot := range g.store.Slots() {
+		q, _, err := g.store.GetSlotQuota(t.Context(), slot, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		global, err := g.store.GlobalSlotQuota(t.Context(), batch, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Quota > global || q.Claimed > q.Quota {
+			t.Errorf("slot %d: quota %d (global %d), claimed %d", slot, q.Quota, global, q.Claimed)
+		}
+		quota += global
+		claimed += q.Claimed
+	}
+	if claimed != int64(want) || quota != b.Allocated || b.Allocated > b.Total {
+		t.Errorf("claimed %d (want %d), slot quotas %d, allocated %d, total %d", claimed, want, quota, b.Allocated, b.Total)
+	}
+	unclaimed, held, err := g.gate.Queued(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unclaimed != 0 || held != 0 {
+		t.Errorf("gate still has %d unclaimed and %d claimed holds", unclaimed, held)
+	}
+}
+
+func sameCoupon(t *testing.T, got, want *couponv1.UserCoupon) {
+	t.Helper()
+	if got.GetUserCouponId() != want.GetUserCouponId() || !got.GetClaimTime().AsTime().Equal(want.GetClaimTime().AsTime()) ||
+		!got.GetValidFrom().AsTime().Equal(want.GetValidFrom().AsTime()) || !got.GetValidUntil().AsTime().Equal(want.GetValidUntil().AsTime()) ||
+		got.GetStatus() != want.GetStatus() || got.GetBatchId() != want.GetBatchId() {
+		t.Errorf("coupon = %v, want %v", got, want)
+	}
+}
+
+// 受理时答的券、落库之前重放答的券、落库之后重放答的券、库里的券是同一张。
+func TestGatedClaim(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+
+	first := g.mustClaim(t, 7, batch, "k")
+	if first.GetStatus() != couponv1.UserCouponStatus_USER_COUPON_STATUS_AVAILABLE {
+		t.Errorf("status = %v", first.GetStatus())
+	}
+	if n := g.coupons(t, batch); n != 0 {
+		t.Fatalf("%d coupons in the database before landing", n)
+	}
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 1)
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+	list, err := g.svc.ListUserCoupons(t.Context(), &couponv1.ListUserCouponsRequest{UserId: 7})
+	if err != nil || len(list.GetCoupons()) != 1 {
+		t.Fatalf("list = %v, %v", list, err)
+	}
+	sameCoupon(t, list.GetCoupons()[0], first)
+
+	// 重放不产生新的消息（占用已经结清，券从库里读）。同一个键用在另一个批次上被认出来。
+	if msgs := g.q.take(); len(msgs) != 0 {
+		t.Errorf("replay after landing queued %d messages", len(msgs))
+	}
+	_, err = g.claim(t.Context(), 7, g.gatedBatch(t, 10, 1), "k")
+	wantErr(t, err, codes.AlreadyExists, errx.ReasonIdempotencyKeyReused)
+	_, err = g.claim(t.Context(), 7, batch, "k2")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponClaimLimitReached)
+}
+
+// 300 个人同时抢 50 张：闸门正好放行 50 个，其余的得到“领完了”；落库之后库里正好 50 张，没有人丢。
+// 放行的 50 个人落在哪个 slot 是随机的，配额要多少给多少，所以没有哪个 slot 要不到（设计文档的 4.2）。
+func TestGatedConcurrentNoOversell(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	g.noRetry()
+	const total, users = 50, 300
+	batch := g.gatedBatch(t, total, 1)
+
+	var ok, soldOut atomic.Int64
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for u := range users {
+		wg.Go(func() {
+			<-start
+			_, err := g.claim(t.Context(), int64(u+1), batch, "k")
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errx.Is(err, errx.ReasonCouponSoldOut):
+				soldOut.Add(1)
+			default:
+				t.Errorf("user %d: unexpected error %v", u+1, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if ok.Load() != total || soldOut.Load() != users-total {
+		t.Fatalf("%d admitted, %d sold out; want %d, %d", ok.Load(), soldOut.Load(), total, users-total)
+	}
+	if st := g.land(t); st.landed != total || st.lost != 0 {
+		t.Errorf("land = %+v, want %d landed and none lost", st, total)
+	}
+	g.checkBooks(t, batch, total)
+	b, _, err := g.store.GetBatch(t.Context(), batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Allocated != total {
+		t.Errorf("allocated = %d, want exactly %d: quota must be granted in the size that lands", b.Allocated, total)
+	}
+}
+
+// 一个用户用 40 个不同的键同时领，上限 3 张：闸门正好放行 3 次。
+func TestGatedConcurrentPerUserLimit(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 100, 3)
+	var ok, limited atomic.Int64
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			_, err := g.claim(t.Context(), 7, batch, "k"+strconv.Itoa(i))
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errx.Is(err, errx.ReasonCouponClaimLimitReached):
+				limited.Add(1)
+			default:
+				t.Errorf("unexpected error %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if ok.Load() != 3 || limited.Load() != 37 {
+		t.Fatalf("%d admitted, %d limited", ok.Load(), limited.Load())
+	}
+	if st := g.land(t); st.landed != 3 || st.lost != 0 {
+		t.Errorf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 3)
+}
+
+// 同一个用户、同一个键同时来 20 次：都成功，是同一张券，库里只有一张。
+// 重放遇到还没被认领的占用会把消息再发一遍，所以消息可能不止一条，落库认得出来。
+func TestGatedConcurrentSameKey(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 100, 1)
+	ids := make([]int64, 20)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() {
+			c, err := g.claim(t.Context(), 7, batch, "k")
+			if err != nil {
+				t.Errorf("claim: %v", err)
+			}
+			ids[i] = c.GetUserCouponId()
+		})
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != ids[0] {
+			t.Fatalf("coupon ids differ: %v", ids)
+		}
+	}
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Errorf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 1)
+}
+
+// 落库的每一步之后崩溃、消息重新投递，结果都一样：券一张、配额不多分。
+func TestGatedLandingIsRedeliverable(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+	c := g.mustClaim(t, 7, batch, "k")
+	msgs := g.q.take()
+	slot := g.store.SlotOfUser(7)
+
+	// 认领之后崩溃：占用留在“已认领”里。
+	if _, held, err := g.gate.Claim(t.Context(), c.GetUserCouponId(), t0); err != nil || !held {
+		t.Fatalf("claim hold: %v, %v", held, err)
+	}
+	// 全局库分了配额、落库的事务没有提交时崩溃。
+	if _, _, err := g.store.GrantUpTo(t.Context(), batch, slot, 1); err != nil {
+		t.Fatal(err)
+	}
+	if st := g.landMsgs(t, msgs); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 1)
+
+	// 整批再投递一次：占用已经结清，券在库里，什么都不该变。
+	if st := g.landMsgs(t, msgs); st.landed != 0 || st.lost != 0 {
+		t.Errorf("redelivery = %+v, want nothing", st)
+	}
+	g.checkBooks(t, batch, 1)
+	if b, _, _ := g.store.GetBatch(t.Context(), batch); b.Allocated != 1 {
+		t.Errorf("allocated = %d after redelivery, want 1", b.Allocated)
+	}
+}
+
+// 事务提交之后、结清之前崩溃：重新投递时认出券已经在库里，只把占用结清，不多要配额。
+func TestGatedLandingSettlesAfterCrashBeforeSettle(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+	g.mustClaim(t, 7, batch, "k")
+	msgs := g.q.take()
+
+	// 让结清失败：落库的事务照常提交，之后闸门“坏了”。
+	ev, err := eventx.UnmarshalCouponClaim(msgs[0].Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := g.svc.landingOf(t.Context(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := g.store.SlotOfUser(7)
+	if _, held, err := g.gate.Claim(t.Context(), l.coupon.ID, t0); err != nil || !held {
+		t.Fatalf("claim hold: %v, %v", held, err)
+	}
+	if err := g.store.InSlotTx(t.Context(), slot, func(tx *store.Tx) error { return landTx(t.Context(), tx, []*landing{l}, g.svc.grantUpTo) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, _ := g.gate.Queued(t.Context()); claimed != 1 {
+		t.Fatalf("%d claimed holds before redelivery, want 1", claimed)
+	}
+
+	if st := g.landMsgs(t, msgs); st.landed != 0 || st.lost != 0 {
+		t.Errorf("redelivery = %+v, want nothing new", st)
+	}
+	g.checkBooks(t, batch, 1)
+	if b, _, _ := g.store.GetBatch(t.Context(), batch); b.Allocated != 1 {
+		t.Errorf("allocated = %d, want 1", b.Allocated)
+	}
+}
+
+// 发消息失败：受理被撤销，用户得到“暂时不可用”，这一张回到闸门；带同一个键重试是一次全新的受理。
+func TestGatedSendFailureUndoesAdmission(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 1, 1)
+	g.q.set(errors.New("broker down"), false)
+	_, err := g.claim(t.Context(), 7, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+
+	g.q.set(nil, false)
+	g.mustClaim(t, 7, batch, "k")
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Errorf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 1)
+}
+
+// 放行之后、发消息之前崩溃：占用没有消息。宽限期之前重放会把消息补发出去；
+// 没有人重放的，过了宽限期被回收，这一张和这个用户的名额都回到闸门。
+func TestGatedReaperReturnsOrphans(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 2, 1)
+	reaper, err := NewGateReaper(g.svc, GateReaperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g.q.set(nil, true)
+	g.mustClaim(t, 7, batch, "k") // 这个人以为领到了，消息没有发出去
+	g.mustClaim(t, 8, batch, "k")
+	g.q.set(nil, false)
+
+	// 用户 8 在宽限期之内重试：占用还没被认领，消息补发。
+	g.mustClaim(t, 8, batch, "k")
+	if n := reaper.RunOnce(t.Context()); n != 0 {
+		t.Fatalf("reaped %d holds within the grace period", n)
+	}
+	_, err = g.claim(t.Context(), 9, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
+
+	g.setNow(t0.Add(DefaultGateReapGrace + time.Second))
+	// 用户 8 的消息这时才被消费（排了超过宽限期）也没有关系的前提是它先被认领；这里先落库再回收。
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	if n := reaper.RunOnce(t.Context()); n != 1 {
+		t.Fatalf("reaped %d holds, want 1 (user 7's orphan)", n)
+	}
+	// 用户 7 的那一张回来了，别人可以领；用户 7 自己带同一个键再来也是一次全新的受理。
+	g.mustClaim(t, 9, batch, "k")
+	_, err = g.claim(t.Context(), 7, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 2)
+}
+
+// 回收和落库抢同一批占用（都过了宽限期）：每一笔要么被落库认领并写进库里，要么被回收还给闸门，不会两样都发生。
+// 被回收的那些人得到过 200，落库时记成丢失。最后闸门里剩的数加上库里的张数正好是总量。
+func TestGatedReaperRacesLanding(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	const total = 200
+	batch := g.gatedBatch(t, total, 1)
+	reaper, err := NewGateReaper(g.svc, GateReaperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for u := range total {
+		g.mustClaim(t, int64(u+1), batch, "k")
+	}
+	g.setNow(t0.Add(DefaultGateReapGrace + time.Second))
+
+	var (
+		wg       sync.WaitGroup
+		returned int
+		st       landStats
+	)
+	wg.Go(func() { returned = reaper.RunOnce(t.Context()) })
+	wg.Go(func() { st = g.land(t) })
+	wg.Wait()
+
+	if st.landed+returned != total || st.lost != returned {
+		t.Errorf("landed %d, reaped %d, lost %d; want landed + reaped = %d and lost = reaped", st.landed, returned, st.lost, total)
+	}
+	g.checkBooks(t, batch, st.landed)
+	stock, _, err := g.gate.Stock(t.Context(), batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stock.Avail != int64(returned) || stock.Held != 0 {
+		t.Errorf("gate has %d available and %d held, want %d and 0", stock.Avail, stock.Held, returned)
+	}
+	t.Logf("landed %d, reaped %d", st.landed, returned)
+}
+
+// Redis 的数据整个没了（放行了 20 个、还没落库）：批次重新装载，又放行 20 个。
+// 先放行的 20 个的占用没有了，落库时丢掉、记成丢失；库里正好 20 张，不超发。
+func TestGatedRedisWipedBeforeLanding(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	const total = 20
+	batch := g.gatedBatch(t, total, 1)
+	for u := range total {
+		g.mustClaim(t, int64(u+1), batch, "k")
+	}
+	g.wipe(t)
+	for u := range total {
+		g.mustClaim(t, int64(1000+u), batch, "k")
+	}
+	_, err := g.claim(t.Context(), 5000, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
+
+	st := g.land(t)
+	if st.landed != total || st.lost != total {
+		t.Errorf("land = %+v, want %d landed and %d lost", st, total, total)
+	}
+	g.checkBooks(t, batch, total)
+}
+
+// Redis 丢了数据之后，库是最后一道。三种多放各试一次，每一种被拒之后闸门里的偏差都要变小，而不是原样还回去：
+//
+//   - 用户的已领数没了：到了上限的人又被放行。库拒绝；这一张回到闸门给别人，这个用户不能再被放行。
+//   - 幂等键没了：同一个键被当成新的请求放行。库拒绝；键指回原来的那张券。
+//   - 数量偏大：没有货了还放行。库拒绝；数量不加回去，下一个人得到“领完了”。
+func TestGatedDatabaseIsTheLastLine(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 3, 1)
+	first := g.mustClaim(t, 7, batch, "k")
+	g.mustClaim(t, 8, batch, "k")
+	if st := g.land(t); st.landed != 2 {
+		t.Fatalf("land = %+v", st)
+	}
+
+	g.wipe(t) // 重新装载时数量是 3 - 2 = 1，是对的；每个人的已领数和幂等键没有了
+
+	// 用户 8 换一个键：闸门放行，库说到上限了。
+	g.mustClaim(t, 8, batch, "k2")
+	if st := g.land(t); st.landed != 0 || st.lost != 1 {
+		t.Fatalf("user limit: land = %+v", st)
+	}
+	_, err := g.claim(t.Context(), 8, batch, "k3")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponClaimLimitReached)
+
+	// 用户 7 带原来的键重放：闸门不认识这个键，当成新的放行（答的是一张新券号，这是丢数据的代价）；库说这个键已经有券了。
+	again := g.mustClaim(t, 7, batch, "k")
+	if again.GetUserCouponId() == first.GetUserCouponId() {
+		t.Fatal("the wiped gate recognised the old key")
+	}
+	if st := g.land(t); st.landed != 0 || st.lost != 1 {
+		t.Fatalf("duplicate key: land = %+v", st)
+	}
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+
+	// 剩下的一张还在：上面两次被拒都把数量还回去了。
+	g.mustClaim(t, 9, batch, "k")
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("last coupon: land = %+v", st)
+	}
+
+	// 数量偏大：库里 3 张都发完了，闸门却以为还有 1 张。
+	if _, err := g.rdb.HSet(t.Context(), g.prefix+"gate:sku:"+strconv.FormatInt(batch, 10), "avail", 1).Result(); err != nil {
+		t.Fatal(err)
+	}
+	g.mustClaim(t, 10, batch, "k")
+	if st := g.land(t); st.landed != 0 || st.lost != 1 {
+		t.Fatalf("no stock: land = %+v", st)
+	}
+	_, err = g.claim(t.Context(), 11, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
+	// 用户 10 没有领到，再来不该被“到上限”挡住，而是“领完了”。
+	_, err = g.claim(t.Context(), 10, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponSoldOut)
+	g.checkBooks(t, batch, 3)
+}
+
+// 领取时间过了之后只答重放：还没落库的从闸门里答，落库之后的从库里答，没领过的是“不在领取时间”。
+func TestGatedReplayAfterClaimWindow(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+	first := g.mustClaim(t, 7, batch, "k")
+
+	g.setNow(t0.Add(time.Hour + time.Second))
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+	_, err := g.claim(t.Context(), 8, batch, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponBatchNotOpen)
+
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+	// 幂等键过期之后（这里直接删掉）按幂等键读库。
+	g.wipe(t)
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+	g.checkBooks(t, batch, 1)
+}
+
+// 背压按 slot 计数：一个 slot 的队列满了只拒绝会排进它的人。
+func TestGatedBacklog(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{MaxQueue: 2})
+	batch := g.gatedBatch(t, 100, 1)
+	// 用户号低三位相同的在同一个 slot。
+	g.mustClaim(t, 8, batch, "k")
+	g.mustClaim(t, 16, batch, "k")
+	_, err := g.claim(t.Context(), 24, batch, "k")
+	wantErr(t, err, codes.ResourceExhausted, errx.ReasonBacklogged)
+	g.mustClaim(t, 9, batch, "k") // 另一个 slot
+
+	if st := g.land(t); st.landed != 3 {
+		t.Fatalf("land = %+v", st)
+	}
+	g.mustClaim(t, 24, batch, "k")
+	g.land(t)
+	g.checkBooks(t, batch, 4)
+}
+
+// 闸门用不了、没有配、被开关关掉时，gated 的批次答降级错误，不改走第一版；direct 的批次不受影响。
+func TestGatedUnavailable(t *testing.T) {
+	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 100 * time.Millisecond})
+	t.Cleanup(func() { _ = dead.Close() })
+	off := atomic.Bool{}
+	e := newEnvWith(t, WithGate(stockgate.New(dead, "x:"), &queue{}, GateConfig{Topic: eventx.TopicCouponClaims, Off: off.Load}))
+	tmpl := e.template(t, fixed20)
+	gated, err := e.store.CreateBatch(t.Context(), store.Batch{
+		TemplateID: tmpl, Total: 10, PerUserLimit: 1, ClaimFrom: t0.Add(-time.Hour), ClaimUntil: t0.Add(time.Hour), Gated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.claim(t.Context(), 7, gated, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	off.Store(true)
+	_, err = e.claim(t.Context(), 7, gated, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	e.mustClaim(t, 7, e.batch(t, tmpl, 10, 1), "k")
+
+	plain := newEnv(t)
+	gated, err = plain.store.CreateBatch(t.Context(), store.Batch{
+		TemplateID: plain.template(t, fixed20), Total: 10, PerUserLimit: 1, ClaimFrom: t0.Add(-time.Hour), ClaimUntil: t0.Add(time.Hour), Gated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = plain.claim(t.Context(), 7, gated, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+}

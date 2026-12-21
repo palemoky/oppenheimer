@@ -6,11 +6,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -19,10 +21,13 @@ import (
 
 	commonv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/common/v1"
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
+	"github.com/palemoky/oppenheimer/pkg/breaker"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/retry"
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
 
@@ -89,6 +94,15 @@ type Service struct {
 	// 两个数都只增不减，领完是不可逆的：记下之后这个 slot 上这个批次的请求不再进事务。
 	// 按 slot 记而不是按批次：全局分完时别的 slot 手里可能还有没领的配额（设计文档 8b（四）的 4.4）。
 	soldOut sync.Map // slotBatch -> struct{}
+
+	// 领券第二版（gated.go、land.go）。gate 为 nil 时 gated 的批次不受理。
+	gate    *stockgate.Gate
+	sender  kafkax.Sender
+	gateCfg GateConfig
+	// gateBreaker 包住对闸门的每一次调用；gateRecoveredAt 是它最近一次从打开回到关闭的时刻（纳秒，0 表示没有过）。
+	gateBreaker     *breaker.Breaker
+	gateRecoveredAt atomic.Int64
+	loads           sync.Map // 批次号 -> chan struct{}（容量 1，装载时当锁用）
 }
 
 // slotBatch 是“一个批次在一个 slot 上”。
@@ -133,6 +147,15 @@ func New(st *store.Store, ids IDGenerator, logger *slog.Logger, opts ...Option) 
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.gateBreaker = breaker.New(breaker.Config{
+		Name: "coupon-gate", MinFailureSpan: cmp.Or(s.gateCfg.FailureSpan, DefaultGateFailureSpan), Now: func() time.Time { return s.now() },
+		OnChange: func(name string, from, to breaker.State) {
+			logger.Warn("coupon gate breaker changed", "breaker", name, "from", from.String(), "to", to.String())
+			if to == breaker.Closed {
+				s.gateRecoveredAt.Store(s.now().UnixNano())
+			}
+		},
+	})
 	s.globalDB = mysqlx.NewGuard("coupon-db", logger)
 	s.shardDBs = make([]*mysqlx.Guard, st.DBs())
 	for i := range s.shardDBs {
@@ -208,6 +231,11 @@ func (s *Service) toStatus(ctx context.Context, op string, err error, attrs ...a
 		// 排在取消、超时之前：ErrUnavailable 里包着的超时是 dbCall 自己的时限，调用方还在等。
 		// “什么都没有发生”不一定成立（提交的应答丢了时事务可能已经提交）；五个操作都幂等，调用方带同样的键重试。
 		s.logger.WarnContext(ctx, "coupon database unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
+		otelx.SetReason(ctx, errx.ReasonCouponUnavailable)
+		return errx.Degraded(errx.ReasonCouponUnavailable, "coupon service unavailable, retry later")
+	case errors.Is(err, errGateUnavailable):
+		// 闸门（Redis）用不了：gated 的批次这时不受理，也不改走第一版（ADR-0072 第 7 条）。
+		s.logger.WarnContext(ctx, "coupon gate unavailable, degrading", append([]any{"op", op, "error", err.Error()}, attrs...)...)
 		otelx.SetReason(ctx, errx.ReasonCouponUnavailable)
 		return errx.Degraded(errx.ReasonCouponUnavailable, "coupon service unavailable, retry later")
 	case errors.Is(err, context.Canceled):

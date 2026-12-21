@@ -9,6 +9,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/pkg/sharding"
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
 )
 
 // 券的业务指标。不按用户、批次、券号打标签：它们放在日志和 span 上。
@@ -52,6 +53,40 @@ var (
 		"进了到期提醒的券的张数")
 	discountLocked = otelx.Counter(meter, "coupon.discount.locked",
 		"新锁定的券减掉的金额之和，单位是最小货币单位（分）")
+
+	// 领券第二版（设计文档 8b（五），ADR-0072）。coupon.claimed 在两版里都是“写进库里的张数”：
+	// 第二版在落库时记，受理时记的是 coupon.claim.admitted。两个数的差是还在路上的，加上丢掉的。
+	claimsAdmitted = otelx.Counter(meter, "coupon.claim.admitted",
+		"闸门放行、消息已经发出去的领券次数（已经答了 200；幂等重放不计）")
+	claimsBacklogged = otelx.Counter(meter, "coupon.claim.backlogged",
+		"领券被闸门的背压拒绝的次数，按拒绝的那一条规则分：queue、stale、stalled")
+	claimsLost = otelx.Counter(meter, "coupon.claim.lost",
+		"闸门放行、最后没有券的领券次数（用户已经得到过 200），按原因分：库拒绝的 no_stock、user_limit、duplicate_key，和落库时占用已经不在的 hold_gone（被回收了，或者 Redis 丢了）。平时应当是 0；同一条消息重复投递时 hold_gone 可能多记")
+	landSkipped = otelx.Counter(meter, "coupon.land.skipped",
+		"落库时占用已经不在、券已经在库里的消息条数：重复投递，上一次已经做完")
+	landBatchSize = otelx.SizeHistogram(meter, "coupon.land.batch.size",
+		"按批落库时一个事务里的消息条数", 1, 2, 5, 10, 20, 50, 100, 200, 500)
+	landDelay = otelx.Histogram(meter, "coupon.land.delay",
+		"从闸门放行到券写进库里的时间")
+	holdsReaped = otelx.Counter(meter, "coupon.gate.reaped",
+		"回收任务还掉的未认领的占用数：受理了但消息没发出去，或者消息排队超过了宽限期")
+	gateUnclaimed = otelx.Gauge(meter, "coupon.gate.unclaimed_holds",
+		"闸门里等着落库的占用数（回收任务每轮读一次）")
+	gateClaimed = otelx.Gauge(meter, "coupon.gate.claimed_holds",
+		"闸门里已经认领、还没有结清的占用数（回收任务每轮读一次）；平时接近 0，一直涨说明落库之后的结清在失败")
+)
+
+// 背压的三条规则和丢失的三种原因，标签预先建好。
+var (
+	backlogOpts = map[stockgate.BacklogRule]metric.AddOption{
+		stockgate.BacklogQueue:   metric.WithAttributes(attribute.String("rule", string(stockgate.BacklogQueue))),
+		stockgate.BacklogStale:   metric.WithAttributes(attribute.String("rule", string(stockgate.BacklogStale))),
+		stockgate.BacklogStalled: metric.WithAttributes(attribute.String("rule", string(stockgate.BacklogStalled))),
+	}
+	lostNoStock   = metric.WithAttributes(attribute.String("reason", "no_stock"))
+	lostUserLimit = metric.WithAttributes(attribute.String("reason", "user_limit"))
+	lostDuplicate = metric.WithAttributes(attribute.String("reason", "duplicate_key"))
+	lostHoldGone  = metric.WithAttributes(attribute.String("reason", "hold_gone"))
 )
 
 // rejectReasons 是领券和锁券会返回的业务拒绝原因码。标签预先建好，热路径上不分配；
@@ -64,6 +99,7 @@ var rejectReasons = func() map[string]metric.AddOption {
 		errx.ReasonCouponSoldOut,
 		errx.ReasonCouponClaimLimitReached,
 		errx.ReasonIdempotencyKeyReused,
+		errx.ReasonBacklogged,
 		errx.ReasonCouponNotFound,
 		errx.ReasonCouponAlreadyUsed,
 		errx.ReasonCouponExpired,

@@ -249,3 +249,16 @@ message CouponsExpiringSoon {
   // 其中最早到期的那一张的到期时间。
   google.protobuf.Timestamp earliest_expire_time = 2;
 }
+
+// CouponClaim 是 topic coupon.claims 的消息：闸门已经放行、等着落库的一次领券（设计文档 8b（五），ADR-0072）。
+// 券服务自己发、自己按批消费；分区是用户的 slot（发的时候指定），一批消息因此都在同一个 slot、同一个库里。
+// 券的其余内容（模板、有效期、提醒时间）由批次、模板和 claim_time_ms 算出来，受理时答复的和落库时写的是同一个算法。
+// 按至少一次投递：落库按券号和幂等键去重。
+message CouponClaim {
+  int64 user_coupon_id = 1;
+  int64 user_id = 2;
+  int64 batch_id = 3;
+  string idempotency_key = 4;
+  // 受理时间，Unix 毫秒。闸门的占用上记的是同一个数。
+  int64 claim_time_ms = 5;
+}

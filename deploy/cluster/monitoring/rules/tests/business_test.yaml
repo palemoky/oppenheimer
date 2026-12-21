@@ -1235,6 +1235,110 @@ tests:
           - labels: '{}'
             value: 1
 
+  # cl1. 领券第二版丢了券：计数器 5 分钟时第一次出现（从无到有，increase 看不到这一跳，靠“10 分钟前还不存在”那一支），
+  #      值停在 3 不再涨。出现后立刻响（没有 for，critical），带 reason；10 分钟之后它不再是新的，恢复。
+  - name: cl1_coupon_claim_lost_fires_on_first_appearance_then_recovers
+    interval: 30s
+    input_series:
+      - series: 'coupon_claim_lost_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="hold_gone"}'
+        values: '_x10 3x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponClaimLost",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count by (reason, severity) (ALERTS{alertname="CouponClaimLost",alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{reason="hold_gone", severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertname="CouponClaimLost",alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+
+  # cl2. 序列在而且一直是 0（没有丢）：不响。另一个原因的序列在涨时只有那个原因响。
+  - name: cl2_coupon_claim_lost_zero_silent_and_per_reason
+    interval: 30s
+    input_series:
+      - series: 'coupon_claim_lost_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="no_stock"}'
+        values: '0x80'
+      - series: 'coupon_claim_lost_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="user_limit"}'
+        values: '0x20 0+1x40'
+    promql_expr_test:
+      - expr: count by (reason) (ALERTS{alertname="CouponClaimLost",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (reason) (ALERTS{alertname="CouponClaimLost",alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{reason="user_limit"}'
+            value: 1
+
+  # cs1. 落库慢：每个观测值都落在 (10, 30] 秒的桶里，p99 约 30 秒，超过 15 秒满 2 分钟响；落库的延迟都在 10 秒以内时不响。
+  - name: cs1_coupon_landing_slow_fires_after_2m
+    interval: 30s
+    input_series:
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="10"}'
+        values: '0x80'
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="30"}'
+        values: '0+10x80'
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="+Inf"}'
+        values: '0+10x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponLandingSlow",alertstate="firing"})
+        eval_time: 1m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="CouponLandingSlow",alertstate="firing",severity="warning"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  - name: cs2_coupon_landing_fast_silent
+    interval: 30s
+    input_series:
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="10"}'
+        values: '0+10x80'
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="30"}'
+        values: '0+10x80'
+      - series: 'coupon_land_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="coupon",le="+Inf"}'
+        values: '0+10x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponLandingSlow"})
+        eval_time: 30m
+        exp_samples: []
+
+  # ch1. 已认领的占用：5 分钟起一直是 5。满 15 分钟（约 20 分钟）才响，取各副本的最大值；降回 0 之后恢复。
+  - name: ch1_coupon_gate_holds_stuck_waits_15m_and_recovers
+    interval: 30s
+    input_series:
+      - series: 'coupon_gate_claimed_holds{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a"}'
+        values: '0x10 5x60 0x40'
+      - series: 'coupon_gate_claimed_holds{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-b"}'
+        values: '0x110'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponGateHoldsStuck",alertstate="firing"})
+        eval_time: 15m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="CouponGateHoldsStuck",alertstate="firing",severity="warning"})
+        eval_time: 22m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="CouponGateHoldsStuck"})
+        eval_time: 45m
+        exp_samples: []
+
+  # ch2. 已认领的占用只是短暂地大于 0（落库的一批正在做，5 分钟里结清）：不响。
+  - name: ch2_coupon_gate_holds_transient_silent
+    interval: 30s
+    input_series:
+      - series: 'coupon_gate_claimed_holds{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a"}'
+        values: '0x10 5x10 0x60'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponGateHoldsStuck"})
+        eval_time: 40m
+        exp_samples: []
+
   # z1. 库存增量积压：两个副本各自报同一张表的行数（取最大值，不求和）。每个副本 6000 时合计过万但不该响；
   #     过一万满 5 分钟才响；追上之后恢复。
   - name: z1_stock_pending_backlog_uses_max_and_waits_5m

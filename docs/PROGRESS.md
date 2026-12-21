@@ -14,35 +14,36 @@
 | | |
 |---|---|
 | 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过，PR #38 合并了。第三项（过期处理，[设计 8b（三）](design/8b-coupon-expiry.md)、ADR-0069）做完，PR #39 合并了，12-20 部署到了集群并验证过，第四项（用户券分片，[设计 8b（四）](design/8b-coupon-sharding.md)、ADR-0070）做完，12-20 部署到了集群并验证过，PR #42 合并了**。**8b 的抢券压测 12-20 做完**（上限每秒 200 到 330 张）。阶段 10 的必做项 12-20 做完；阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-loadtest`（PR #46，没有合并）。提交时只 add 自己的文件 |
+| 分支 | `phase-8b-claim-v2`（从 `main` 的 `e636475` 开的，第二版的设计、ADR-0072 和代码都在工作区，**没有提交**）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 剩下的：故障实验、领券第二版（等主人定）。阶段 6 的可选项见“下一步”第 5 条 |
+| 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 剩下的：领券第二版上集群和压测（代码写完了，没提交）、故障实验。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-20 约 18:25 UTC。**8b 的**抢券压测做完了（六轮），集群恢复了原状**；要不要做领券第二版等主人定。分支 `phase-8b-loadtest`，PR #46 开着（头两个提交 CI 全过）。
+**写于 2026-12-21 约 01:15 UTC。**主人 12-20 确认了第二版设计第 10 节的八件事（都按建议）。**领券第二版的代码写完了（设计第 9 节的 1 到 5），本机测试和端到端都过了，没有提交，没有动集群。**分支 `phase-8b-claim-v2`。
 
-- **结论**（过程和每一轮的数在[计划文件](plan/phase-8-coupon.md)“压测与故障实验”一项，最后有“四个问题的答案”）：零超发、不超限领（每个批次八条关系都成立）；第一版的上限是**每秒 200 到 330 张**，先到头的是每个 slot 的配额行（行锁拿到提交做完，上限约等于 slot 数除以一次提交的耗时），不是 CPU；对照组（每张券改一次全局行）只有每秒 16 到 32 张；抢券时探针 3300 次下单全部成功。
-- **修了一个问题**（`pkg/mysqlx.InTx`）：时限在事务中间或者提交之前到期时错误里没有超时，服务答成 `INTERNAL`。集群上 coupon 的 `51aa378-p4` 带了“提交之前”那一半；“事务中间”那一半压测之后才改，只在分支上。别的服务的镜像都没有带。
-- **验证过的**：改动之前的两个提交过了 `make lint test`、`make test-faults`（两个按真实时间卡的用例各偶发失败一次，重跑通过，见“阻塞项”）和 CI；之后补的那一处过了 `pkg` 的 lint、`pkg` 和 coupon 的测试，**全仓库的没有重跑**。
-- **本机**：`make up-core` 起着，服务没有在跑；库里有冒烟留下的模板 2、批次 2 到 5。压测的结果在 `tmp/k6/8b-r*`（不入库）。
-- **两项定时的检查还没到时间**：`recon-daily`（12-20 21:30 UTC；18:12 手工那次差异 0、5 分 09 秒）、到期提醒（12-21 10:24 UTC 之后）。
+- **做了什么**：ADR-0072；迁移 `00007`、`coupon batch -gated`；受理（`service/gated.go`）、按批落库（`land.go`）、回收（`gatereaper.go`）；`pkg/stockgate` 加 `Reject`、`Idempotency`；`cmd` 接上 Redis、批消费者、开关 `coupon_gate`。清单、新的环境变量、测试在[计划文件](plan/phase-8-coupon.md)“视压测结果做领券第二版”的“实现”一项。
+- **实现时改了设计的三处**（设计文档第 3、4.2、5 节已经照着改了，计划里有来由）：被库拒掉的占用用 `Reject` 而不是 `Abort`（否则丢失不收敛）；配额在落库的事务里数清楚之后按累计目标值去要（事务前估的会多要，留在一个 slot 上）；Redis 整个丢了时丢的是放行了还没落库的人（`coupon.claim.lost` 的原因 `hold_gone`）。
+- **验证**：`gated_test.go` 13 个并发和故障场景；`make lint`、`make test`（coupon、pkg、api）通过；全仓库的 `make lint test`、`make test-faults` 通过（12-21，带 `GOFLAGS='-timeout=40m'`）；`make rules-test` 通过。本机端到端：300 张的批次正好 300、对账差异 0；每秒 1500 人次 30 秒全部领到，p99 18.5 毫秒（本机的数不是容量）。
+- **本机**：`make up`（全套依赖）起着，服务停了；库里多了 gated 的批次 6（300 张，领完）、7（10 万张，领了 48747）；全局库迁移到了 `00007`；Redis 里有 `coupon:gate:*` 的键。
+- **定时的检查**：`recon-daily` 12-20 21:30 UTC 那次成功、5 分 08 秒、差异 0（12-21 00:53 UTC 看的）。到期提醒（12-21 10:24 UTC 之后）还没到时间。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **领券第二版做不做、走哪条路**（[计划文件](plan/phase-8-coupon.md)“四个问题的答案”第 4 条的甲、乙、丙）。
-2. PR #46 合不合；故障实验的做法（还没有细化）。
+1. **第二版的代码要不要提交、推送、开 PR**（12-20 问过一次，没有答复；没有说就不提交）。
+2. **第二版上集群**：还没有登记。要动的是 coupon 的镜像和 values（`REDIS_ADDR` 指向 `redis-gate`）、全局库迁移 `00007`（瞬间加列）、新 topic `coupon.claims`、告警和看板；登记之后问主人。故障实验的做法和它一起细化。
 3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-20：第二版设计第 10 节的八件事都按建议（ADR-0072）。
+- 12-20：领券第二版做，走“以 Redis 为准、异步落库”；合并 PR #46。
 - 12-20：集群上的抢券压测可以做；`phase-8b-loadtest` 提交、推送、开 PR（#46），用这个提交构建 coupon 的镜像。
 - 12-20：合并 PR #42；全局库里的七张 `moved_*` 旧表**等 8b 的压测做完再删**（删的时候是对集群的破坏性操作，动手前在计划里登记、和主人说一声）。
 - 12-20：分片部署到集群；补过期任务监控的洞。
-- 12-20：分片提交、推送、开 PR（#42）。
-- 12-20：分片设计第 10 节的七件事都按建议（ADR-0070）。
+- 12-20：分片设计第 10 节的七件事都按建议（ADR-0070）；分片提交、推送、开 PR（#42）。
 - 12-20：开两个新会话并行做阶段 8 和阶段 10 的收尾（约定在“当前状态”的“并行线”）；合并 PR #40。
 - 12-20：部署的记录提交、推送、开 PR（#40）；之后在新会话继续。
 - 12-20：合并 PR #39；过期处理部署到集群；本机的 17 个测试库删掉。
@@ -53,10 +54,9 @@
 - 12-19 定的事和 12-20 关于 8a 收尾、8b 第一项的三条搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
 - 12-18 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
-
 ## 下一步
 
-1. 等主人定第二版的路（甲、乙、丙）之后写设计；细化故障实验（领券途中杀 Pod、要配额的两步之间崩溃、核销途中断开库或 Kafka），逐个问主人；写压测的小结（`docs/notes/`）和面试考点。**故障实验做完后删全局库里的七张 `moved_*` 旧表**（登记、和主人说一声）。两项定时的检查：12-20 21:30 UTC 的 `recon-daily`（成没成功、用了多久）；**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。压测里没查的几条在计划文件“这一轮看到、没有查的”。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
+1. 领券第二版剩下的（设计第 9 节的 6、7）：集群那一步：values、三条告警、看板、runbook 的文件 12-21 备好了（计划里“集群”一项，没有下发），把要动的地方登记进计划，**登记后问主人**再部署；同样的轮次压 `gated` 的批次，和第一版放在一张表里，顺便定 `CLAIM_MAX_QUEUE`（现在的 2000 是估的）、看逐条认领占落库多少时间；故障实验（落库途中杀 Pod、闸门的 Redis 主从切换、清掉闸门的键）；最后写小结（`docs/notes/`）。**故障实验做完后删全局库里的七张 `moved_*` 旧表**（登记、和主人说一声）。还剩一项定时的检查：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。压测里没查的几条在计划文件“这一轮看到、没有查的”。退款留下没做的在[设计 8b（二）](design/8b-coupon-refund.md)第 8 节。
 2. 提交前跑 `make lint test` 和 `make test-faults`（本机都要带 `GOFLAGS='-timeout=40m'`；一个模块失败后面的就不跑了，要看日志里跑到了哪）；新加 runbook 要有固定的七节（`retrieval/chunk` 的测试会查）；改了告警规则跑 `make rules-test`。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**（8a 漏了）。
 3. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像（现在的 `6b115e4` 不比新加的三列，其余照常）；集群上的 e2e（`make cluster-e2e`）带着 coupon（现在是三个库）还没有跑过。
 4. 8b 其余各项（分片、压测）动工前各自细化，分片做完了，剩压测。模型分工：金额、订单状态、锁定核销释放由主会话（Fable）写；chart、脚本、表驱动测试的用例可以派出去。
@@ -96,7 +96,7 @@
 
 - **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。 **2026-12-20 本机带标签又见到同一类**：`TestCouponConcurrentSameCoupon`（`claim hold ... context deadline exceeded`）、`TestSweeperHungReplicaFallsBackInTime`、`readmark` 的 `TestStampConcurrent` 和 `TestStampOnlyMovesForward`（连本机 Redis `i/o timeout`，卡 1 秒），各一次，都出在连着跑了二十多分钟测试之后；那次没有改 order，单独重跑 5 遍都过。
 
-- **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。
+- **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。2026-12-21 coupon 的 `TestGatedConcurrentNoOversell` 出过同样的一次（也是全模块一起跑的时候，重跑两遍没有再出现）。
 
 - **`TestLandConcurrentRedeliveredShuffled` 在 CI 上偶发失败过一次**（2026-11-22，`0db0499`，重跑通过）：主人定了暂时不改，再出现时再说，见“3b 收尾”一段。
 

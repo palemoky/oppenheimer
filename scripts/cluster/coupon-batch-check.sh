@@ -4,7 +4,7 @@
 #
 #   scripts/cluster/coupon-batch-check.sh <批次号>
 #
-# 在 mysql-main 的主库上读（三个库现在都在这个实例上）。退出码：0 都成立；1 有一条不成立；2 用法或环境不对。
+# 在 mysql-main 的主库上读（三个库现在都在这个实例上）；gated 的批次再读一次 redis-gate 的主库。退出码：0 都成立；1 有一条不成立；2 用法或环境不对。
 # 在 macOS 自带的 bash 3.2 上运行。
 set -euo pipefail
 
@@ -64,4 +64,20 @@ check "coupons = claimed ($n = $sc)" "n == sc"
 check "coupons <= total ($n <= $total)" "n <= total"
 check "per-user counters sum to coupons ($ucs = $n)" "ucs == n"
 check "no user above the limit (max $maxu, counter max $maxc, limit $limit)" "maxu <= limit && maxc <= limit"
+
+# gated 的批次（领券第二版，设计文档 8b（五））再对一下闸门（只读）：静下来之后
+# “闸门里还能放的 + 放行了还没结清的 + 库里的张数”应当正好是总量。闸门里没有这个批次（direct 的批次，或者键被清过）时跳过。
+# 抢券还在进行时这三个数不是同一刻读的，可能对不上；队列排空之后再看。
+master="$(kubectl -n redis exec redis-gate-sentinel-0 -- redis-cli -p 26379 sentinel get-master-addr-by-name gate 2>/dev/null | head -1)"
+gate=""
+if [[ -n "$master" ]]; then
+  gate="$(kubectl -n redis exec redis-gate-sentinel-0 -- redis-cli -h "$master" -p 6379 HMGET "coupon:gate:sku:$B" avail held 2>/dev/null | tr '\n' ' ')"
+fi
+read -r avail held <<<"$gate" || true
+if [[ "${avail:-}" =~ ^[0-9]+$ && "${held:-}" =~ ^[0-9]+$ ]]; then
+  echo "gate avail $avail held $held (master $master)"
+  check "gate: avail + held + coupons = total ($avail + $held + $n = $total)" "avail + held + n == total"
+else
+  echo "gate: batch $B is not loaded (direct batch, or the gate was not reachable), skipped"
+fi
 exit "$bad"
