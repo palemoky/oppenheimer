@@ -97,7 +97,7 @@
 
 ## 怎么人为触发它
 
-都没有验证过。故障注入动手前要先登记到阶段计划（[phase-8-coupon.md](../plan/phase-8-coupon.md)），并先拿到主人对具体做法的同意：
+`CouponLandingSlow`、`CouponClaimLost` 在压测和故障实验里真的响过（见“历史”），`CouponGateHoldsStuck` 没有验证过。故障注入动手前要先登记到阶段计划（[phase-8-coupon.md](../plan/phase-8-coupon.md)），并先拿到主人对具体做法的同意：
 
 - `CouponLandingSlow`：压测抢 gated 批次时把 coupon 缩到 1 个副本或给分片库加压，让落库延迟升到 15 秒以上；或者只验证规则本身（`make rules-test` 的 cs1、cs2）。
 - `CouponClaimLost`：对 redis-gate 做一次主从切换（见 [redis-down.md](redis-down.md)）同时有 gated 批次的领券在路上；或者把回收宽限期（`CLAIM_REAP_GRACE`）调得比落库延迟还短。规则本身的验证见 `make rules-test` 的 cl1、cl2。
@@ -105,4 +105,7 @@
 
 ## 历史
 
-（还没有真的响过）
+- 2026-12-21 02:03 到 02:17 UTC，`CouponLandingSlow`：第二版第一次上集群压测（G1、G2）。落库的语句逐条发，一个 slot 每秒只落 86 到 100 张。之后落库改成一批八条多行语句（PR #48），每秒 2000 人次时落库延迟 p99 0.5 秒。
+- 2026-12-21 03:51 到 04:00 UTC，`CouponClaimLost`（`hold_gone`）：故障实验 F3，压测途中把 `coupon:gate:*` 的键全删了。丢了 7 个人（得到过 200、最后没有券），零超发，批次自己重新装载。没有做补救。
+- 2026-12-21 约 07:10 UTC：“先看什么”里的命令在集群上逐条试过，都能用。那时闸门的主库在 `redis-gate-1`。
+- 过程都在[阶段计划](../plan/phase-8-coupon.md)“视压测结果做领券第二版”一项。
