@@ -10,11 +10,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -229,6 +231,7 @@ func (s *Store) InSlotTx(ctx context.Context, slot int, fn func(*Tx) error) erro
 // querier 是 *sql.DB 和 *sql.Tx 都有的查询方法，让同一段读取代码在事务内外都能用。
 type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // CreateTemplate 插入一个模板，返回它的 ID。规则是否自洽由调用方先用 rule.Rule.Validate 检查。
@@ -631,13 +634,6 @@ func (t *Tx) RaiseSlotQuota(ctx context.Context, batchID, quota int64) error {
 	return nil
 }
 
-// DecUserClaim 把这个用户在这个批次里的已领数减一。只给落库的事务撤销它自己在同一个事务里加的那一次用
-// （加了之后才知道配额不够）。减不动（已经是 0）时 ok 为 false。
-func (t *Tx) DecUserClaim(ctx context.Context, userID, batchID int64) (ok bool, err error) {
-	return t.updateOne(ctx, fmt.Sprintf("decrease claim count of user %d in batch %d", userID, batchID), `
-		UPDATE `+t.tb.userClaim+` SET claimed = claimed - 1 WHERE user_id = ? AND batch_id = ? AND claimed > 0`, userID, batchID)
-}
-
 // AddSlotClaimed 把这个 slot 在这个批次里的已领数加 n，前提是加完不超过配额。超过时 ok 为 false，什么都不改。
 // n 不是正数时返回错误。
 func (t *Tx) AddSlotClaimed(ctx context.Context, batchID, n int64) (ok bool, err error) {
@@ -670,6 +666,187 @@ func (t *Tx) InsertUserCoupon(ctx context.Context, c UserCoupon) (inserted bool,
 		return false, fmt.Errorf("insert coupon %d: %w", c.ID, err)
 	}
 	return true, nil
+}
+
+// ---------- 按批落库用的多行语句（设计文档 8b（五）第 4 节） ----------
+//
+// 领券第二版第一次上集群时，落库的事务里语句是一条一条发的（每张券四五条），提交只有每秒 7 次，
+// 一个 slot 每秒却只落 86 到 100 张：时间都在往返上。下面几个方法让一批的语句条数不随张数涨。
+
+// landChunk 是一条多行语句最多带几行。一批默认最多 200 条消息，平时就是一条语句；
+// 上限只是为了让占位符的个数（MySQL 一条语句最多 65535 个）和语句的长度有界。
+const landChunk = 500
+
+// UserBatch 指一个用户在一个批次里的计数行。
+type UserBatch struct {
+	UserID, BatchID int64
+}
+
+// ClaimKeyRef 指一个用户的一个领取幂等键。
+type ClaimKeyRef struct {
+	UserID int64
+	Key    string
+}
+
+// LockUserClaims 保证 pairs 里每一对都有计数行，对它们加排他锁，返回各自的已领数。pairs 可以有重复。
+//
+// 和 LockUserClaim 是同一条语句的多行写法（为什么是 ON DUPLICATE KEY UPDATE 见那里），之后一条查询把数读出来。
+// 按主键从小到大加锁：次序固定，两个落库事务之间不会各拿一行等另一行。
+func (t *Tx) LockUserClaims(ctx context.Context, pairs []UserBatch) (map[UserBatch]int32, error) {
+	pairs = slices.Clone(pairs)
+	slices.SortFunc(pairs, func(a, b UserBatch) int {
+		return cmp.Or(cmp.Compare(a.UserID, b.UserID), cmp.Compare(a.BatchID, b.BatchID))
+	})
+	pairs = slices.Compact(pairs)
+	out := make(map[UserBatch]int32, len(pairs))
+	for chunk := range slices.Chunk(pairs, landChunk) {
+		args := make([]any, 0, 2*len(chunk))
+		for _, p := range chunk {
+			if err := t.checkUser(p.UserID); err != nil {
+				return nil, err
+			}
+			args = append(args, p.UserID, p.BatchID)
+		}
+		//nolint:gosec // 表名只来自 sharding.Table，拼进去的只有问号
+		if _, err := t.tx.ExecContext(ctx, `
+			INSERT INTO `+t.tb.userClaim+` (user_id, batch_id, claimed) VALUES `+rowPlaceholders(len(chunk), "(?, ?, 0)")+`
+			ON DUPLICATE KEY UPDATE claimed = claimed`, args...); err != nil {
+			return nil, fmt.Errorf("lock %d claim counts in slot %d: %w", len(chunk), t.slot, err)
+		}
+		//nolint:gosec // 同上
+		err := queryEach(ctx, t.tx, func(rows *sql.Rows) error {
+			var (
+				p UserBatch
+				n int32
+			)
+			if err := rows.Scan(&p.UserID, &p.BatchID, &n); err != nil {
+				return err
+			}
+			out[p] = n
+			return nil
+		}, `
+			SELECT user_id, batch_id, claimed FROM `+t.tb.userClaim+`
+			 WHERE (user_id, batch_id) IN (`+rowPlaceholders(len(chunk), "(?, ?)")+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("read %d claim counts in slot %d: %w", len(chunk), t.slot, err)
+		}
+	}
+	if len(out) != len(pairs) {
+		return nil, fmt.Errorf("locked %d claim counts in slot %d, read back %d", len(pairs), t.slot, len(out))
+	}
+	return out, nil
+}
+
+// CouponsByClaimKeys 返回 keys 里已经有券的那些幂等键各自的券号。keys 可以有重复。
+// 走唯一键 (user_id, claim_key)，比较是逐字节的（列的排序规则是二进制的）。
+func (t *Tx) CouponsByClaimKeys(ctx context.Context, keys []ClaimKeyRef) (map[ClaimKeyRef]int64, error) {
+	out := map[ClaimKeyRef]int64{}
+	for chunk := range slices.Chunk(keys, landChunk) {
+		args := make([]any, 0, 2*len(chunk))
+		for _, k := range chunk {
+			args = append(args, k.UserID, k.Key)
+		}
+		//nolint:gosec // 表名只来自 sharding.Table，拼进去的只有问号
+		err := queryEach(ctx, t.tx, func(rows *sql.Rows) error {
+			var (
+				k  ClaimKeyRef
+				id int64
+			)
+			if err := rows.Scan(&k.UserID, &k.Key, &id); err != nil {
+				return err
+			}
+			out[k] = id
+			return nil
+		}, `
+			SELECT user_id, claim_key, user_coupon_id FROM `+t.tb.userCoupon+`
+			 WHERE (user_id, claim_key) IN (`+rowPlaceholders(len(chunk), "(?, ?)")+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("select coupons by %d claim keys in slot %d: %w", len(chunk), t.slot, err)
+		}
+	}
+	return out, nil
+}
+
+// AddUserClaims 把 userIDs 里每个用户在这个批次里的已领数加 n，前提是加完不超过 limit。
+// 改到的行数和人数不一样（有人会超过上限，或者计数行不在）时返回错误，事务应当回滚。
+//
+// 调用方已经用 LockUserClaims 锁住这些行、读过数、自己算过谁能加：条件平时一定成立。
+// 仍然带着它，和别处一样不让“先读后写”成为唯一的保证。userIDs 不能有重复。
+func (t *Tx) AddUserClaims(ctx context.Context, batchID int64, userIDs []int64, n, limit int32) error {
+	if n <= 0 {
+		return fmt.Errorf("add claim counts in batch %d: n is %d", batchID, n)
+	}
+	for chunk := range slices.Chunk(userIDs, landChunk) {
+		args := make([]any, 0, len(chunk)+4)
+		args = append(args, n, batchID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		args = append(args, n, limit)
+		//nolint:gosec // 表名只来自 sharding.Table，拼进去的只有问号
+		res, err := t.tx.ExecContext(ctx, `
+			UPDATE `+t.tb.userClaim+` SET claimed = claimed + ?
+			 WHERE batch_id = ? AND user_id IN (`+placeholders(len(chunk))+`) AND claimed + ? <= ?`, args...)
+		if err != nil {
+			return fmt.Errorf("add claim counts of %d users in batch %d: %w", len(chunk), batchID, err)
+		}
+		got, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("add claim counts in batch %d: rows affected: %w", batchID, err)
+		}
+		if got != int64(len(chunk)) {
+			return fmt.Errorf("add claim counts in batch %d: %d rows changed, want %d", batchID, got, len(chunk))
+		}
+	}
+	return nil
+}
+
+// InsertUserCoupons 一条语句插入一串券，并给每张追加一条“领取”的流水。
+// 撞上唯一键（券号，或者同一用户的幂等键）时 inserted 为 false，一张都没有写进去（一条语句要么全写要么全不写；
+// 分成几条时前面几条留在事务里，调用方应当让事务回滚）。
+func (t *Tx) InsertUserCoupons(ctx context.Context, coupons []UserCoupon) (inserted bool, err error) {
+	for chunk := range slices.Chunk(coupons, landChunk) {
+		args := make([]any, 0, 10*len(chunk))
+		flows := make([]any, 0, 4*len(chunk))
+		for _, c := range chunk {
+			if err := t.checkUser(c.UserID); err != nil {
+				return false, err
+			}
+			if err := t.checkID("coupon", c.ID); err != nil {
+				return false, err
+			}
+			args = append(args, c.ID, c.UserID, c.BatchID, c.TemplateID, c.Status, c.ValidFrom, c.ValidUntil, c.ClaimKey, c.ClaimedAt,
+				sql.Null[time.Time]{V: c.RemindAt, Valid: !c.RemindAt.IsZero()})
+			flows = append(flows, c.ID, c.UserID, FlowClaim, c.ClaimedAt)
+		}
+		//nolint:gosec // 表名只来自 sharding.Table，拼进去的只有问号
+		_, err := t.tx.ExecContext(ctx, `
+			INSERT INTO `+t.tb.userCoupon+` (user_coupon_id, user_id, batch_id, template_id, status, valid_from, valid_until, claim_key, created_at, remind_at)
+			VALUES `+rowPlaceholders(len(chunk), "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"), args...)
+		if mysqlx.IsDuplicateKey(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("insert %d coupons in slot %d: %w", len(chunk), t.slot, err)
+		}
+		//nolint:gosec // 同上
+		if _, err := t.tx.ExecContext(ctx, `
+			INSERT INTO `+t.tb.flow+` (user_coupon_id, user_id, action, order_id, created_at)
+			VALUES `+rowPlaceholders(len(chunk), "(?, ?, ?, 0, ?)"), flows...); err != nil {
+			return false, fmt.Errorf("insert claim flows of %d coupons in slot %d: %w", len(chunk), t.slot, err)
+		}
+	}
+	return true, nil
+}
+
+// ExistingCoupons 在事务里返回 ids 中已经在券表里的那些券号。
+func (t *Tx) ExistingCoupons(ctx context.Context, ids []int64) (map[int64]struct{}, error) {
+	return existingCoupons(ctx, t.tx, t.tb, t.slot, ids)
+}
+
+// rowPlaceholders 返回 n 个用逗号隔开的 row（多行 VALUES 或者行构造的 IN 用）。
+func rowPlaceholders(n int, row string) string {
+	return strings.TrimSuffix(strings.Repeat(row+",", n), ",")
 }
 
 // InsertFlow 追加一条流水。
@@ -1334,32 +1511,46 @@ func (s *Store) ClaimedOfBatch(ctx context.Context, batchID int64) (int64, error
 // 按批落库在要配额之前用它数出“这一批里真正要新写的有几张”（设计文档 8b（五）的 4.2）：
 // 重复投递的一批里大多数券已经在库里了，按消息的条数去要配额会多要，多出来的留在这个 slot 上没人领。
 func (s *Store) ExistingCoupons(ctx context.Context, slot int, ids []int64) (map[int64]struct{}, error) {
-	out := make(map[int64]struct{}, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
 	db, tb := s.shard(slot)
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	return existingCoupons(ctx, db, tb, slot, ids)
+}
+
+func existingCoupons(ctx context.Context, q querier, tb *tables, slot int, ids []int64) (map[int64]struct{}, error) {
+	out := make(map[int64]struct{}, len(ids))
+	for chunk := range slices.Chunk(ids, landChunk) {
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		//nolint:gosec // 表名只来自 sharding.Table，占位符的个数来自 len(chunk)
+		err := queryEach(ctx, q, func(rows *sql.Rows) error {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out[id] = struct{}{}
+			return nil
+		}, `SELECT user_coupon_id FROM `+tb.userCoupon+` WHERE user_coupon_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("select existing coupons in slot %d: %w", slot, err)
+		}
 	}
-	//nolint:gosec // 表名只来自 sharding.Table，占位符的个数来自 len(ids)
-	rows, err := db.QueryContext(ctx, `SELECT user_coupon_id FROM `+tb.userCoupon+` WHERE user_coupon_id IN (`+placeholders(len(ids))+`)`, args...)
+	return out, nil
+}
+
+// queryEach 执行一条查询，对每一行调用 scan。
+func queryEach(ctx context.Context, q querier, scan func(*sql.Rows) error, query string, args ...any) error {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("select existing coupons in slot %d: %w", slot, err)
+		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan existing coupon: %w", err)
+		if err := scan(rows); err != nil {
+			return fmt.Errorf("scan: %w", err)
 		}
-		out[id] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("select existing coupons in slot %d: %w", slot, err)
-	}
-	return out, nil
+	return rows.Err()
 }
 
 // GlobalSlotQuota 读全局库里记的一个 slot 在一个批次里的累计配额，没有分过时是 0。给测试和对账用。

@@ -366,6 +366,56 @@ func TestGatedLandingIsRedeliverable(t *testing.T) {
 	}
 }
 
+// 同一批里同一张券的消息出现两次（受理时的重放会把消息再发一遍），以及一个人在一批里领到两张。
+// 一批是几条多行语句，同一批里前后两条之间的关系要在内存里认出来：逐条发语句的那一版在每人限领不止 1 张时，
+// 两条都去插入，第二条撞唯一键，整批被当成数据错误。
+func TestGatedLandingRepeatsWithinOneBatch(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 3)
+	first := g.mustClaim(t, 7, batch, "a")
+	sameCoupon(t, g.mustClaim(t, 7, batch, "a"), first) // 占用还没认领：重放把消息再发一遍
+	g.mustClaim(t, 7, batch, "b")
+	msgs := g.q.take()
+	if len(msgs) != 3 {
+		t.Fatalf("%d messages queued, want 3 (the replay resends)", len(msgs))
+	}
+	if st := g.landMsgs(t, msgs); st.landed != 2 || st.lost != 0 {
+		t.Fatalf("land = %+v, want 2 landed", st)
+	}
+	g.checkBooks(t, batch, 2)
+	// 已领数是 2，不是 3：还能再领一张，再多就到上限了。
+	g.mustClaim(t, 7, batch, "c")
+	if st := g.land(t); st.landed != 1 || st.lost != 0 {
+		t.Fatalf("third coupon: land = %+v", st)
+	}
+	_, err := g.claim(t.Context(), 7, batch, "d")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponClaimLimitReached)
+	g.checkBooks(t, batch, 3)
+}
+
+// Redis 丢了一个幂等键，同一个键被放行了两次，两条消息落在同一批里：写前一张，后一张是“这个键已经有券了”。
+func TestGatedLandingSameKeyTwoCouponsInOneBatch(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 3)
+	first := g.mustClaim(t, 7, batch, "k")
+	if n, err := g.rdb.Del(t.Context(), g.prefix+"gate:idem:7:k").Result(); err != nil || n != 1 {
+		t.Fatalf("delete idempotency key: %d, %v", n, err)
+	}
+	second := g.mustClaim(t, 7, batch, "k")
+	if second.GetUserCouponId() == first.GetUserCouponId() {
+		t.Fatal("the gate still recognised the key")
+	}
+	if st := g.land(t); st.landed != 1 || st.lost != 1 {
+		t.Fatalf("land = %+v, want 1 landed and 1 lost", st)
+	}
+	g.checkBooks(t, batch, 1)
+	// 键被指回了写进去的那一张。
+	sameCoupon(t, g.mustClaim(t, 7, batch, "k"), first)
+	if msgs := g.q.take(); len(msgs) != 0 {
+		t.Errorf("replay of a landed coupon queued %d messages", len(msgs))
+	}
+}
+
 // 事务提交之后、结清之前崩溃：重新投递时认出券已经在库里，只把占用结清，不多要配额。
 func TestGatedLandingSettlesAfterCrashBeforeSettle(t *testing.T) {
 	g := newGatedEnv(t, stockgate.BacklogLimit{})

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,10 @@ import (
 //
 // 第一版的上限来自“每张券提交一次，同一个 slot 的提交要在配额行上排队”。这里一批消息只提交一次、
 // 配额行只改一次，所以同一个 slot 每秒能写多少张不再由提交的耗时决定。
+//
+// 提交拿掉之后剩下的是往返的次数。第一次上集群时一批的语句是逐条发的（每张券四五条语句，外加认领、结清各一次
+// Redis 往返），提交每秒只有 7 次，一个 slot 每秒却只落 86 到 100 张。所以现在一批是固定的几条多行语句，
+// 认领和结清各一条管道：往返的次数不随张数涨。
 //
 // 闸门已经决定过放不放，这里为什么还要带条件：闸门在 Redis 里，Redis 会丢数据（主从切换丢最后一段写入，
 // 或者整份数据没了）。丢了之后它可能多放人进来，库里的条件更新和唯一键是最后一道：
@@ -50,6 +55,8 @@ type landing struct {
 	other int64
 	// ttl 是幂等键还该保留多久，landDuplicate 时把键指回原来的那张券要用。
 	ttl time.Duration
+	// first 不是 nil 时，这一条和同一批里排在前面的 first 是同一个用户的同一个幂等键，结果跟着它定（见 landTx）。
+	first *landing
 }
 
 // HandleClaims 是 coupon.claims 的批处理函数（kafkax.BatchHandler）。
@@ -131,27 +138,32 @@ func (s *Service) landingOf(ctx context.Context, ev *eventv1.CouponClaim) (*land
 
 // landSlot 把同一个 slot 的一批写进库里。三步：
 //
-//  1. 逐条认领占用。认领和回收在 Redis 里互斥：认领到了，回收任务就不会再动它；占用不在的丢掉。
+//  1. 认领占用（一条管道）。认领和回收在 Redis 里互斥：认领到了，回收任务就不会再动它；占用不在的丢掉。
 //     占用不在有两种：重复投递而上一次已经做完并结清（券在库里）；被回收了，或者 Redis 把它丢了（券不在库里）。
 //     后一种的用户得到过 200，记进 coupon.claim.lost。不替他照样写进去：回收已经把这一张还给了闸门，
 //     闸门会把它放给另一个人，两边都写就要靠库来拒掉其中一个，丢的人数一样，还多绕一圈。
 //  2. 一个事务写这一批（landTx），配额在事务里数清楚要几张之后再要。
-//  3. 提交之后结束占用：写进去的结清（数量不加回，已经发出去了），被库拒掉的按原因拒绝（stockgate.Reject）。
+//  3. 提交之后结束占用：写进去的结清（数量不加回，已经发出去了；一条管道），被库拒掉的按原因拒绝（stockgate.Reject，
+//     平时没有，逐条做）。
 //
 // 第 2 步提交之后、第 3 步做完之前崩溃：占用留在“已认领”里，消息会重新投递，事务认出券已经在库里，再结清一次。
 func (s *Service) landSlot(ctx context.Context, slot int, ls []*landing) (stats landStats, err error) {
 	now := s.now()
+	all := make([]int64, len(ls))
+	for i, l := range ls {
+		all[i] = l.coupon.ID
+	}
+	var held []bool
+	err = s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) (err error) {
+		held, err = s.gate.ClaimMany(ctx, all, now)
+		return err
+	})
+	if err != nil {
+		return stats, fmt.Errorf("claim %d holds in slot %d: %w", len(ls), slot, err)
+	}
 	var live, gone []*landing
-	for _, l := range ls {
-		var held bool
-		err := s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) (err error) {
-			_, held, err = s.gate.Claim(ctx, l.coupon.ID, now)
-			return err
-		})
-		if err != nil {
-			return stats, fmt.Errorf("claim hold %d: %w", l.coupon.ID, err)
-		}
-		if held {
+	for i, l := range ls {
+		if held[i] {
 			live = append(live, l)
 		} else {
 			gone = append(gone, l)
@@ -201,8 +213,21 @@ func (s *Service) landSlot(ctx context.Context, slot int, ls []*landing) (stats 
 	if stats.landed > 0 {
 		couponsClaimed.Add(ctx, int64(stats.landed))
 	}
+	var settle []int64
 	for _, l := range live {
-		rejected, err := s.finishHold(ctx, l)
+		if l.outcome == landDone || l.outcome == landExisting {
+			settle = append(settle, l.coupon.ID)
+		}
+	}
+	err = s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) error { return s.gate.SettleMany(ctx, settle) })
+	if err != nil {
+		return stats, fmt.Errorf("settle %d holds in slot %d: %w", len(settle), slot, err)
+	}
+	for _, l := range live {
+		if l.outcome == landDone || l.outcome == landExisting {
+			continue
+		}
+		rejected, err := s.rejectHold(ctx, l)
 		if rejected {
 			stats.lost++
 		}
@@ -230,14 +255,23 @@ func (s *Service) grantUpTo(ctx context.Context, batchID int64, slot int, target
 
 // landTx 是落库的事务。结果写在每条的 outcome 上；事务可能因为死锁重来，开头把它们清掉。
 //
-// 分三段：
+// 分三段，语句的条数不随这一批的张数涨（一个批次的一批是八条语句）：
 //
-//  1. 先锁这一批涉及的每个批次在这个 slot 上的配额行（按批次号从小到大），再按消息的次序，每一条：
-//     锁用户的计数行，按幂等键查重，用户的已领数加一（带条件）。过了这三关的是“要写的”。
+//  1. 先锁这一批涉及的每个批次在这个 slot 上的配额行（按批次号从小到大），再一条语句锁住这一批所有用户的计数行、
+//     一条读出各自的已领数、一条按幂等键查出已经有券的。然后在内存里按消息的次序过三关：
+//     这个键已经有券了没有、同一批里前面有没有同一个键、用户到上限了没有。过了的是“要写的”。
 //  2. 数出每个批次要写几张，手里的配额不够就向全局库要（grant），要多少给多少，把这个 slot 的配额提上去。
-//  3. 按次序写券和流水；全局也分完了、写不下的那几条把刚加的已领数减回去，记成没有配额。最后每个批次改一次已领数。
+//  3. 按次序把配额分给要写的；全局也分完了、分不到的记成没有配额。然后各一条语句：给用户的已领数加上去、
+//     写券、写流水、每个批次改一次已领数。
 //
-// 语句和第一版的领券是同一组，只是配额行一批只改一次。
+// 判断挪到了内存里，靠的是第 1 段拿着的锁：计数行锁着，别的事务改不了这些用户在这个批次里的已领数；配额行锁着，
+// 同一个 slot 的另一个落库事务进不来。更新仍然带条件（AddUserClaims、AddSlotClaimed），条件不成立就整个回滚：
+// 和第一版一样，不让“先读后写”成为唯一的保证。
+//
+// 同一批里同一个用户的同一个幂等键出现两次（first）：受理时重放会把消息再发一遍（replayGated），两条都在这一批里
+// 是正常的，券号相同，后一条跟着前一条（前一条写了，它就是“以前写过”）。券号不同只在 Redis 丢了幂等键之后才有，
+// 后一条是“这个键已经有另一张券”；前一条自己被拒时它跟着被拒。逐条发语句的那一版在这里是错的：
+// 后一条查键时前一条还没插入，两条都去插，第二条撞唯一键，整批被当成数据错误。
 //
 // 为什么配额要在事务中间去另一个库要，而不是事务之前要好：之前只能估（这一批有几条消息），估多了的那些
 // （重复投递的、被每人限领拒掉的）会留在这个 slot 上。闸门放进来的人数正好是总量，一个 slot 多拿一张，
@@ -253,9 +287,15 @@ func landTx(ctx context.Context, tx *store.Tx, live []*landing,
 	grant func(ctx context.Context, batchID int64, slot int, target int64) (int64, error),
 ) error {
 	quotas := map[int64]store.SlotQuota{}
-	for _, l := range live {
-		l.outcome, l.other = landSkip, 0
+	limits := map[int64]int32{}
+	pairs := make([]store.UserBatch, len(live))
+	keys := make([]store.ClaimKeyRef, len(live))
+	for i, l := range live {
+		l.outcome, l.other, l.first = landSkip, 0, nil
 		quotas[l.coupon.BatchID] = store.SlotQuota{}
+		limits[l.coupon.BatchID] = l.limit
+		pairs[i] = store.UserBatch{UserID: l.coupon.UserID, BatchID: l.coupon.BatchID}
+		keys[i] = store.ClaimKeyRef{UserID: l.coupon.UserID, Key: l.coupon.ClaimKey}
 	}
 	batchIDs := slices.Sorted(maps.Keys(quotas))
 	for _, id := range batchIDs {
@@ -267,32 +307,40 @@ func landTx(ctx context.Context, tx *store.Tx, live []*landing,
 	}
 
 	// 第 1 段。
-	want := map[int64]int64{}
-	var writing []*landing
-	for _, l := range live {
+	counts, err := tx.LockUserClaims(ctx, pairs)
+	if err != nil {
+		return err
+	}
+	have, err := tx.CouponsByClaimKeys(ctx, keys)
+	if err != nil {
+		return err
+	}
+	var (
+		want    = map[int64]int64{}
+		firsts  = map[store.ClaimKeyRef]*landing{}
+		writing []*landing
+		repeats []*landing
+	)
+	for i, l := range live {
 		c := l.coupon
-		if err := tx.LockUserClaim(ctx, c.UserID, c.BatchID); err != nil {
-			return err
-		}
-		old, found, err := tx.UserCouponByClaimKey(ctx, c.UserID, c.ClaimKey)
-		if err != nil {
-			return err
-		}
-		if found {
+		if id, ok := have[keys[i]]; ok {
 			l.outcome = landExisting
-			if old.ID != c.ID {
-				l.outcome, l.other = landDuplicate, old.ID
+			if id != c.ID {
+				l.outcome, l.other = landDuplicate, id
 			}
 			continue
 		}
-		ok, err := tx.IncUserClaim(ctx, c.UserID, c.BatchID, l.limit)
-		if err != nil {
-			return err
+		if f, ok := firsts[keys[i]]; ok {
+			l.first = f
+			repeats = append(repeats, l)
+			continue
 		}
-		if !ok {
+		firsts[keys[i]] = l
+		if counts[pairs[i]] >= l.limit {
 			l.outcome = landUserLimit
 			continue
 		}
+		counts[pairs[i]]++
 		want[c.BatchID]++
 		writing = append(writing, l)
 	}
@@ -317,33 +365,48 @@ func landTx(ctx context.Context, tx *store.Tx, live []*landing,
 	}
 
 	// 第 3 段。
-	used := map[int64]int64{}
+	var (
+		used    = map[int64]int64{}
+		added   = map[store.UserBatch]int32{}
+		coupons []store.UserCoupon
+	)
 	for _, l := range writing {
 		c := l.coupon
 		if used[c.BatchID] >= left[c.BatchID] {
-			ok, err := tx.DecUserClaim(ctx, c.UserID, c.BatchID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("claim count of user %d in batch %d vanished inside the transaction", c.UserID, c.BatchID)
-			}
 			l.outcome = landNoStock
 			continue
 		}
-		inserted, err := tx.InsertUserCoupon(ctx, c)
-		if err != nil {
-			return err
-		}
-		if !inserted {
-			// 幂等键刚查过（拿着这个用户的计数行的锁），撞的只能是券号：同一个券号在库里对着另一个键。数据不对，重试没有用。
-			return kafkax.Permanent(fmt.Errorf("coupon %d already exists under another idempotency key", c.ID))
-		}
-		if err := tx.InsertFlow(ctx, c.ID, c.UserID, store.FlowClaim, 0, c.ClaimedAt); err != nil {
-			return err
-		}
 		used[c.BatchID]++
+		added[store.UserBatch{UserID: c.UserID, BatchID: c.BatchID}]++
+		coupons = append(coupons, c)
 		l.outcome = landDone
+	}
+	// 已领数按“哪个批次、加几”分组，每组一条语句。一个人在一批里领到两张（每人限领不止 1 张）才会有加 2 的组。
+	type step struct {
+		batchID int64
+		n       int32
+	}
+	groups := map[step][]int64{}
+	for ub, n := range added {
+		g := step{batchID: ub.BatchID, n: n}
+		groups[g] = append(groups[g], ub.UserID)
+	}
+	steps := slices.SortedFunc(maps.Keys(groups), func(a, b step) int {
+		return cmp.Or(cmp.Compare(a.batchID, b.batchID), cmp.Compare(a.n, b.n))
+	})
+	for _, g := range steps {
+		users := groups[g]
+		slices.Sort(users) // 和 LockUserClaims 一样按主键的次序
+		if err := tx.AddUserClaims(ctx, g.batchID, users, g.n, limits[g.batchID]); err != nil {
+			return err
+		}
+	}
+	inserted, err := tx.InsertUserCoupons(ctx, coupons)
+	if err != nil {
+		return err
+	}
+	if !inserted {
+		return landCollision(ctx, tx, coupons)
 	}
 	for _, id := range batchIDs {
 		if used[id] == 0 {
@@ -357,34 +420,62 @@ func landTx(ctx context.Context, tx *store.Tx, live []*landing,
 			return fmt.Errorf("claimed of batch %d in slot %d would pass its quota under the row lock", id, tx.Slot())
 		}
 	}
+
+	for _, l := range repeats {
+		f := l.first
+		switch {
+		case l.coupon.ID == f.coupon.ID && f.outcome == landDone:
+			l.outcome = landExisting
+		case l.coupon.ID != f.coupon.ID && f.outcome == landDone:
+			l.outcome, l.other = landDuplicate, f.coupon.ID
+		default:
+			l.outcome, l.other = f.outcome, f.other
+		}
+	}
 	return nil
 }
 
-// finishHold 在事务提交之后结束一条的占用。
+// landCollision 在多行插入撞上唯一键之后说清楚是哪一种，返回的错误决定这一批的去向。
 //
-// 被库拒掉的不能用 Abort：闸门是因为丢了数据才多放的，把这笔占用扣的数原样加回去，下一个人照样被放行、照样被拒
+// 幂等键在这个事务里刚查过，撞的多半是券号：同一个券号在库里对着另一个键。数据不对，重试没有用，标成 Permanent
+// （消费者会退回逐条，只有那一条进死信）。券号都不在库里时撞的是幂等键：查过之后有别的事务用同一个键写了一张
+// （计数行的锁只管这一个批次，同一个用户拿同一个键去领另一个批次不归它管）。重来一遍就认得出来。
+func landCollision(ctx context.Context, tx *store.Tx, coupons []store.UserCoupon) error {
+	ids := make([]int64, len(coupons))
+	for i, c := range coupons {
+		ids[i] = c.ID
+	}
+	// 撞唯一键只回滚那一条语句，事务还能接着读。
+	existing, err := tx.ExistingCoupons(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 0 {
+		return kafkax.Permanent(fmt.Errorf("%d of %d coupons already exist under another idempotency key, first %d",
+			len(existing), len(coupons), slices.Min(slices.Collect(maps.Keys(existing)))))
+	}
+	return errors.New("an idempotency key was taken by another transaction after this one read it, retrying")
+}
+
+// rejectHold 在事务提交之后结束一条被库拒掉的占用。
+//
+// 不能用 Abort：闸门是因为丢了数据才多放的，把这笔占用扣的数原样加回去，下一个人照样被放行、照样被拒
 // （见 stockgate.Reject）。所以库说没有配额的，数量不加回；库说到上限、或者这个键早有一张券的，用户的已领数不减。
 // 这样每拒一笔，闸门里的偏差就小一份，丢失的人数不超过偏差本身。
-func (s *Service) finishHold(ctx context.Context, l *landing) (rejected bool, err error) {
+func (s *Service) rejectHold(ctx context.Context, l *landing) (rejected bool, err error) {
 	c := l.coupon
-	var (
-		ended bool
-		lost  = lostNoStock
-		why   = stockgate.RejectNoStock
-	)
+	lost, why := lostNoStock, stockgate.RejectNoStock
+	switch l.outcome {
+	case landUserLimit:
+		lost, why = lostUserLimit, stockgate.RejectUserLimit
+	case landDuplicate:
+		lost, why = lostDuplicate, stockgate.RejectUserLimit
+	case landNoStock:
+	case landSkip, landDone, landExisting:
+		return false, nil
+	}
+	var ended bool
 	err = s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) (err error) {
-		switch l.outcome {
-		case landDone, landExisting:
-			_, err = s.gate.Settle(ctx, c.ID)
-			return err
-		case landUserLimit:
-			lost, why = lostUserLimit, stockgate.RejectUserLimit
-		case landDuplicate:
-			lost, why = lostDuplicate, stockgate.RejectUserLimit
-		case landNoStock:
-		default:
-			return nil
-		}
 		ended, err = s.gate.Reject(ctx, c.ID, why)
 		return err
 	})
@@ -392,7 +483,7 @@ func (s *Service) finishHold(ctx context.Context, l *landing) (rejected bool, er
 		return false, fmt.Errorf("finish hold %d: %w", c.ID, err)
 	}
 	if !ended {
-		return false, nil // 结清了；或者是重复投递，上一次已经拒绝过、记过数了
+		return false, nil // 重复投递，或者同一批里的同一张券：上一次已经拒绝过、记过数了
 	}
 	claimsLost.Add(ctx, 1, lost)
 	s.logger.ErrorContext(ctx, "claim admitted by the gate was rejected by the database, the user had been told it succeeded",

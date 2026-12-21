@@ -78,7 +78,7 @@
 **`CouponGateHoldsStuck`（已认领的占用没结清）**
 
 - **落库的消息进了死信。** `ConsumerDeadLettered` 同时响（topic `coupon.claims`）：按 [consumer-dead-letter.md](consumer-dead-letter.md) 看死信里是什么消息、为什么不对。
-- **提交之后结清一直失败。** 日志里有 `finish hold <券号>` 开头的错误（消费者把落库函数返回的错误记下来），或者 `coupon gate breaker changed`：先恢复 redis-gate，下一次投递会再结清（结清对不存在的占用什么都不做）。
+- **提交之后结清一直失败。** 日志里有 `settle <条数> holds in slot <号>`（结清，一批一次）或 `finish hold <券号>`（拒绝）开头的错误（消费者把落库函数返回的错误记下来），或者 `coupon gate breaker changed`：先恢复 redis-gate，下一次投递会再结清（结清对不存在的占用什么都不做）。
 - **人工核对。** 回收任务在日志里报 `claimed coupon holds were never settled`，带第一个券号。列出已认领的占用（只读）：
   `KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n redis exec redis-gate-0 -c redis -- redis-cli zrange coupon:gate:claimed 0 20 withscores`
   （redis-gate-0 不一定是主库，读用哪个都行；密码以集群清单为准，现在没有设。）每个券号到两个分片库里查：
