@@ -394,6 +394,22 @@
     - 文件备好了（2026-12-21，Sonnet 写、主会话读过 diff，**没有下发、没有部署**）：`deploy/cluster/services/coupon.yaml` 加 `REDIS_ADDR`（和 order 一样指向 `redis-gate` 的哨兵；`redis-gate` 没有密码和 ACL，没有 NetworkPolicy，6379、26379 不经过边车，不用加别的）；`business.yaml` 加 `CouponClaimLost`（critical，10 分钟里有增加就响）、`CouponLandingSlow`（落库延迟 p99 超过 15 秒持续 2 分钟，阈值是拟的，压测后定）、`CouponGateHoldsStuck`（已认领的占用 15 分钟没结清），`ConsumerNotConsuming` 的清单加 `coupon.claims`（没有流量时滞后是 0，不会误报；`ServiceMetricsMissing` 里 coupon 本来就在）；六个规则用例，`make rules-test` 通过；看板 `business-overview.json` 加一行七个面板；runbook `docs/runbooks/coupon-claim-gate.md`（七节，`TestParseRealRunbooks` 通过）。
     - `scripts/cluster/coupon-batch-check.sh` 加了一条对闸门的只读核对：静下来之后“闸门里还能放的 + 放行了还没结清的 + 库里的张数”等于总量；闸门里没有这个批次时跳过（在集群上对 direct 的批次 21 试过，八条照旧成立、这一条跳过）。
     - 还没做：runbook 里的 `redis-cli` 命令没有在集群上试过。
+    - **登记：部署和压测**（2026-12-21 01:45 UTC 写的，还没有动。主人 12-21 说了：提交、推送、开 PR（#47，`9505bf9`），上集群，压 gated 的批次，故障实验，小结）。只读地看过（01:42 UTC）：三个节点 Ready、CPU 6% 到 14%；没有不正常的 Pod；闸门主库在 `redis-gate-0`。
+      - **要动的地方**：
+        1. 用 PR #47 的提交构建 coupon 的镜像（CI 通过之后），部署 coupon：values 多 `REDIS_ADDR`；启动时全局库迁移 `00007`（`ALGORITHM=INSTANT` 加一列）、建 topic `coupon.claims`（8 个分区）和它的死信 topic、消费者组 `coupon.claims`；`redis-gate` 上多出 `coupon:` 前缀的键（和 order 的库存闸门同一个实例）。别的服务不动。
+        2. 下发告警规则和看板（`monitoring.sh rules`、`dashboards`）。
+        3. 压测和上一次一样：gateway 用 `LOADTEST=1` 部署（只关按地址的限流），gateway、order 钉在 2 个副本，压完恢复；每轮新建一个 gated 的批次（模板 11）；从 Mac mini 发压，发压前本机 `make down`；探针不停，它的下单走同一个 `redis-gate`，它的成功率就是“抢券拖不拖累下单”的读数。
+      - **轮次**（用户号从 2^39 起；找拐点的不重试）：
+        | 轮 | 批次 | 发压 | 看什么 |
+        |---|---|---|---|
+        | G0 冒烟 | 1000 张、每人 1 张 | 每秒 100 人次 20 秒 | 路走得通、九条核对（多了闸门那一条）、指标在 |
+        | G1 粗找拐点 | 200 万张 | 3 分钟从 0 匀速升到每秒 2000（和第 1 轮一样） | 拐点；先到头的是 gateway、coupon 的受理、Kafka、还是落库（背压按哪一条拒） |
+        | G2 阶梯 | 200 万张 | 按 G1 的结果定五档，各 2 分钟，中间一档抓 pprof | 每档的耗时、落库延迟、每批条数、`redis-gate` 和分片库的负载、探针 |
+        | G4 抢券 | 2 万张、每人 1 张 | 每秒 500 人次 150 秒、5 万个用户号、两成的人点两次、重试 2 次（和第 4 轮一样） | 正好 2 万张；多久领完；领完之后的请求的耗时（第二版不读库） |
+        | G5 抢券 | 2 万张、每人 2 张 | 同上，1.5 万个用户号 | 正好 2 万张、每人不超过 2 张 |
+      - 每轮之后 `coupon-batch-check.sh`（等队列排空）；`coupon_claim_lost_total` 应当没有；做完手工跑一次 `recon-daily`。
+      - **回退**：coupon 用 `IMAGE_TAG=51aa378-p4` 再部署（迁移只加了一列，旧版本不读它；**退回之后 gated 的批次会被旧版本当成 direct 来领，退回之前先让它们的领取时间结束或者不再打它们**）；gateway 不带 `LOADTEST=1` 再部署，`loadtest.sh unpin gateway order`。探针的下单成功率掉下来、停压 2 分钟不恢复就停下来查。
+      - **故障实验另行登记**，做之前把具体做法给主人看。
   - [ ] 同样的轮次压 `gated` 的批次，和第一版比；故障实验并进上一项一起细化
 
 ## 验收标准
