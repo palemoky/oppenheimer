@@ -105,6 +105,9 @@ type Service struct {
 	loads           sync.Map // 批次号 -> chan struct{}（容量 1，装载时当锁用）
 	// unknown 是在等着核对的“结果不明的受理”（finishUnknownAdmission）；unknownSlots 限制同时在等的个数；
 	// unknownDelay 是等多久再去看（给那一次还在路上的调用留出执行的时间）。
+	// gateMem 是 GateMemoryWatcher 存下的最近一次采样；gateMemProbe 是采样用的函数（Gate.Memory，测试里换掉）。
+	gateMem      atomic.Pointer[gateMemorySample]
+	gateMemProbe func(ctx context.Context) (used, limit int64, err error)
 	unknown      sync.WaitGroup
 	unknownSlots chan struct{}
 	unknownDelay time.Duration

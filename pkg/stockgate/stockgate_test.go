@@ -1481,3 +1481,69 @@ func must3(t *testing.T) func(int64, bool, bool, error) (int64, bool, bool) {
 		return id, same, found
 	}
 }
+
+// Unload 只拿掉没有占用的 SKU，连同每人已购数量和登记；有占用时不动；之后的 Hold 得到 NotLoaded。
+func TestUnload(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	e.load(1, 10, 1)
+	e.load(2, 10, 0)
+	busy := e.hold(100, item(1, 1))
+	done := e.hold(101, item(1, 1))
+	if ok := must[bool](t)(e.gate.Settle(ctx, done.OrderID)); !ok {
+		t.Fatal("settle reported false")
+	}
+
+	// 用户 100 的占用还在：不动。
+	if got := must[stockgate.UnloadResult](t)(e.gate.Unload(ctx, 1)); got != stockgate.UnloadBusy {
+		t.Fatalf("Unload with a live hold = %v, want UnloadBusy", got)
+	}
+	e.assertStock(1, 8, 1)
+	if n := must[int64](t)(e.rdb.HLen(ctx, e.prefix+"gate:bought:1").Result()); n != 2 {
+		t.Fatalf("bought entries after a refused unload = %d, want 2", n)
+	}
+
+	if ok := must[bool](t)(e.gate.Settle(ctx, busy.OrderID)); !ok {
+		t.Fatal("settle reported false")
+	}
+	if got := must[stockgate.UnloadResult](t)(e.gate.Unload(ctx, 1)); got != stockgate.Unloaded {
+		t.Fatalf("Unload = %v, want Unloaded", got)
+	}
+	for _, k := range []string{"gate:sku:1", "gate:bought:1"} {
+		if n := must[int64](t)(e.rdb.Exists(ctx, e.prefix+k).Result()); n != 0 {
+			t.Errorf("%s still exists after Unload", k)
+		}
+	}
+	if got := must[[]int64](t)(e.gate.SKUs(ctx)); !slices.Equal(got, []int64{2}) {
+		t.Fatalf("SKUs after Unload = %v, want [2]", got)
+	}
+	// 另一个 SKU 不受影响。
+	e.assertStock(2, 10, 0)
+
+	// 再来一次、对从没装载过的 SKU：都是 UnloadNotLoaded，不报错。
+	for _, sku := range []int64{1, 9} {
+		if got := must[stockgate.UnloadResult](t)(e.gate.Unload(ctx, sku)); got != stockgate.UnloadNotLoaded {
+			t.Fatalf("Unload(%d) again = %v, want UnloadNotLoaded", sku, got)
+		}
+	}
+	if res := e.hold(102, item(1, 1)); res.Outcome != stockgate.NotLoaded {
+		t.Fatalf("Hold after Unload = %v, want NotLoaded", res.Outcome)
+	}
+
+	// 数量的 key 丢了、只剩每人已购数量和登记（Redis 丢过数据）：也清掉。
+	e.load(3, 5, 1)
+	settled := e.hold(103, item(3, 1))
+	must[bool](t)(e.gate.Settle(ctx, settled.OrderID))
+	if err := e.rdb.Del(ctx, e.prefix+"gate:sku:3").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := must[stockgate.UnloadResult](t)(e.gate.Unload(ctx, 3)); got != stockgate.UnloadNotLoaded {
+		t.Fatalf("Unload of a half-lost sku = %v, want UnloadNotLoaded", got)
+	}
+	if n := must[int64](t)(e.rdb.Exists(ctx, e.prefix+"gate:bought:3").Result()); n != 0 {
+		t.Error("gate:bought:3 still exists")
+	}
+	if got := must[[]int64](t)(e.gate.SKUs(ctx)); !slices.Equal(got, []int64{2}) {
+		t.Fatalf("SKUs at the end = %v, want [2]", got)
+	}
+}

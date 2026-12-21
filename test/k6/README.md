@@ -9,6 +9,7 @@
 RATE=30 DURATION=20s scripts/k6-local.sh order
 FLASH_SKU=1001 RATE=50 DURATION=20s scripts/k6-local.sh flash
 BATCH_ID=2 RATE=100 DURATION=10s scripts/k6-local.sh claim
+BATCH_ID=2 SKUS=1001 RATE=20 DURATION=30s scripts/k6-local.sh couponorder
 RATE=50 DURATION=20s scripts/k6-local.sh mixed
 A_RATE=200 B_RATE=50 DURATION=20s scripts/k6-local.sh ratelimit
 
@@ -63,9 +64,11 @@ SKUS=3001 RATE=30 DURATION=20s make k6 SCENARIO=order     # 等价于 scripts/cl
 | `REQ_TIMEOUT` | 10s | 单个请求的超时，超时算失败 |
 | `FLASH_SKU` | 必填 | flash 场景抢的 SKU |
 | `RAMP` | 5s | flash 场景速率从 0 升到 `RATE` 的时间（给了 `STAGES` 时不起作用，按阶梯走） |
-| `BATCH_ID` | 必填 | claim 场景领的批次 |
+| `BATCH_ID` | 必填 | claim、couponorder 场景领的批次 |
 | `DUP_RATIO` | 0 | claim 场景：这一比例的迭代用上一个迭代的用户号、带不同的幂等键（同一个人几乎同时点两次） |
 | `CLAIM_RETRIES` / `CLAIM_RETRY_BASE_MS` | 2 / 200 | claim 场景：5xx、超时之后带同一个幂等键最多再试几次；退避的基数（每次翻倍，带抖动）。找容量拐点时设 0，发出去的量才等于 `RATE` |
+| `QUANTITY` | 1 | couponorder 场景：每单买几件 |
+| `SETTLE_DELAY_MAX` | 0 | couponorder 场景：落库之后随机等 0 到这么多秒再支付或取消；等的时候占着虚拟用户，`MAX_VUS` 至少 `RATE` × 它 ÷ 2 |
 | `ZIPF_S` | 1.1 | mixed 场景的 Zipf 指数 |
 | `A_USERS` / `A_RATE` / `B_RATE` | 10 / 500 / 50 | ratelimit 场景：A 组用户数、A 组合计速率、B 组速率 |
 
@@ -98,6 +101,7 @@ SKUS=3001 RATE=30 DURATION=20s make k6 SCENARIO=order     # 等价于 scripts/cl
 - **flash 秒杀**：单个 SKU 上的热点：先查库存再下单，受理和落库的数量，库存不足（`INSUFFICIENT_STOCK`）的数量，闸门和落库在突发流量下的表现。汇总末尾有“秒杀”一行。
 - **mixed 混合读写**：读写混合权重（文件顶部常量：查库存 50、查订单 25、订单列表 10、商家订单列表 5、下单 8、支付 2），用户和 SKU 按 Zipf 分布，少数用户和商品被反复访问，看热点上的限流（`RATE_LIMITED`，包括 `hot` 维度）和读名额（`READ_BUSY`）。不轮询。查订单、支付用本虚拟用户最近受理的 20 个订单；没有可用的时退化成下单。支付只选受理超过 1 秒的订单，避免打到还没落库的订单上。Zipf：SKU 这类小集合预先算好累积分布；用户（默认 100 万）用连续分布的反函数近似，免得每个虚拟用户背一张几 MB 的表。
 - **claim 抢券**：所有人领同一个批次。第 i 次迭代的用户是 `USER_BASE + (i mod USER_COUNT)`：迭代数不超过 `USER_COUNT` 时每个人只来一次（批次总量给够，量到的是“每个请求都是一次写入”的吞吐）；超过之后转回来的人按每人限领得到 `COUPON_CLAIM_LIMIT_REACHED`。领完之后的请求得到 `COUPON_SOLD_OUT`。5xx 和超时按接口规范带同一个幂等键重试。汇总末尾有“抢券”一行；`lt_claim_ok_ms` 只记领到的那一次请求（409 走的路短得多，混在一起看不出写入的耗时）。批次用 `coupon template`、`coupon batch` 两个子命令建。gateway 按地址的限流要关掉（本机 `RATE_LIMIT_IP=off make run`，集群上 `LOADTEST=1` 部署 gateway）。发完之后的核对：`recon -pairs coupon` 的计数核对（配额账、张数、每人已领数、不超过总量）。
+- **couponorder 领券、用券下单、支付或取消**：给券服务的故障实验（切断券服务的库或 Kafka）当背景流量。一次迭代是一个新用户（`USER_BASE + (迭代序号 mod USER_COUNT)`）：领一张 `BATCH_ID` 的券，带它（`user_coupon_id`）买 `QUANTITY` 件、SKU 从 `SKUS` 里均匀挑，轮询到落库，然后按 `PAY_RATIO`（默认 0.5）支付（券核销），其余取消（券退回）；不做 `CANCEL_RATIO` 那种“不动等超时”的分支。速率用 `RATE`、`DURATION`、`STAGES`、`RAMP`，和 claim 一样。**前提由调用方保证**：SKU 单价 x `QUANTITY` 要达到券的门槛（否则订单落库时变成 `failed`，券不受影响，汇总里记为 `poll/failed`），批次的券要够每次迭代一张（领不到时记为 `claim` 步的 `status_409`）。汇总里的“流程”一行是各步的成功数，“失败 <步>”一行按有限的结果类别（`status_409`、`status_5xx`、`timeout`、`failed`、`poll_timeout` 等）计数，不带任何用户号、订单号、券号。故障实验里请求失败是预期的，所以阈值只放宽到 `http_req_failed < 100%`，不拿它判通过；通过与否看事后的对账（券用了订单没成、订单取消了券没退都不应出现）。gateway 按地址的限流要关掉（同 claim）。
 - **ratelimit 限流验证**：A 组（`A_USERS` 个用户合计 `A_RATE`/s）远超单用户限额，B 组（`B_RATE`/s，大量用户）正常。指标按 `load_group=A/B` 拆开。汇总里每组有：下单请求数、受理比例、`RATE_LIMITED` 比例、`BACKLOGGED` 比例、下单耗时和受理耗时。看 A 组被限流的比例，以及 B 组的耗时和成功率是否被 A 组拖累。两组都只下单、不轮询。
 
 ## 订单号清单怎么出来的

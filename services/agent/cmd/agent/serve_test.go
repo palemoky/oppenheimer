@@ -523,3 +523,20 @@ func TestMCPCommandOverStdio(t *testing.T) {
 		t.Fatal("agent mcp did not exit after the client closed its side")
 	}
 }
+
+func TestResourceAttr(t *testing.T) {
+	const attrs = "service.version=fb4c21b, k8s.namespace.name=monitoring,k8s.pod.name=agent-0"
+	for _, c := range []struct{ attrs, key, want string }{
+		{attrs, "service.version", "fb4c21b"},
+		{attrs, "k8s.namespace.name", "monitoring"},
+		{attrs, "k8s.node.name", ""},
+		{attrs, "version", ""},
+		{"", "service.version", ""},
+		{"service.version", "service.version", ""},
+		{"service.version=a,service.version=b", "service.version", "b"},
+	} {
+		if got := resourceAttr(c.attrs, c.key); got != c.want {
+			t.Errorf("resourceAttr(%q, %q) = %q, want %q", c.attrs, c.key, got, c.want)
+		}
+	}
+}

@@ -45,6 +45,36 @@ export const claimOkMs = new Trend('lt_claim_ok_ms', true); // 领到的那一�
 export const claimRetries = new Counter('lt_claim_retries'); // 5xx、超时之后带同一个幂等键重试的次数
 export const claimGaveUp = new Counter('lt_claim_gave_up'); // 重试用完仍然没有确定的结果
 
+// 用券下单场景（couponorder.js）。step 取值：claim、order、poll、pay、cancel；
+// outcome 取值：ok、status_409、status_429、status_4xx、status_5xx、timeout（请求超时）、conn_error、bad_body、failed（订单落库失败）、poll_timeout、other_state。
+export const coClaimed = new Counter('lt_co_claimed'); // 领到券（200 且拿到券号）
+export const coSubmitted = new Counter('lt_co_submitted'); // 带券下单被受理（202）
+export const coLanded = new Counter('lt_co_landed'); // 带券订单落库成功（pending_payment）
+export const coPaid = new Counter('lt_co_paid'); // 支付被受理（202）
+export const coCancelled = new Counter('lt_co_cancelled'); // 取消成功（200）
+export const coFail = new Counter('lt_co_fail'); // 每一步的非成功结果，标签 step、outcome
+
+export const CO_STEPS = ['claim', 'order', 'poll', 'pay', 'cancel'];
+export const CO_OUTCOMES = [
+  'status_409',
+  'status_429',
+  'status_4xx',
+  'status_5xx',
+  'timeout',
+  'conn_error',
+  'bad_body',
+  'failed',
+  'poll_timeout',
+  'other_state',
+];
+
+// 把一次响应的状态码归成有限的结果类别（不含 2xx）。
+export function coOutcome(res) {
+  if (res.status === 0) return res.error_code === 1050 ? 'timeout' : 'conn_error';
+  if (res.status === 409 || res.status === 429) return `status_${res.status}`;
+  return res.status >= 500 ? 'status_5xx' : 'status_4xx';
+}
+
 // 原因码的有限集合。不在集合里的一律记成 OTHER，避免标签基数失控。
 export const REASONS = [
   'RATE_LIMITED',

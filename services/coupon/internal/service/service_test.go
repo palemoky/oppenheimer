@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -803,4 +804,36 @@ func TestHandleOrderEvent(t *testing.T) {
 	}
 	e.wantCoupon(t, 7, paid, store.CouponRedeemed, 101)
 	e.wantLock(t, 999, 0)
+}
+
+// brokenIDs 是一个暂时发不了号的发号器。
+type brokenIDs struct{ err error }
+
+func (b brokenIDs) Next(int64) (int64, error) { return 0, b.err }
+
+// 发号器暂时发不了号（节点号的租约续不上、时钟回拨）时领券答降级错误，不是内部错误：
+// 内部错误会被调用方的边车算成 coupon 的失败（2026-12-21 的实验 R1）。发号器恢复后同一个键照常领到。
+func TestClaimDegradesWhenIDsCannotBeIssued(t *testing.T) {
+	e := newEnv(t)
+	batch := e.batch(t, e.template(t, over100), 10, 2)
+	working := e.svc.ids
+
+	for _, cause := range []error{idgen.ErrLeaseExpired, fmt.Errorf("wrapped: %w", idgen.ErrClockMovedBackwards)} {
+		e.svc.ids = brokenIDs{cause}
+		_, err := e.claim(t.Context(), 7, batch, "k1")
+		if status.Code(err) != codes.FailedPrecondition || errx.Reason(err) != errx.ReasonCouponUnavailable {
+			t.Fatalf("claim with %v: got %v (reason %q), want a degraded COUPON_UNAVAILABLE", cause, err, errx.Reason(err))
+		}
+	}
+	// 别的错误不改：照旧原样向上。
+	other := errors.New("boom")
+	e.svc.ids = brokenIDs{other}
+	if _, err := e.claim(t.Context(), 7, batch, "k1"); errx.Reason(err) == errx.ReasonCouponUnavailable {
+		t.Fatalf("an unrelated id error was reported as degraded: %v", err)
+	}
+
+	e.svc.ids = working
+	if c := e.mustClaim(t, 7, batch, "k1"); c.GetUserId() != 7 {
+		t.Fatalf("unexpected coupon after ids recovered: %v", c)
+	}
 }

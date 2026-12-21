@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -781,4 +782,152 @@ func TestGatedUnavailable(t *testing.T) {
 	}
 	_, err = plain.claim(t.Context(), 7, gated, "k")
 	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+}
+
+// 闸门的内存到水位：新的领券答降级错误、什么都不写；已经放行的照常落库；降到水位以下恢复；
+// 采样过期（采不到新的数）之后照常受理，不能因为一个旧数永远关着。
+func TestGatedMemoryWatermark(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	g.svc.gateCfg.MemoryWatermarkPercent = 70
+	var used atomic.Int64
+	var probeErr atomic.Pointer[error]
+	g.svc.gateMemProbe = func(context.Context) (int64, int64, error) {
+		if e := probeErr.Load(); e != nil {
+			return 0, 0, *e
+		}
+		return used.Load(), 1000, nil
+	}
+	w, err := NewGateMemoryWatcher(g.svc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := g.gatedBatch(t, 10, 1)
+
+	// 没有采样时照常受理。
+	g.mustClaim(t, 7, batch, "k7")
+
+	used.Store(699)
+	w.RunOnce(t.Context())
+	g.mustClaim(t, 8, batch, "k8")
+
+	used.Store(700)
+	w.RunOnce(t.Context())
+	_, err = g.claim(t.Context(), 9, batch, "k9")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	if st, _, err := g.gate.Stock(t.Context(), batch); err != nil || st.Avail != 8 || st.Held != 2 {
+		t.Fatalf("gate after a rejected claim = %+v, %v; want avail=8 held=2", st, err)
+	}
+	if unclaimed, _, err := g.gate.Queued(t.Context()); err != nil || unclaimed != 2 {
+		t.Fatalf("%d holds waiting to land (%v), want 2", unclaimed, err)
+	}
+	// 已经放行的两笔照常落库。
+	if st := g.land(t); st.landed != 2 || st.lost != 0 {
+		t.Fatalf("land above the watermark = %+v", st)
+	}
+
+	// 采不到新的数：10 秒之内还按旧的拒绝，之后当作不知道、照常受理。
+	boom := errors.New("redis down")
+	probeErr.Store(&boom)
+	w.RunOnce(t.Context())
+	_, err = g.claim(t.Context(), 9, batch, "k9")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	g.setNow(t0.Add(gateMemoryMaxAge + time.Second))
+	g.mustClaim(t, 9, batch, "k9")
+
+	// 降到水位以下恢复。
+	probeErr.Store(nil)
+	used.Store(900)
+	w.RunOnce(t.Context())
+	_, err = g.claim(t.Context(), 10, batch, "k10")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponUnavailable)
+	used.Store(100)
+	w.RunOnce(t.Context())
+	g.mustClaim(t, 10, batch, "k10")
+
+	if st := g.land(t); st.landed != 2 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	g.checkBooks(t, batch, 4)
+}
+
+// 领取结束、过了 UnloadAfter 的批次从闸门里卸掉（数量、每人已领数、登记）；还在领的、还有占用的不动；
+// 卸掉之后的重放照旧拿到原来那张券，新的请求是“不在领取时间”，闸门里不会再长出这个批次。
+func TestGatedReaperUnloadsEndedBatches(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	ctx := t.Context()
+	reaper, err := NewGateReaper(g.svc, GateReaperConfig{UnloadAfter: 10 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := g.gatedBatch(t, 10, 1) // 领取到 t0 加 1 小时为止
+	open, err := g.store.CreateBatch(ctx, store.Batch{
+		TemplateID: g.template(t, fixed20), Total: 10, PerUserLimit: 1,
+		ClaimFrom: t0.Add(-time.Hour), ClaimUntil: t0.Add(48 * time.Hour), Gated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := g.mustClaim(t, 7, ended, "k")
+	g.mustClaim(t, 8, ended, "k")
+	g.mustClaim(t, 7, open, "ko")
+	loaded := func() []int64 {
+		t.Helper()
+		ids, err := g.gate.SKUs(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	both := []int64{ended, open}
+	slices.Sort(both)
+
+	// 领取还没结束：不动。
+	if n := reaper.UnloadEnded(ctx); n != 0 || !slices.Equal(loaded(), both) {
+		t.Fatalf("unloaded %d batches while both are open; loaded = %v", n, loaded())
+	}
+	// 领取结束了，但还没过 UnloadAfter：不动。
+	g.setNow(t0.Add(time.Hour + 5*time.Minute))
+	if n := reaper.UnloadEnded(ctx); n != 0 {
+		t.Fatalf("unloaded %d batches before UnloadAfter", n)
+	}
+	// 过了 UnloadAfter，但两笔占用还没落库：闸门拒绝，不动。
+	g.setNow(t0.Add(time.Hour + 11*time.Minute))
+	if n := reaper.UnloadEnded(ctx); n != 0 || !slices.Equal(loaded(), both) {
+		t.Fatalf("unloaded %d batches with live holds; loaded = %v", n, loaded())
+	}
+	if n, err := g.rdb.HLen(ctx, g.prefix+"gate:bought:"+strconv.FormatInt(ended, 10)).Result(); err != nil || n != 2 {
+		t.Fatalf("bought entries = %d, %v; want 2", n, err)
+	}
+
+	if st := g.land(t); st.landed != 3 || st.lost != 0 {
+		t.Fatalf("land = %+v", st)
+	}
+	if n := reaper.UnloadEnded(ctx); n != 1 || !slices.Equal(loaded(), []int64{open}) {
+		t.Fatalf("unloaded %d batches, loaded = %v; want 1 and [%d]", n, loaded(), open)
+	}
+	for _, k := range []string{"gate:sku:", "gate:bought:"} {
+		if n, err := g.rdb.Exists(ctx, g.prefix+k+strconv.FormatInt(ended, 10)).Result(); err != nil || n != 0 {
+			t.Errorf("%s%d still exists (%v)", k, ended, err)
+		}
+	}
+	// 还在领的那个批次的每人已领数没有被碰：同一个人换个键再领是“到上限”。
+	_, err = g.claim(ctx, 7, open, "k2")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponClaimLimitReached)
+
+	// 卸掉之后：重放拿到原来那张，新的请求不在领取时间，闸门里没有再长出这个批次。
+	sameCoupon(t, g.mustClaim(t, 7, ended, "k"), first)
+	_, err = g.claim(ctx, 9, ended, "k")
+	wantErr(t, err, codes.FailedPrecondition, errx.ReasonCouponBatchNotOpen)
+	if n := reaper.UnloadEnded(ctx); n != 0 || !slices.Equal(loaded(), []int64{open}) {
+		t.Fatalf("second pass unloaded %d, loaded = %v", n, loaded())
+	}
+	g.checkBooks(t, ended, 2)
+
+	// RunOnce 按 UnloadEvery 带着做：把另一个批次也走到结束之后。
+	g.setNow(t0.Add(49 * time.Hour))
+	reaper.RunOnce(ctx)
+	if got := loaded(); len(got) != 0 {
+		t.Fatalf("loaded after RunOnce past the second batch's end = %v, want none", got)
+	}
 }

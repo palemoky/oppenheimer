@@ -53,15 +53,15 @@ REMOTE_BASE='oppenheimer-k6' # 相对发压机的 $HOME
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim|couponorder> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit | rider | nearby | claim) ;;
+  order | flash | mixed | ratelimit | rider | nearby | claim | couponorder) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim couponorder）" >&2
     exit 2
     ;;
 esac
@@ -71,7 +71,8 @@ VARS="BASE_URL HOST_HEADER RUN_ID USER_BASE USER_COUNT SKUS MERCHANTS RATE DURAT
 POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CANCEL_RATIO REQ_TIMEOUT FLASH_SKU RAMP ZIPF_S A_USERS A_RATE B_RATE
 RIDERS REPORT_INTERVAL_S ACCEPT_RATIO REJECT_RATIO DELIVER_S ORDER_RATE TRACK_RATIO TRACK_TIMEOUT_S TRACK_INTERVAL_MS SKU_MERCHANTS ORDER_START_S DRAIN_S
 DELIVERABLE_RATIO JITTER_M RADIUS_MIX NEARBY_LIMIT
-BATCH_ID DUP_RATIO CLAIM_RETRIES CLAIM_RETRY_BASE_MS"
+BATCH_ID DUP_RATIO CLAIM_RETRIES CLAIM_RETRY_BASE_MS
+QUANTITY SETTLE_DELAY_MAX"
 
 # rider、nearby 场景要读数据文件（location-seed -k6-out 的输出）。DATA_FILE 是本机路径，不在 VARS 里，下面单独处理。
 DATA_LOCAL=""
