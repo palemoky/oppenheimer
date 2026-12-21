@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | 阶段 | **9（风控），9a 的代码写完了，只在本机，PR #53 开着**（[设计 9a](design/9a-risk.md) 主人确认了，[计划](plan/phase-9-risk.md)，ADR-0074 到 0076）。9b（实时特征、回放、攻击脚本、上集群、压测、故障实验）没有开始。阶段 8（优惠券）的任务都勾了，PR #51 合并了，剩 12-22 的一次核对（见“下一步”第 2 条） |
-| 分支 | `phase-9a-risk`（从 `main` 的 `2544971` 开的，PR #53，开着，CI 的结果还没有看到）。提交时只 add 自己的文件 |
+| 分支 | `phase-9a-risk`（从 `main` 的 `2544971` 开的，PR #53，开着；合并过 `main` 的 `0ccc334`；第一次 CI 失败并修了，修完之后的 CI 还没有看到）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 9a：PR #53 的 CI 和合并；9b 全部。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
@@ -30,6 +30,7 @@
   - gateway：下单、领券、支付之前调风控（`RISK_ADDR` 没配就不调）；可选的请求头 `X-Device-Id`；被拦是 403 `RISK_REJECTED` 或 `RISK_VERIFY_REQUIRED`；风控不可用时按 `RISK_FAIL_POLICY`（默认下单和支付放行、领券 503）；开关 `risk`。
   - 本机的接线：compose 的 `redis-risk`、`risk_db`、边车的 `to_risk`（15087，0.1 秒）、`run-local.sh` 起九个服务、e2e 的六个用例。
 - **检查的结果**：全仓库 `make lint` 0 条、`make test` 全过、`make test-faults` 第二遍全过、`make e2e` 三遍里后两遍全过。**两次偶发失败没有查到原因**：e2e 的 `TestFlashSaleNeverOversells`（闸门的 Redis 调用超时，和风控给本机加的负载有没有关系没有证实）、带故障标签的 `readmark.TestStampConcurrent`（单跑 30 遍没有再出现）。细节在计划文件“e2e”和“提交前的检查”两项。
+- **PR #53 第一次 CI 失败是留痕的一个真缺陷，修了**（`751c69e`）：被拦的决策把 50 毫秒的时限放在 Kafka 发送的 ctx 上，会连累同分区里的记录、Kafka 不可用时还会卡住决策。现在发送在后台、决策只等 50 毫秒。见计划文件“决策留痕”一项。之后又合并了 `main`（只有 `PROGRESS.md` 冲突）。
 - **本机量到的**：一次决策在进程里约 115 到 127 微秒，几乎全是那一次 Redis 往返；名单的检查 86 纳秒，20 条规则的求值 225 纳秒。集群上的 P99 要 9b 压测才知道。
 - **改了一个 order 的测试**（`TestHotReadTimeoutIsShorterThanRoutesToOrder` 只看到 order 的路由），没有改 order 的非测试代码。
 - **阶段 8 留下的定时检查没有做完**：到期提醒（12-21 10:24 UTC 之后）见“下一步”第 2 条。
