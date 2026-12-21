@@ -39,9 +39,15 @@ const (
 	codeRiskRejected       = "RISK_REJECTED"
 	codeRiskVerifyRequired = "RISK_VERIFY_REQUIRED"
 	codeRiskUnavailable    = errx.ReasonRiskUnavailable
+	// codeRiskVerifyFailed 是验证的答案不对（风控的 service.ReasonVerifyFailed）。
+	codeRiskVerifyFailed = "RISK_VERIFY_FAILED"
 
 	deviceIDHeader = "X-Device-Id"
 	maxDeviceIDLen = 128
+	// maxRiskTokenLen 和风控认的凭证长度上限一致（services/risk/internal/verify.MaxTokenLen）。
+	maxRiskTokenLen = 128
+	// maxVerifyAnswerLen 是验证答案的长度上限，和 OpenAPI 里写的一致。
+	maxVerifyAnswerLen = 256
 )
 
 // RiskFailPolicy 是风控答不出来（超时、被摘除、它自己答降级）时每个场景怎么办：放行还是拒绝。
@@ -132,6 +138,76 @@ func deviceID(h *oas.DeviceId) string {
 	return *h
 }
 
+// riskToken 取客户端带来的验证凭证（设计文档 9b 第 4 节）。太长的当成没带：真的凭证不到 100 个字符，
+// 认不认由风控决定，这里只是不把任意长的东西转过去。
+func riskToken(h *oas.RiskToken) string {
+	if h == nil || len(*h) > maxRiskTokenLen {
+		return ""
+	}
+	return *h
+}
+
+// VerifyRisk 实现 POST /api/v1/risk/verify：把验证的答案转给风控，答对了得到凭证。
+//
+// 它不看风控的开关和场景的预案：开关关着时没有人会被要求验证，调它也无妨；风控答不出来时就是 503，
+// 没有“按预案放行”的说法（放行要靠凭证，凭证只有风控签得出来）。
+func (s *server) VerifyRisk(c *gin.Context) {
+	if s.deps.Risk == nil {
+		writeDegraded(c, errx.ReasonFeatureDisabled, "this feature is not available yet, retry later")
+		return
+	}
+	var req oas.RiskVerifyRequest
+	if !decodeBody(c, &req, false) {
+		return
+	}
+	var scene riskv1.Scene
+	switch req.Scene {
+	case oas.RiskVerifyRequestSceneOrderSubmit:
+		scene = riskv1.Scene_SCENE_ORDER_SUBMIT
+	case oas.RiskVerifyRequestSceneCouponClaim:
+		scene = riskv1.Scene_SCENE_COUPON_CLAIM
+	case oas.RiskVerifyRequestScenePay:
+		scene = riskv1.Scene_SCENE_PAY
+	default:
+		badRequest(c, "scene must be order_submit, coupon_claim or pay")
+		return
+	}
+	if req.Answer == "" || len(req.Answer) > maxVerifyAnswerLen {
+		badRequest(c, "answer is required and must be at most "+strconv.Itoa(maxVerifyAnswerLen)+" characters")
+		return
+	}
+	var decisionID int64
+	if req.DecisionId != nil && *req.DecisionId != "" {
+		id, err := strconv.ParseInt(*req.DecisionId, 10, 64)
+		if err != nil || id <= 0 {
+			badRequest(c, "decision_id must be the decision_id of a 403 response")
+			return
+		}
+		decisionID = id
+	}
+	resp, err := s.deps.Risk.Verify(c.Request.Context(), &riskv1.VerifyRequest{
+		Scene: scene, UserId: userID(c), DecisionId: decisionID, Answer: req.Answer,
+	})
+	if err != nil {
+		// 答案不对是这个接口自己的正常结果，单独映射成 403。不在通用的映射里加 PERMISSION_DENIED：
+		// 别的下游答这个码时 gateway 不认识它的含义，仍然按内部错误处理、不把消息给客户端。
+		if errx.Is(err, codeRiskVerifyFailed) {
+			otelx.SetReason(c.Request.Context(), codeRiskVerifyFailed)
+			writeError(c, http.StatusForbidden, codeRiskVerifyFailed, "verification failed")
+			return
+		}
+		s.writeGRPCError(c, err)
+		return
+	}
+	if resp.GetToken() == "" || resp.GetExpireTime() == nil {
+		s.writeEmptyResponse(c, "Verify")
+		return
+	}
+	// 凭证是口令：不让中间的缓存留着它。
+	c.Header("Cache-Control", "no-store")
+	writeJSON(c, http.StatusOK, oas.RiskVerifyResponse{Token: resp.GetToken(), ExpireTime: resp.GetExpireTime().AsTime()})
+}
+
 // addressKey 把收货坐标变成风控按“收货地址”计数用的键：量化到万分之一度（约 11 米）。
 // 同一栋楼里的不同坐标落在同一个键上，刷单的人换着门牌号写同一个地方时数得到一起。
 func addressKey(lat, lng float64) string {
@@ -149,7 +225,7 @@ func addressKey(lat, lng float64) string {
 //
 // req 里场景和各个场景自己的字段由 handler 填，用户号、设备号、客户端地址在这里填。
 // 没配 RISK_ADDR（deps.Risk 为 nil）时什么都不做：这份代码先于风控部署，不能改变现有的行为。
-func (s *server) riskCheck(c *gin.Context, req *riskv1.DecideRequest, device *oas.DeviceId) bool {
+func (s *server) riskCheck(c *gin.Context, req *riskv1.DecideRequest, device *oas.DeviceId, token *oas.RiskToken) bool {
 	if s.deps.Risk == nil {
 		return true
 	}
@@ -161,6 +237,7 @@ func (s *server) riskCheck(c *gin.Context, req *riskv1.DecideRequest, device *oa
 	ctx := c.Request.Context()
 	req.UserId = userID(c)
 	req.DeviceId = deviceID(device)
+	req.VerifyToken = riskToken(token)
 	// 和按地址限流用的是同一个地址、同一种写法（IPv6 取 /64）。
 	req.ClientIp = clientKey(c.Request, s.trusted)
 

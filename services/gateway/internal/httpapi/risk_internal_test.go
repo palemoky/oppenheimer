@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
@@ -104,5 +105,29 @@ func TestRiskHopTimeouts(t *testing.T) {
 	}
 	if RiskHopBudget >= DownstreamHopBudget {
 		t.Errorf("RiskHopBudget %v must be below DownstreamHopBudget %v", RiskHopBudget, DownstreamHopBudget)
+	}
+}
+
+func TestRiskToken(t *testing.T) {
+	empty := oas.RiskToken("")
+	short := oas.RiskToken("tok")
+	limit := strings.Repeat("t", maxRiskTokenLen)
+	long := strings.Repeat("t", maxRiskTokenLen+1)
+	for _, tc := range []struct {
+		name string
+		in   *oas.RiskToken
+		want string
+	}{
+		{"absent", nil, ""},
+		{"empty", &empty, ""},
+		{"normal", &short, "tok"},
+		{"at the limit", &limit, limit},
+		{"too long is dropped", &long, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := riskToken(tc.in); got != tc.want {
+				t.Errorf("riskToken = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

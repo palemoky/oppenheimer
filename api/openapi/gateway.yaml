@@ -38,6 +38,8 @@ tags:
     description: 库存
   - name: coupons
     description: 优惠券：领券、我的券（下单用券在订单的接口里）
+  - name: risk
+    description: 风控：被要求验证之后换凭证（风控的检查本身在下单、领券、支付的接口里）
   - name: merchants
     description: 商家视角的查询
   - name: stores
@@ -146,6 +148,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/RiskToken'
       requestBody:
         required: true
         content:
@@ -380,6 +383,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/OrderId'
         - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/RiskToken'
       requestBody:
         required: false
         content:
@@ -501,6 +505,7 @@ paths:
         - $ref: '#/components/parameters/BatchId'
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/RiskToken'
       responses:
         '200':
           description: 领到的券（或幂等重放返回上次领到的那张）
@@ -531,6 +536,55 @@ paths:
             批次领完了（`COUPON_SOLD_OUT`）、当前用户在这个批次里领到上限了（`COUPON_CLAIM_LIMIT_REACHED`）、
             不在领取时间里（`COUPON_BATCH_NOT_OPEN`），
             或幂等键上次用在另一个批次上（`IDEMPOTENCY_KEY_REUSED`）
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /api/v1/risk/verify:
+    post:
+      operationId: verifyRisk
+      tags: [risk]
+      summary: 完成一次验证，换一个凭证
+      description: |
+        请求被风控要求验证（403 `RISK_VERIFY_REQUIRED`）之后调它：给出验证的答案，答对了得到一个凭证，
+        放在请求头 `X-Risk-Token` 里重发原来的请求（设计文档 9b 第 4 节）。
+
+        验证本身是模拟的（这个系统没有真的验证码）：答案是服务端配置的一个固定的值。
+
+        凭证只对当前用户（`X-User-Id`）和 `scene` 指的那一类请求有效，5 分钟过期，只能用一次。
+        这个接口不改变任何东西，可以重复调用，每次得到一个新的凭证。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskVerifyRequest'
+      responses:
+        '200':
+          description: 答对了，凭证在响应里
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskVerifyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 答案不对（`RISK_VERIFY_FAILED`）。可以再试
           headers:
             X-Trace-Id:
               $ref: '#/components/headers/TraceId'
@@ -1088,6 +1142,18 @@ components:
       description: |
         客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
         它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
+      schema:
+        type: string
+        maxLength: 128
+    RiskToken:
+      name: X-Risk-Token
+      in: header
+      required: false
+      description: |
+        验证通过后拿到的凭证（`POST /api/v1/risk/verify`）。请求被风控要求验证（403 `RISK_VERIFY_REQUIRED`）时，
+        验证之后带着它重发原来的请求。凭证只对拿它的用户和场景有效，5 分钟过期，只能用一次；
+        它只免掉“要求验证”，被拒绝（`RISK_REJECTED`）的请求带着它也一样被拒绝。
+        不带、过期、用过了、不是自己的，都按没带处理：请求照常过风控，不会因为凭证不对而报错。
       schema:
         type: string
         maxLength: 128
@@ -2029,6 +2095,36 @@ components:
           description: 作出判断时用的配送范围的版本，排查时用来对上是哪一版范围
           type: integer
           format: int64
+
+    RiskVerifyRequest:
+      type: object
+      required: [scene, answer]
+      properties:
+        scene:
+          description: 凭证要用在哪一类请求上：下单、领券、支付。和被要求验证的那个请求一致
+          type: string
+          enum: [order_submit, coupon_claim, pay]
+        decision_id:
+          description: 403 响应里的 `decision_id`，可以不带。只用来排查，不影响结果
+          type: string
+          maxLength: 20
+        answer:
+          description: 验证的答案
+          type: string
+          minLength: 1
+          maxLength: 256
+
+    RiskVerifyResponse:
+      type: object
+      required: [token, expire_time]
+      properties:
+        token:
+          description: 凭证。放在 `X-Risk-Token` 请求头里
+          type: string
+        expire_time:
+          description: 凭证的过期时间
+          type: string
+          format: date-time
 
     Error:
       type: object

@@ -201,7 +201,7 @@ func (s *server) CreateOrder(c *gin.Context, params oas.CreateOrderParams) {
 	if delivery != nil {
 		risk.AddressKey = addressKey(delivery.GetLat(), delivery.GetLng())
 	}
-	if !s.riskCheck(c, risk, params.XDeviceId) {
+	if !s.riskCheck(c, risk, params.XDeviceId, params.XRiskToken) {
 		return
 	}
 
@@ -295,7 +295,7 @@ func (s *server) PayOrder(c *gin.Context, rawOrderID oas.OrderId, params oas.Pay
 		return
 	}
 
-	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_PAY, OrderId: orderID}, params.XDeviceId) {
+	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_PAY, OrderId: orderID}, params.XDeviceId, params.XRiskToken) {
 		return
 	}
 
