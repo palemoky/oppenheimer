@@ -1438,6 +1438,40 @@ func TestIdempotencyLookup(t *testing.T) {
 	}
 }
 
+func TestClaimManyAndSettleMany(t *testing.T) {
+	e := newEnv(t)
+	e.load(1, 10, 5)
+	e.holdAs(7, 100, "a", "h", item(1, 1))
+	e.holdAs(8, 101, "b", "h", item(1, 1))
+
+	// 脚本不在 Redis 里（重启过、换了主库）时管道自己装载再重发。
+	if err := e.rdb.ScriptFlush(t.Context()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	held := must[[]bool](t)(e.gate.ClaimMany(t.Context(), []int64{7, 999, 8, 7}, time.Now()))
+	if want := []bool{true, false, true, true}; !slices.Equal(held, want) {
+		t.Fatalf("held = %v, want %v", held, want)
+	}
+	// 认领了的不再被回收。
+	if r := must[stockgate.ReapResult](t)(e.gate.ReturnIfUnclaimed(t.Context(), 7)); r != stockgate.ReapClaimed {
+		t.Fatalf("reap after ClaimMany = %v, want ReapClaimed", r)
+	}
+	if err := e.rdb.ScriptFlush(t.Context()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.gate.SettleMany(t.Context(), []int64{7, 999, 8, 7}); err != nil {
+		t.Fatal(err)
+	}
+	// 结清不把数量加回去，占用没有了。
+	e.assertStock(1, 8, 0)
+	if _, found, err := e.gate.Get(t.Context(), 7); err != nil || found {
+		t.Fatalf("hold 7 after SettleMany: found=%v err=%v", found, err)
+	}
+	if held := must[[]bool](t)(e.gate.ClaimMany(t.Context(), nil, time.Now())); len(held) != 0 {
+		t.Fatalf("ClaimMany(nil) = %v", held)
+	}
+}
+
 func must3(t *testing.T) func(int64, bool, bool, error) (int64, bool, bool) {
 	return func(id int64, same, found bool, err error) (int64, bool, bool) {
 		t.Helper()

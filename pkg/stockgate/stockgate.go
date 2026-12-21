@@ -678,6 +678,80 @@ func (g *Gate) Settle(ctx context.Context, orderID int64) (bool, error) {
 	return n == 1, err
 }
 
+// ClaimMany 认领一串占用，一次往返（管道）。held[i] 表示 orderIDs[i] 的占用在不在；语义逐笔和 Claim 一样。
+//
+// 给按批落库的调用方用（领券第二版）：一批一两百条消息逐笔认领时，往返的次数比认领本身贵得多。
+// 管道不是事务：中途出错时前面几笔可能已经认领了。认领可以重做，调用方整批重来就行。
+func (g *Gate) ClaimMany(ctx context.Context, orderIDs []int64, now time.Time) (held []bool, err error) {
+	cmds, err := g.pipelined(ctx, claimScript, len(orderIDs), func(i int) []any {
+		return []any{g.prefix, orderIDs[i], "claim", now.UnixMilli()}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("stockgate: claim %d holds: %w", len(orderIDs), err)
+	}
+	held = make([]bool, len(orderIDs))
+	for i, c := range cmds {
+		res, err := c.StringSlice()
+		if err != nil {
+			return nil, fmt.Errorf("stockgate: claim hold %d: %w", orderIDs[i], err)
+		}
+		held[i] = len(res) > 0
+	}
+	return held, nil
+}
+
+// SettleMany 结清一串占用，一次往返（管道）；语义逐笔和 Settle 一样，占用已经不在的什么都不做。
+// 中途出错时前面几笔可能已经结清了，结清可以重做。
+func (g *Gate) SettleMany(ctx context.Context, orderIDs []int64) error {
+	cmds, err := g.pipelined(ctx, releaseScript, len(orderIDs), func(i int) []any {
+		return []any{g.prefix, orderIDs[i], "settle"}
+	})
+	if err != nil {
+		return fmt.Errorf("stockgate: settle %d holds: %w", len(orderIDs), err)
+	}
+	for i, c := range cmds {
+		if err := c.Err(); err != nil {
+			return fmt.Errorf("stockgate: settle hold %d: %w", orderIDs[i], err)
+		}
+	}
+	return nil
+}
+
+// pipelined 在一条管道里把 script 跑 n 遍，第 i 遍的参数是 args(i)。
+//
+// 管道里只能发 EVALSHA（Script.Run 的“没有就改发 EVAL”要看到回复才能做）。Redis 不认得这个脚本
+// （重启过，或者切到了没跑过它的新主库）时装载一次，整条管道重发：只给重做无害的脚本用。
+func (g *Gate) pipelined(ctx context.Context, script *redis.Script, n int, args func(i int) []any) ([]*redis.Cmd, error) {
+	if n == 0 {
+		return nil, nil
+	}
+	for attempt := 0; ; attempt++ {
+		pipe := g.client.Pipeline()
+		cmds := make([]*redis.Cmd, n)
+		for i := range n {
+			cmds[i] = script.EvalSha(ctx, pipe, nil, args(i)...)
+		}
+		// Exec 返回的是第一条出错的命令的错误，逐条看才知道是不是只缺脚本。
+		_, err := pipe.Exec(ctx)
+		if err == nil {
+			return cmds, nil
+		}
+		missing := false
+		for _, c := range cmds {
+			if e := c.Err(); e != nil && redis.HasErrorPrefix(e, "NOSCRIPT") {
+				missing = true
+				break
+			}
+		}
+		if !missing || attempt > 0 {
+			return nil, err
+		}
+		if err := script.Load(ctx, g.rdb).Err(); err != nil {
+			return nil, fmt.Errorf("load script: %w", err)
+		}
+	}
+}
+
 // PointIdempotency 让幂等键指向一个已有的订单。
 //
 // 用在幂等键在 Redis 里过期之后的重放上：订单库的唯一键发现这个幂等键早就有订单了，
