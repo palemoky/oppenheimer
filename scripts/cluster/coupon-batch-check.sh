@@ -74,7 +74,7 @@ if [[ -n "$master" ]]; then
   gate="$(kubectl -n redis exec redis-gate-sentinel-0 -- redis-cli -h "$master" -p 6379 HMGET "coupon:gate:sku:$B" avail held 2>/dev/null | tr '\n' ' ')"
 fi
 read -r avail held <<<"$gate" || true
-if [[ "${avail:-}" =~ ^[0-9]+$ && "${held:-}" =~ ^[0-9]+$ ]]; then
+if [[ "${avail:-}" =~ ^-?[0-9]+$ && "${held:-}" =~ ^-?[0-9]+$ ]]; then
   echo "gate avail $avail held $held (master $master)"
   check "gate: avail + held + coupons = total ($avail + $held + $n = $total)" "avail + held + n == total"
 else
