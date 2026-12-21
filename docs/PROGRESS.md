@@ -14,30 +14,32 @@
 | | |
 |---|---|
 | 阶段 | **8（优惠券），8a 做完并部署到了集群**（12-19），**PR #35 合并了**（[设计 8a](design/8a-coupon.md)，[计划](plan/phase-8-coupon.md)）。**8b 第一项（叠加与最优券，[设计 8b（一）](design/8b-coupon-stacking.md)、ADR-0067）和第二项（退款分摊，[设计 8b（二）](design/8b-coupon-refund.md)、ADR-0068）都做完，12-20 部署到了集群并验证过，PR #38 合并了。第三项（过期处理，[设计 8b（三）](design/8b-coupon-expiry.md)、ADR-0069）做完，PR #39 合并了，12-20 部署到了集群并验证过，第四项（用户券分片，[设计 8b（四）](design/8b-coupon-sharding.md)、ADR-0070）做完，12-20 部署到了集群并验证过，PR #42 合并了**。**8b 的抢券压测 12-20 做完**（上限每秒 200 到 330 张）。阶段 10 的必做项 12-20 做完；阶段 6 主人排的三件事 12-19 做完；阶段 4 只剩盲测（推后） |
-| 分支 | `phase-8b-claim-ceiling`（并发上限和 C1 的记录；#47、#48 合并了）。提交时只 add 自己的文件 |
+| 分支 | `phase-8b-claim-ceiling`（PR #49：并发上限、悬崖的修复、C1 和 C2 的记录；#47、#48 合并了）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 8a 剩下的：领券的 Redis 预筛（建议留到 8b 压测之后）、“下一步”第 3 条的几个小项；8b 剩下的：核销途中断库、断 Kafka 的故障实验。阶段 6 的可选项见“下一步”第 5 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 04:50 UTC。**PR #47、#48 合并了。**全局库的七张 `moved_*` 旧表删了；gateway 到 coupon 的并发上限调高后又压了一轮（C1），发现过了每秒 2000 多吞吐会塌下去；集群恢复了原状。**这些在分支 `phase-8b-claim-ceiling`（PR 见“当前状态”）。
+**写于 2026-12-21 约 07:10 UTC。**PR #47、#48 合并了。**C1 发现的过载悬崖修了、在集群上验证了（C2），集群恢复了原状。**这些和并发上限的改动都在分支 `phase-8b-claim-ceiling`（PR #49，代码提交 CI 全过，没有合并）。
 
-- **领券三版的结论**在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md)，每轮的数字在[计划文件](plan/phase-8-coupon.md)“视压测结果做领券第二版”一项。第二版现在：每秒 2000 人次以内全部放行、落库延迟 p99 0.5 秒；三个故障实验零超发（F3 清闸门的键丢了 7 个人）。
-- **C1 的发现（没有修）**：过载时 coupon 调闸门超时（时限 300 毫秒），这些调用在 Redis 里其实执行了，留下没人认领的占用；它们触发背压的 `stale` 规则（门槛 16 个），几乎所有人被拒；被拒的请求照样跑受理的脚本，负载不降，于是放行从每秒 2000 掉到 550 到 975 并且不恢复。零超发、零丢失没有变。这一轮 3000 以上各档服务端的速率可能偏低（采集器拒收过遥测），结论靠的是 k6 的计数。
-- **集群上动了的**：coupon `1feb8f3-p4`（就是 #48 的代码）；`DestinationRule gateway-to-coupon` 并发 512、`Sidecar coupon` 入站 1024；`coupon_db` 的七张 `moved_*` 表没有了（导出在本机 `tmp/8b-moved-tables/`）；`redis-gate` 的主库在 `redis-gate-1`。gateway 是平常的配置，KEDA 没有暂停。手工的 `recon-daily`（04:36 UTC）6 分 34 秒、差异 0。04:45 在响的除了 Watchdog 还有 `OtelCollectorRefusing`（压测留下的，拒收速率已经是 0，应当自己消掉，下次开工看一眼）。
-- **本机**：`make down` 了。压测的结果在 `tmp/k6/8b-*`（不入库）。
+- **领券三版的结论**在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md)，每轮的数字在[计划文件](plan/phase-8-coupon.md)“视压测结果做领券第二版”一项。第二版现在：每秒 2000 人次以内全部放行、落库延迟 p99 0.5 秒；过载到每秒 6000 时放行留在 1600 到 2200（修之前塌到 550 到 975）；全部轮次和三个故障实验零超发。
+- **悬崖怎么修的**：受理时闸门调用超时之后过 1 秒核对，占用在、没被认领就补发消息（`finishUnknownAdmission`）。和主人最初同意的“归还”不一样，原因和代价写在计划里，主人 12-21 同意了。代价：C2 里 27751 个收到 503 的人其实领到了券。
+- **还留着的**：过载时每秒上千个 503，绝大多数超时发生在命令发出去之前（多半是 coupon 的 Redis 连接池，没有证实）。压到每秒几千人次时采集器会拒收遥测，那几档服务端的速率偏低。
+- **集群上动了的**：coupon `23e461d-p4`（没有迁移；退回用 `1feb8f3-p4`）；`DestinationRule gateway-to-coupon` 并发 512、`Sidecar coupon` 入站 1024；`coupon_db` 的七张 `moved_*` 表没有了；`redis-gate` 的主库在 `redis-gate-1`。gateway 是平常的配置，KEDA 没有暂停。手工的 `recon-daily`（06:53 UTC）7 分 21 秒、差异 0。07:00 在响的除了 Watchdog 还有 `OtelCollectorRefusing`（压测留下的，上一次约 15 分钟后自己消了，下次开工看一眼）。
+- **本机**：`make down` 了。压测的结果在 `tmp/k6/8b-*`，旧表的导出在 `tmp/8b-moved-tables/`（都不入库）。
 - **定时的检查**：到期提醒（12-21 10:24 UTC 之后）还没到时间。
 - 知道的小毛病：MCP server 报给客户端的版本是 `unknown`。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **C1 的悬崖修不修、怎么修**（计划里列了三条：闸门调用超时后对这个券号补一次“没认领就归还”；`stale` 只在落库的心跳也停了时才算；把背压挪到脚本前面的一次便宜的读上）。建议先做第一条。
-2. `CLAIM_MAX_QUEUE`（默认 2000）要不要重定：多行语句之后 `queue` 这一条没有再触发过，没有新的数。
+1. **PR #49 什么时候合并**（并发上限、悬崖的修复，已经在集群上跑着）。
+2. 要不要接着查过载时 coupon 调闸门慢在哪（连接池？），以及采集器在高负载下拒收遥测；`CLAIM_MAX_QUEUE`（默认 2000）没有新的数去定它。
 3. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了；做了之后回头看留出集的结论要不要改。
 
 主人已经定了的：
 
+- 12-21：悬崖按建议修（实际做成了“补发”，主人看过偏离后同意）；`23e461d-p4` 上集群再压一轮。
 - 12-21：合并 PR #48；gateway 到 coupon 的并发上限调高再压一轮；七张 `moved_*` 旧表删掉。
 - 12-21：合并 PR #47；落库改多行语句，先于故障实验、在实验里验证；三个故障实验按登记的做法做。
 - 12-21：第二版提交、推送、开 PR（#47），上集群，压 gated 的批次，做故障实验，写小结。
@@ -67,7 +69,7 @@
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-19 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog（12-20 18:20 UTC）。gateway 是平常的配置（按地址的限流开着），gateway、order 的 KEDA 没有暂停。告警规则和看板 12-20 09:23 UTC 下发过，带 coupon 的 `CouponExpireStalled`、`CouponExpireFailing` 和看板上过期、提醒的三个面板。
-- **镜像**：coupon `1feb8f3-p4`（12-21 03:18 UTC，落库多行语句；退回用 `8662c92-p4`，再往前是 `51aa378-p4`，迁移 `00007` 只加了一列、旧版本不读它，**退回之后 gated 的批次会被旧版本当成 direct 来领，先别再打它们**；**不能退回分片之前的镜像**：旧表已经改名成 `moved_*`，而且新版本写过数据，出问题往前修）；payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `51ffeb9-p4`（12-20 13:53 UTC，读券的全局库加分片库；`recon-daily` 带 `coupon`、`refund` 两对），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
+- **镜像**：coupon `23e461d-p4`（12-21 06:38 UTC；退回用 `1feb8f3-p4`，再往前是 `8662c92-p4`、`51aa378-p4`，迁移 `00007` 只加了一列、旧版本不读它，**退回之后 gated 的批次会被旧版本当成 direct 来领，先别再打它们**；**不能退回分片之前的镜像**：旧表已经改名成 `moved_*`，而且新版本写过数据，出问题往前修）；payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `51ffeb9-p4`（12-20 13:53 UTC，读券的全局库加分片库；`recon-daily` 带 `coupon`、`refund` 两对），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库回到了 `redis-gate-0`（开机后）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
 - **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
