@@ -9,6 +9,7 @@ import (
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/coupon/internal/store"
 )
@@ -94,7 +95,7 @@ func (s *Service) claim(ctx context.Context, userID, batchID int64, key string) 
 	}
 
 	now := s.now()
-	id, err := s.ids.Next(userID)
+	id, err := s.nextID(ctx, userID)
 	if err != nil {
 		return c, t, false, err
 	}
@@ -369,4 +370,21 @@ func (s *Service) ListUserCoupons(ctx context.Context, req *couponv1.ListUserCou
 		resp.Coupons = append(resp.Coupons, toProtoCoupon(c, t, now))
 	}
 	return resp, nil
+}
+
+// nextID 发一个券号。发号器暂时不能发号时返回降级错误，不是内部错误：
+//
+//   - 节点号的租约续不上（租约在全局库里，库不可用约 20 秒之后过期，ADR-0028）；
+//   - 本机时钟被往回拨了。
+//
+// 两种情况下什么都还没发生，这个副本自己会好。答内部错误的话客户端看到 500，调用方的边车还把它算成 coupon 的失败、
+// 连续几次就把 coupon 整个摘掉（2026-12-21 断库的实验 R1 里就是这样：库不通 20 秒之后领券从 503 变成 500，
+// gateway 和 order 的边车把两个副本都摘了）。order 的受理在 K2 之后是同样的处理（submit.go）。
+func (s *Service) nextID(ctx context.Context, userID int64) (int64, error) {
+	id, err := s.ids.Next(userID)
+	if errors.Is(err, idgen.ErrLeaseExpired) || errors.Is(err, idgen.ErrClockMovedBackwards) {
+		s.logger.WarnContext(ctx, "coupon id generator cannot issue ids now, degrading", "user_id", userID, "error", err)
+		return 0, errx.Degraded(errx.ReasonCouponUnavailable, "coupon ids cannot be issued now, retry later with the same idempotency key")
+	}
+	return id, err
 }
