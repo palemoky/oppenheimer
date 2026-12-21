@@ -202,7 +202,9 @@ type DecideRequest struct {
 	// 这次下单带了几张券。
 	CouponCount int32 `protobuf:"varint,9,opt,name=coupon_count,json=couponCount,proto3" json:"coupon_count,omitempty"`
 	// 调用方收到请求的时间。没有带时用风控收到的时间。
-	OccurTime     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	OccurTime *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=occur_time,json=occurTime,proto3" json:"occur_time,omitempty"`
+	// 验证通过后拿到的凭证（Verify 发的），没有就是空。它是一次性的口令：留痕里不存它（存的时候清掉）。
+	VerifyToken   string `protobuf:"bytes,11,opt,name=verify_token,json=verifyToken,proto3" json:"verify_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -307,6 +309,13 @@ func (x *DecideRequest) GetOccurTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *DecideRequest) GetVerifyToken() string {
+	if x != nil {
+		return x.VerifyToken
+	}
+	return ""
+}
+
 type DecideResponse struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Decision Decision               `protobuf:"varint,1,opt,name=decision,proto3,enum=oppenheimer.risk.v1.Decision" json:"decision,omitempty"`
@@ -319,7 +328,9 @@ type DecideResponse struct {
 	// 有规则因为取不到特征被跳过了。
 	Degraded bool `protobuf:"varint,5,opt,name=degraded,proto3" json:"degraded,omitempty"`
 	// 命中的规则，包括只观察、不生效的。
-	Hits          []*RuleHit `protobuf:"bytes,6,rep,name=hits,proto3" json:"hits,omitempty"`
+	Hits []*RuleHit `protobuf:"bytes,6,rep,name=hits,proto3" json:"hits,omitempty"`
+	// 请求带了有效的凭证，并且它让至少一条要求验证的规则没有生效。
+	VerifyWaived  bool `protobuf:"varint,7,opt,name=verify_waived,json=verifyWaived,proto3" json:"verify_waived,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -394,6 +405,13 @@ func (x *DecideResponse) GetHits() []*RuleHit {
 		return x.Hits
 	}
 	return nil
+}
+
+func (x *DecideResponse) GetVerifyWaived() bool {
+	if x != nil {
+		return x.VerifyWaived
+	}
+	return false
 }
 
 type RuleHit struct {
@@ -482,6 +500,8 @@ type DecisionRecord struct {
 	DecideTime     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=decide_time,json=decideTime,proto3" json:"decide_time,omitempty"`
 	// 风控进程里从收到请求到得出结果用的时间，微秒。
 	ElapsedMicros int64 `protobuf:"varint,11,opt,name=elapsed_micros,json=elapsedMicros,proto3" json:"elapsed_micros,omitempty"`
+	// 同 DecideResponse.verify_waived。
+	VerifyWaived  bool `protobuf:"varint,12,opt,name=verify_waived,json=verifyWaived,proto3" json:"verify_waived,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -593,6 +613,13 @@ func (x *DecisionRecord) GetElapsedMicros() int64 {
 	return 0
 }
 
+func (x *DecisionRecord) GetVerifyWaived() bool {
+	if x != nil {
+		return x.VerifyWaived
+	}
+	return false
+}
+
 type Feature struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -699,11 +726,134 @@ func (*Feature_StringValue) isFeature_Value() {}
 
 func (*Feature_BoolValue) isFeature_Value() {}
 
+type VerifyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 凭证要用在哪个场景。
+	Scene  Scene `protobuf:"varint,1,opt,name=scene,proto3,enum=oppenheimer.risk.v1.Scene" json:"scene,omitempty"`
+	UserId int64 `protobuf:"varint,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// 要求验证的那次决策的编号，只用来留痕和排查；不核对它存不存在（留痕是异步的，那一条可能还没落库）。
+	DecisionId int64 `protobuf:"varint,3,opt,name=decision_id,json=decisionId,proto3" json:"decision_id,omitempty"`
+	// 用户给的答案。
+	Answer        string `protobuf:"bytes,4,opt,name=answer,proto3" json:"answer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyRequest) Reset() {
+	*x = VerifyRequest{}
+	mi := &file_oppenheimer_risk_v1_risk_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyRequest) ProtoMessage() {}
+
+func (x *VerifyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_risk_v1_risk_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyRequest.ProtoReflect.Descriptor instead.
+func (*VerifyRequest) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_risk_v1_risk_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *VerifyRequest) GetScene() Scene {
+	if x != nil {
+		return x.Scene
+	}
+	return Scene_SCENE_UNSPECIFIED
+}
+
+func (x *VerifyRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *VerifyRequest) GetDecisionId() int64 {
+	if x != nil {
+		return x.DecisionId
+	}
+	return 0
+}
+
+func (x *VerifyRequest) GetAnswer() string {
+	if x != nil {
+		return x.Answer
+	}
+	return ""
+}
+
+type VerifyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	ExpireTime    *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expire_time,json=expireTime,proto3" json:"expire_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyResponse) Reset() {
+	*x = VerifyResponse{}
+	mi := &file_oppenheimer_risk_v1_risk_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyResponse) ProtoMessage() {}
+
+func (x *VerifyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_oppenheimer_risk_v1_risk_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyResponse.ProtoReflect.Descriptor instead.
+func (*VerifyResponse) Descriptor() ([]byte, []int) {
+	return file_oppenheimer_risk_v1_risk_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *VerifyResponse) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *VerifyResponse) GetExpireTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpireTime
+	}
+	return nil
+}
+
 var File_oppenheimer_risk_v1_risk_proto protoreflect.FileDescriptor
 
 const file_oppenheimer_risk_v1_risk_proto_rawDesc = "" +
 	"\n" +
-	"\x1eoppenheimer/risk/v1/risk.proto\x12\x13oppenheimer.risk.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xee\x02\n" +
+	"\x1eoppenheimer/risk/v1/risk.proto\x12\x13oppenheimer.risk.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x91\x03\n" +
 	"\rDecideRequest\x120\n" +
 	"\x05scene\x18\x01 \x01(\x0e2\x1a.oppenheimer.risk.v1.SceneR\x05scene\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12\x1b\n" +
@@ -717,7 +867,8 @@ const file_oppenheimer_risk_v1_risk_proto_rawDesc = "" +
 	"\fcoupon_count\x18\t \x01(\x05R\vcouponCount\x129\n" +
 	"\n" +
 	"occur_time\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\"\xfc\x01\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\toccurTime\x12!\n" +
+	"\fverify_token\x18\v \x01(\tR\vverifyToken\"\xa1\x02\n" +
 	"\x0eDecideResponse\x129\n" +
 	"\bdecision\x18\x01 \x01(\x0e2\x1d.oppenheimer.risk.v1.DecisionR\bdecision\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1f\n" +
@@ -725,12 +876,13 @@ const file_oppenheimer_risk_v1_risk_proto_rawDesc = "" +
 	"decisionId\x12(\n" +
 	"\x10rule_set_version\x18\x04 \x01(\x03R\x0eruleSetVersion\x12\x1a\n" +
 	"\bdegraded\x18\x05 \x01(\bR\bdegraded\x120\n" +
-	"\x04hits\x18\x06 \x03(\v2\x1c.oppenheimer.risk.v1.RuleHitR\x04hits\"\xa4\x01\n" +
+	"\x04hits\x18\x06 \x03(\v2\x1c.oppenheimer.risk.v1.RuleHitR\x04hits\x12#\n" +
+	"\rverify_waived\x18\a \x01(\bR\fverifyWaived\"\xa4\x01\n" +
 	"\aRuleHit\x12\x17\n" +
 	"\arule_id\x18\x01 \x01(\tR\x06ruleId\x125\n" +
 	"\x06action\x18\x02 \x01(\x0e2\x1d.oppenheimer.risk.v1.DecisionR\x06action\x121\n" +
 	"\x04mode\x18\x03 \x01(\x0e2\x1d.oppenheimer.risk.v1.RuleModeR\x04mode\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\x82\x04\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xa7\x04\n" +
 	"\x0eDecisionRecord\x12\x1f\n" +
 	"\vdecision_id\x18\x01 \x01(\x03R\n" +
 	"decisionId\x12<\n" +
@@ -745,14 +897,25 @@ const file_oppenheimer_risk_v1_risk_proto_rawDesc = "" +
 	"\vdecide_time\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"decideTime\x12%\n" +
-	"\x0eelapsed_micros\x18\v \x01(\x03R\relapsedMicros\"\x8b\x01\n" +
+	"\x0eelapsed_micros\x18\v \x01(\x03R\relapsedMicros\x12#\n" +
+	"\rverify_waived\x18\f \x01(\bR\fverifyWaived\"\x8b\x01\n" +
 	"\aFeature\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\tint_value\x18\x02 \x01(\x03H\x00R\bintValue\x12#\n" +
 	"\fstring_value\x18\x03 \x01(\tH\x00R\vstringValue\x12\x1f\n" +
 	"\n" +
 	"bool_value\x18\x04 \x01(\bH\x00R\tboolValueB\a\n" +
-	"\x05value*]\n" +
+	"\x05value\"\x93\x01\n" +
+	"\rVerifyRequest\x120\n" +
+	"\x05scene\x18\x01 \x01(\x0e2\x1a.oppenheimer.risk.v1.SceneR\x05scene\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12\x1f\n" +
+	"\vdecision_id\x18\x03 \x01(\x03R\n" +
+	"decisionId\x12\x16\n" +
+	"\x06answer\x18\x04 \x01(\tR\x06answer\"c\n" +
+	"\x0eVerifyResponse\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12;\n" +
+	"\vexpire_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"expireTime*]\n" +
 	"\x05Scene\x12\x15\n" +
 	"\x11SCENE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SCENE_ORDER_SUBMIT\x10\x01\x12\x16\n" +
@@ -766,9 +929,10 @@ const file_oppenheimer_risk_v1_risk_proto_rawDesc = "" +
 	"\bRuleMode\x12\x19\n" +
 	"\x15RULE_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11RULE_MODE_ENFORCE\x10\x01\x12\x14\n" +
-	"\x10RULE_MODE_SHADOW\x10\x022`\n" +
+	"\x10RULE_MODE_SHADOW\x10\x022\xb3\x01\n" +
 	"\vRiskService\x12Q\n" +
-	"\x06Decide\x12\".oppenheimer.risk.v1.DecideRequest\x1a#.oppenheimer.risk.v1.DecideResponseB\xd6\x01\n" +
+	"\x06Decide\x12\".oppenheimer.risk.v1.DecideRequest\x1a#.oppenheimer.risk.v1.DecideResponse\x12Q\n" +
+	"\x06Verify\x12\".oppenheimer.risk.v1.VerifyRequest\x1a#.oppenheimer.risk.v1.VerifyResponseB\xd6\x01\n" +
 	"\x17com.oppenheimer.risk.v1B\tRiskProtoP\x01ZBgithub.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1;riskv1\xa2\x02\x03ORX\xaa\x02\x13Oppenheimer.Risk.V1\xca\x02\x13Oppenheimer\\Risk\\V1\xe2\x02\x1fOppenheimer\\Risk\\V1\\GPBMetadata\xea\x02\x15Oppenheimer::Risk::V1b\x06proto3"
 
 var (
@@ -784,7 +948,7 @@ func file_oppenheimer_risk_v1_risk_proto_rawDescGZIP() []byte {
 }
 
 var file_oppenheimer_risk_v1_risk_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_oppenheimer_risk_v1_risk_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_oppenheimer_risk_v1_risk_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_oppenheimer_risk_v1_risk_proto_goTypes = []any{
 	(Scene)(0),                    // 0: oppenheimer.risk.v1.Scene
 	(Decision)(0),                 // 1: oppenheimer.risk.v1.Decision
@@ -794,11 +958,13 @@ var file_oppenheimer_risk_v1_risk_proto_goTypes = []any{
 	(*RuleHit)(nil),               // 5: oppenheimer.risk.v1.RuleHit
 	(*DecisionRecord)(nil),        // 6: oppenheimer.risk.v1.DecisionRecord
 	(*Feature)(nil),               // 7: oppenheimer.risk.v1.Feature
-	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
+	(*VerifyRequest)(nil),         // 8: oppenheimer.risk.v1.VerifyRequest
+	(*VerifyResponse)(nil),        // 9: oppenheimer.risk.v1.VerifyResponse
+	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
 }
 var file_oppenheimer_risk_v1_risk_proto_depIdxs = []int32{
 	0,  // 0: oppenheimer.risk.v1.DecideRequest.scene:type_name -> oppenheimer.risk.v1.Scene
-	8,  // 1: oppenheimer.risk.v1.DecideRequest.occur_time:type_name -> google.protobuf.Timestamp
+	10, // 1: oppenheimer.risk.v1.DecideRequest.occur_time:type_name -> google.protobuf.Timestamp
 	1,  // 2: oppenheimer.risk.v1.DecideResponse.decision:type_name -> oppenheimer.risk.v1.Decision
 	5,  // 3: oppenheimer.risk.v1.DecideResponse.hits:type_name -> oppenheimer.risk.v1.RuleHit
 	1,  // 4: oppenheimer.risk.v1.RuleHit.action:type_name -> oppenheimer.risk.v1.Decision
@@ -807,14 +973,18 @@ var file_oppenheimer_risk_v1_risk_proto_depIdxs = []int32{
 	1,  // 7: oppenheimer.risk.v1.DecisionRecord.decision:type_name -> oppenheimer.risk.v1.Decision
 	5,  // 8: oppenheimer.risk.v1.DecisionRecord.hits:type_name -> oppenheimer.risk.v1.RuleHit
 	7,  // 9: oppenheimer.risk.v1.DecisionRecord.features:type_name -> oppenheimer.risk.v1.Feature
-	8,  // 10: oppenheimer.risk.v1.DecisionRecord.decide_time:type_name -> google.protobuf.Timestamp
-	3,  // 11: oppenheimer.risk.v1.RiskService.Decide:input_type -> oppenheimer.risk.v1.DecideRequest
-	4,  // 12: oppenheimer.risk.v1.RiskService.Decide:output_type -> oppenheimer.risk.v1.DecideResponse
-	12, // [12:13] is the sub-list for method output_type
-	11, // [11:12] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	10, // 10: oppenheimer.risk.v1.DecisionRecord.decide_time:type_name -> google.protobuf.Timestamp
+	0,  // 11: oppenheimer.risk.v1.VerifyRequest.scene:type_name -> oppenheimer.risk.v1.Scene
+	10, // 12: oppenheimer.risk.v1.VerifyResponse.expire_time:type_name -> google.protobuf.Timestamp
+	3,  // 13: oppenheimer.risk.v1.RiskService.Decide:input_type -> oppenheimer.risk.v1.DecideRequest
+	8,  // 14: oppenheimer.risk.v1.RiskService.Verify:input_type -> oppenheimer.risk.v1.VerifyRequest
+	4,  // 15: oppenheimer.risk.v1.RiskService.Decide:output_type -> oppenheimer.risk.v1.DecideResponse
+	9,  // 16: oppenheimer.risk.v1.RiskService.Verify:output_type -> oppenheimer.risk.v1.VerifyResponse
+	15, // [15:17] is the sub-list for method output_type
+	13, // [13:15] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_oppenheimer_risk_v1_risk_proto_init() }
@@ -833,7 +1003,7 @@ func file_oppenheimer_risk_v1_risk_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_oppenheimer_risk_v1_risk_proto_rawDesc), len(file_oppenheimer_risk_v1_risk_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

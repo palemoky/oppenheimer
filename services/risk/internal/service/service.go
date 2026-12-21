@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
@@ -24,6 +25,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/risk/internal/engine"
 	"github.com/palemoky/oppenheimer/services/risk/internal/expr"
 	"github.com/palemoky/oppenheimer/services/risk/internal/list"
+	"github.com/palemoky/oppenheimer/services/risk/internal/verify"
 	"github.com/palemoky/oppenheimer/services/risk/internal/window"
 )
 
@@ -70,6 +72,11 @@ type Recorder interface {
 	Record(ctx context.Context, rec *riskv1.DecisionRecord, blocked bool)
 }
 
+// Nonces 记下用过的验证凭证。*verify.Nonces 实现它。
+type Nonces interface {
+	Use(ctx context.Context, nonce, by string, expireAt, now time.Time) (fresh bool, err error)
+}
+
 // Deps 是 Service 的依赖。
 type Deps struct {
 	Rules    Rules
@@ -82,6 +89,12 @@ type Deps struct {
 	Logger   *slog.Logger
 	// CounterTimeout 默认 DefaultCounterTimeout。
 	CounterTimeout time.Duration
+	// Tokens 签发和核对验证凭证（设计文档 9b 第 4 节）。nil 表示功能没开：Verify 答“功能关着”，带来的凭证不认。
+	Tokens *verify.Signer
+	// Nonces 保证凭证只用一次。nil 时（没有 Redis）不核对一次性，用了凭证的决策带 degraded。
+	Nonces Nonces
+	// VerifyAnswer 是模拟的验证的正确答案，默认 DefaultVerifyAnswer。
+	VerifyAnswer string
 	// Now 是时钟，默认 time.Now。
 	Now func() time.Time
 }
@@ -106,6 +119,9 @@ func New(d Deps) *Service {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.VerifyAnswer == "" {
+		d.VerifyAnswer = DefaultVerifyAnswer
 	}
 	s := &Service{deps: d}
 	s.counterBreaker = breaker.New(breaker.Config{
@@ -194,6 +210,17 @@ func (s *Service) Decide(ctx context.Context, req *riskv1.DecideRequest) (*riskv
 		s.deps.Logger.ErrorContext(ctx, "generate decision id failed", "error", err)
 	}
 
+	// 验证凭证只在结果是“要求验证”时才看：结果是通过时用不着它（不消耗），是拒绝时它没有用（也不消耗）。
+	waived := false
+	if res.Decision == riskv1.Decision_DECISION_VERIFY && req.GetVerifyToken() != "" {
+		var unchecked bool
+		waived, unchecked = s.redeemToken(ctx, req, id, start)
+		if waived {
+			res.Decision, res.Reason = riskv1.Decision_DECISION_PASS, ""
+			degraded = degraded || unchecked
+		}
+	}
+
 	resp := &riskv1.DecideResponse{
 		Decision:       res.Decision,
 		Reason:         res.Reason,
@@ -201,6 +228,7 @@ func (s *Service) Decide(ctx context.Context, req *riskv1.DecideRequest) (*riskv
 		RuleSetVersion: set.Version(),
 		Degraded:       degraded,
 		Hits:           make([]*riskv1.RuleHit, len(res.Hits)),
+		VerifyWaived:   waived,
 	}
 	for i, h := range res.Hits {
 		resp.Hits[i] = &riskv1.RuleHit{RuleId: h.RuleID, Action: h.Action, Mode: h.Mode, Reason: h.Reason}
@@ -220,9 +248,16 @@ func (s *Service) Decide(ctx context.Context, req *riskv1.DecideRequest) (*riskv
 	decideDuration.Record(ctx, elapsed.Seconds())
 
 	if s.deps.Trail != nil && id > 0 {
+		recorded := req
+		if req.GetVerifyToken() != "" {
+			// 凭证是口令，不进留痕（Kafka、库、日志）。请求是调用方的，改它的副本。
+			recorded, _ = proto.Clone(req).(*riskv1.DecideRequest)
+			recorded.VerifyToken = ""
+		}
 		rec := &riskv1.DecisionRecord{
 			DecisionId:     id,
-			Request:        req,
+			Request:        recorded,
+			VerifyWaived:   waived,
 			Decision:       res.Decision,
 			Reason:         res.Reason,
 			RuleSetVersion: set.Version(),

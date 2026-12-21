@@ -29,8 +29,10 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/worker"
 	risk "github.com/palemoky/oppenheimer/services/risk"
 	"github.com/palemoky/oppenheimer/services/risk/internal/engine"
+	"github.com/palemoky/oppenheimer/services/risk/internal/feature"
 	"github.com/palemoky/oppenheimer/services/risk/internal/list"
 	"github.com/palemoky/oppenheimer/services/risk/internal/service"
+	"github.com/palemoky/oppenheimer/services/risk/internal/verify"
 	"github.com/palemoky/oppenheimer/services/risk/internal/window"
 )
 
@@ -66,6 +68,11 @@ type config struct {
 	workerID int64
 	// ruleRefreshInterval 是看规则集指针的间隔（RULE_REFRESH_INTERVAL，默认 1 秒）。
 	ruleRefreshInterval time.Duration
+	// verifyKeys 是签验证凭证的密钥（RISK_VERIFY_KEYS，逗号分隔的十六进制，每个至少 32 字节；第一个用来签，
+	// 全部用来验）。空表示功能没开。密钥不入库、不进日志。
+	verifyKeys [][]byte
+	// verifyAnswer 是模拟的验证的正确答案（RISK_VERIFY_ANSWER，默认 ok）。
+	verifyAnswer string
 	// drainDelay 是收到退出信号后摘流的等待，见 app.Options.DrainDelay。
 	drainDelay time.Duration
 }
@@ -100,6 +107,13 @@ func loadConfig() (config, error) {
 		}
 		cfg.ruleRefreshInterval = iv
 	}
+	keys, err := verify.ParseKeys(os.Getenv("RISK_VERIFY_KEYS"))
+	if err != nil {
+		// 密钥写错了拒绝启动：带着一个用不了的密钥起来，验证会悄悄地一直失败。
+		return config{}, fmt.Errorf("RISK_VERIFY_KEYS: %w", err)
+	}
+	cfg.verifyKeys = keys
+	cfg.verifyAnswer = os.Getenv("RISK_VERIFY_ANSWER")
 	d, err := app.DrainDelayFromEnv()
 	if err != nil {
 		return config{}, err
@@ -213,19 +227,34 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	}
 	cancelLoad()
 
+	counters := window.New(rdb, cfg.redisPrefix)
 	deps := service.Deps{
 		Rules:    rules,
 		Lists:    lists,
-		Counters: window.New(rdb, cfg.redisPrefix),
+		Counters: counters,
 		IDs:      ids,
 		Switches: switches,
 		Logger:   logger,
+	}
+	// 验证凭证（设计文档 9b 第 4 节）。没配密钥就是功能关着：Verify 答“没开”，带来的凭证不认。
+	if len(cfg.verifyKeys) > 0 {
+		signer, err := verify.NewSigner(cfg.verifyKeys, 0)
+		if err != nil {
+			return err
+		}
+		deps.Tokens = signer
+		deps.Nonces = verify.NewNonces(rdb, cfg.redisPrefix)
+		deps.VerifyAnswer = cfg.verifyAnswer
+		logger.InfoContext(ctx, "risk verification enabled", "keys", len(cfg.verifyKeys), "token_ttl", signer.TTL().String())
+	} else {
+		logger.InfoContext(ctx, "risk verification disabled: RISK_VERIFY_KEYS is not set")
 	}
 
 	// 留痕（设计文档 9a 第 7 节）：发 risk.decisions，自己消费、按批落库。没配 Kafka 就不留痕（本机单跑的时候）。
 	var (
 		trail    *service.Trail
 		consumer *kafkax.Consumer
+		features *kafkax.Consumer
 	)
 	if len(cfg.kafkaBrokers) > 0 {
 		producer, err := newProducer(ctx, cfg)
@@ -243,6 +272,11 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 		}
 		deps.Trail = trail
 		consumer, err = newDecisionConsumer(ctx, logger, cfg, service.TrailStore{DB: db})
+		if err != nil {
+			return err
+		}
+		// 事件喂的计数（设计文档 9b 第 2 节）：读订单、支付的事件，写进和决策同一套滑动窗口。
+		features, err = newFeatureConsumer(ctx, logger, cfg, counters, rules)
 		if err != nil {
 			return err
 		}
@@ -285,6 +319,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	if consumer != nil {
 		components = append(components, consumer)
 	}
+	if features != nil {
+		components = append(components, features)
+	}
 	if trail != nil {
 		components = append(components, trail)
 	}
@@ -320,6 +357,52 @@ func newProducer(ctx context.Context, cfg config) (*kafkax.Producer, error) {
 		return nil, fmt.Errorf("create kafka producer: %w", err)
 	}
 	return producer, nil
+}
+
+// newFeatureConsumer 建把订单、支付的事件写成计数的消费者。一个组订两个 topic。
+// 普通错误（Redis 不可用、规则集还没加载到）一直重试，分区停住；解不开的消息进死信（ADR-0021）。
+//
+// 两个 topic 是 order、payment 的，这里也建一遍（已经有了就什么都不做）：risk 比它们先启动时不该起不来。
+func newFeatureConsumer(ctx context.Context, logger *slog.Logger, cfg config, counters *window.Counters, rules feature.RuleSets) (*kafkax.Consumer, error) {
+	ctx, cancel := context.WithTimeout(ctx, kafkaSetupTimeout)
+	defer cancel()
+	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
+	orderTopic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
+	paymentTopic := eventx.Topic(cfg.kafkaPrefix, eventx.PaymentEvents)
+
+	admin, err := kafkax.NewClient(ctx, kcfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect kafka: %w", err)
+	}
+	defer admin.Close()
+	err = kafkax.EnsureTopics(ctx, admin,
+		kafkax.TopicSpec{Name: orderTopic, Partitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: orderTopic + eventx.DLQSuffix, Partitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: paymentTopic, Partitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: paymentTopic + eventx.DLQSuffix, Partitions: eventx.Partitions},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("ensure topics: %w", err)
+	}
+	h, err := feature.New(feature.Config{
+		Counters: counters, Rules: rules, OrderTopic: orderTopic, PaymentTopic: paymentTopic,
+	})
+	if err != nil {
+		return nil, err
+	}
+	consumer, err := kafkax.NewBatchConsumer(ctx, kafkax.BatchConsumerConfig{
+		Config:      kcfg,
+		Group:       eventx.Group(cfg.kafkaPrefix, eventx.GroupRiskFeatures),
+		Topics:      []string{orderTopic, paymentTopic},
+		Logger:      logger,
+		DLQSuffix:   eventx.DLQSuffix,
+		MaxAttempts: math.MaxInt,
+		RetryMax:    5 * time.Second,
+	}, h.Handle)
+	if err != nil {
+		return nil, fmt.Errorf("new feature consumer: %w", err)
+	}
+	return consumer, nil
 }
 
 // newDecisionConsumer 建把留痕写进库的消费者。按批：每条消息的处理就是写一行，成本在提交上。

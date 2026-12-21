@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	risk "github.com/palemoky/oppenheimer/services/risk"
 	"github.com/palemoky/oppenheimer/services/risk/internal/engine"
 	"github.com/palemoky/oppenheimer/services/risk/internal/list"
+	"github.com/palemoky/oppenheimer/services/risk/internal/replay"
 )
 
 const adminUsage = `usage:
@@ -25,9 +27,13 @@ const adminUsage = `usage:
   risk list put -dim D -value V -type T [-reason S] [-ttl DUR]
                                          put a key on a list (dim: user|device|ip|address, type: black|white|grey)
   risk list remove -dim D -value V       take a key off its list, print {"found":bool}
+  risk replay -file F [-since DUR | -from T -to T] [-scene S] [-attack-users lo-hi[,lo-hi...]] [-limit N]
+                                         evaluate a rule set against the features recorded in the decision trail
+                                         (default -since 24h; T is RFC3339; S: order_submit|coupon_claim|pay;
+                                         -limit defaults to 5000000 rows), print a JSON report; read-only
 
 Running replicas pick a rule set change up within RULE_REFRESH_INTERVAL (1s) and a list change within about a second.
-Subcommands other than "rules check" use the database named by MYSQL_DSN and apply migrations first.`
+Subcommands other than "rules check" use the database named by MYSQL_DSN; all but "replay" apply migrations first.`
 
 // adminTimeout 是一条子命令的总时限。
 const adminTimeout = 30 * time.Second
@@ -36,6 +42,9 @@ const adminTimeout = 30 * time.Second
 //
 // 规则集只能发布新版本和切换版本，不能改已有的版本：一个版本号永远对应同一套规则，留痕里记的版本号才有意义。
 func runAdmin(ctx context.Context, cfg config, args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "replay" {
+		return runReplay(ctx, cfg, args[1:], out)
+	}
 	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
 	defer cancel()
 	if len(args) < 2 {
@@ -145,6 +154,84 @@ func runAdmin(ctx context.Context, cfg config, args []string, out io.Writer) err
 		return fmt.Errorf("migrate: %w", err)
 	}
 	res, err := run(ctx, engine.Store{DB: db})
+	if err != nil {
+		return err
+	}
+	return writeResult(out, res)
+}
+
+// runReplay 执行 risk replay。它不套 adminTimeout：扫的时长取决于时间范围，由 -limit 管住，
+// 每一页查询有自己的时限（replay.DefaultPageTimeout）。它只读，不跑迁移，可以对着从库跑。
+func runReplay(ctx context.Context, cfg config, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		file   = fs.String("file", "", "rule set JSON file")
+		since  = fs.Duration("since", 0, "replay the decisions of this long before now")
+		from   = fs.String("from", "", "start of the range, RFC3339")
+		to     = fs.String("to", "", "end of the range (exclusive), RFC3339; default now")
+		scene  = fs.String("scene", "", "order_submit|coupon_claim|pay")
+		attack = fs.String("attack-users", "", "user id ranges counted as attack traffic")
+		limit  = fs.Int("limit", replay.DefaultLimit, "most rows to scan")
+	)
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, adminUsage)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q\n%s", fs.Arg(0), adminUsage)
+	}
+	// 规则集先编译：编译不过的不必连库。
+	_, src, err := readRuleSet(*file)
+	if err != nil {
+		return err
+	}
+	set, err := engine.Compile(0, src)
+	if err != nil {
+		return err
+	}
+	opts := replay.Options{Rules: src.Rules, Limit: *limit}
+	if *limit <= 0 {
+		return fmt.Errorf("-limit must be positive\n%s", adminUsage)
+	}
+	if opts.Scene, err = replay.ParseScene(*scene); err != nil {
+		return err
+	}
+	if opts.AttackUsers, err = replay.ParseUserRanges(*attack); err != nil {
+		return err
+	}
+	now := time.Now()
+	switch {
+	case *since != 0 && (*from != "" || *to != ""):
+		return fmt.Errorf("-since and -from/-to are exclusive\n%s", adminUsage)
+	case *since < 0:
+		return fmt.Errorf("-since must be positive\n%s", adminUsage)
+	case *from != "":
+		if opts.From, err = time.Parse(time.RFC3339, *from); err != nil {
+			return fmt.Errorf("-from: %w", err)
+		}
+		opts.To = now
+		if *to != "" {
+			if opts.To, err = time.Parse(time.RFC3339, *to); err != nil {
+				return fmt.Errorf("-to: %w", err)
+			}
+		}
+	case *to != "":
+		return fmt.Errorf("-to needs -from\n%s", adminUsage)
+	default:
+		opts.From, opts.To = now.Add(-cmp.Or(*since, 24*time.Hour)), now
+	}
+	if !opts.From.Before(opts.To) {
+		return errors.New("the range is empty: -from must be before -to")
+	}
+
+	openCtx, cancel := context.WithTimeout(ctx, adminTimeout)
+	defer cancel()
+	db, err := mysqlx.Open(openCtx, mysqlx.Config{DSN: cfg.mysqlDSN})
+	if err != nil {
+		return fmt.Errorf("open mysql: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	res, err := replay.Run(ctx, db, set, opts)
 	if err != nil {
 		return err
 	}
