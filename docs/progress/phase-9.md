@@ -4,6 +4,20 @@
 
 ## 按时间的断点
 
+### 2026-12-22 约 10:05 UTC 写的（压测做完了，故障实验第一次被拦下；提交、推了，等 CI 和合并）
+
+**写于 2026-12-22 约 10:05 UTC。**分支 `phase-9b-risk`，PR #54 开着（`848a1ad`）。**主人 12-22 10:04 UTC 定了三件事：可以做 R1 到 R4；工作区的 9 个文件提交、推，然后合并 #54；“过载时风控被摘除”按建议改（先把 `maxEjectionPercent` 改成 50）。**这一条写在提交的时候，后两件和故障实验还没有做。提交的 9 个文件：`test/e2e/coupon_test.go`（e2e 的修复）、`scripts/cluster/k6.sh` 和 `test/k6/README.md`（认三个攻击场景）、`deploy/docker/chaos.Dockerfile` 和 `e2e.Dockerfile`（各补 risk 的 `go.mod` 一行）、`docs/plan/phase-9-risk.md`、`docs/progress/plan-changes.md`、`docs/progress/phase-9.md`、本文件。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
+
+- **PR #54 的 e2e 挂的原因**：并行的抢购用例（300 并发）在 CI 的机器上把风控决策顶过边车的 0.1 秒，连续 5 次后 gateway 的边车把风控摘除 5 秒，这期间 9 个领券的用例按预案拿到 503 `RISK_UNAVAILABLE`。改法：e2e 的 `claimFrom` 遇到这个 503 带同一个幂等键重试。本机 `make e2e`（60 个用例）、`test/e2e` 的 lint 过了；**全仓库的 `make lint test`、`make test-faults` 没有跑**。
+- **压测做了**（08:45 到 09:27 UTC；动手前档位改过，主人定的：前面加一档 100 单/秒，带攻击的那一轮正常流量降到 100 单/秒）。数和读法在[计划文件](plan/phase-9-risk.md)“延迟预算”一项，三句话：
+  - 容量内（100 单/秒，152 次决策/秒）风控自己的 P99 是 9.6 毫秒，**gateway 看到的这一跳是 40 毫秒**（50 单/秒时 11 毫秒）；差的在两个边车和节点 CPU 上。
+  - **一过载风控就被摘除**：300 单/秒进去 40 秒内两个 risk 都被摘掉，600、1000 两档里 98% 的下单检查按预案放行，风控自己闲着。等于“系统最忙的时候没有风控”。
+  - 带攻击的一轮：攻击的用户拦到 98.4%（请求 61.7%），正常的 3.6 万个用户误杀 0（均匀轮换的流量；本机那一轮的 6.2% 是 Zipf 的热点用户造成的，两个都不是真实的误杀率）。
+- **故障实验没有做**：背景流量起来之后，R1（给 risk 进程发 SIGSTOP）和 R4（`degrade.sh gateway risk off`）的第一步都被会话的权限检查拦下，没有绕过去，R2、R3 没有再试。风控没有被注入过任何故障。脚本和清单留在 `tmp/9b-faults/`（不入库）。
+- **集群恢复成压测前的样子了**（09:33 UTC）：gateway 去掉 `LOADTEST=1`（渲染结果和压测前逐行相同）、gateway 和 order 放开副本数、两个对账 CronJob 恢复。`recon -since 90m` 四对差异 0（24 万单）；批次 49 的八条核对成立。`wait-quiet` 25 分钟没等到：剩下的是 `order.order-close-delay` 稳定的 900 条，对得上探针每秒一单乘 15 分钟的支付超时（推断），压测的订单都走完了。
+- **本机**：compose 停了（`make down`，08:40 UTC），服务没有起。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了（`recon.cdc-orders` 设计上延后 10 秒消费，探针开着就有三四十条），各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-22 约 09:00 UTC 写的（风控上了集群，压测和故障实验登记了、主人同意了、还没有做）
 
 **写于 2026-12-22 约 09:00 UTC。**分支 `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着，最新推上去的是 `848a1ad`（部署清单、监控、runbook、文档；**它的 CI 还没有看结果**，新会话先 `gh pr checks 54` 看一眼）。**没有提交的只有 `docs/plan/phase-9-risk.md` 和本文件**（登记压测和故障实验的做法）。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。

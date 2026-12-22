@@ -32,7 +32,11 @@ spec:
 # gateway 对 risk 的并发上限和摘除。
 # 并发上限 1024：9a 的 CI 上 128 不够（下单、领券、支付三个入口都先过风控，它看到的是入口的全部并发）。
 # 这一跳只有 0.1 秒，在途数 = 入口并发 × 风控的耗时，不会积压；溢出时立刻 UNAVAILABLE，gateway 按预案走，不会拖慢请求。
-# 摘除照 coupon：连续 5 次 5xx 摘 30 秒；两个副本都被摘除时请求立刻失败，gateway 按预案处理。
+# 摘除：连续 5 次 5xx 摘 30 秒，和别的下游一样；不一样的是最多摘一半（两个副本最多摘一个）。
+# 别的下游被摘光是“快点失败”，风控被摘光是“下单和支付全部放行”：9b 的阶梯压测里 300 单/秒进去 40 秒，
+# 两个 risk 都被摘除，之后 98% 的下单没有过风控，而风控的 CPU 是闲的（节点满了，一小部分决策超过 0.1 秒）。
+# 留一个端点的代价：它真坏了的时候，打到它身上的请求每个都等满 0.1 秒才按预案走，不再是立刻失败。
+# Pod 自己没就绪时端点是 Kubernetes 拿掉的，不归这里管，两个都没就绪照样是立刻失败。
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
@@ -49,7 +53,7 @@ spec:
       consecutive5xxErrors: 5
       interval: 1s
       baseEjectionTime: 30s
-      maxEjectionPercent: 100
+      maxEjectionPercent: 50
       minHealthPercent: 0
       splitExternalLocalOriginErrors: false
     loadBalancer:
