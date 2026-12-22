@@ -46,6 +46,11 @@ export OPPENHEIMER_TEST_KAFKA_BROKERS ?= 127.0.0.1:$(KAFKA_PORT)
 export OPPENHEIMER_TEST_REDIS_SENTINEL_ADDR ?= sentinel://gate@172.30.0.21:26379,172.30.0.22:26379,172.30.0.23:26379
 export OPPENHEIMER_TEST_REDIS_CLUSTER_ADDR  ?= cluster://172.30.0.31:6379,172.30.0.32:6379,172.30.0.33:6379
 
+# Temporal 的开发版 server（profile temporal，make temporal-up 启动），只有 experiments/remediation 的对比实验用。
+# 可选：这个地址连不上时对应的测试跳过。
+TEMPORAL_PORT ?= 7233
+export OPPENHEIMER_TEST_TEMPORAL_ADDR ?= 127.0.0.1:$(TEMPORAL_PORT)
+
 .PHONY: help
 help: ## 显示可用目标
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -130,7 +135,7 @@ check-faults: ## 核对平时的构建里没有故障代码（go tool nm 对比�
 
 .PHONY: test-unit
 test-unit: ## 只运行不依赖 MySQL、Redis、Kafka 的测试
-	@for m in $(MODULES); do echo "==> test $${m#$(ROOT)/}"; (cd $$m && OPPENHEIMER_TEST_MYSQL_DSN= OPPENHEIMER_TEST_POSTGRES_DSN= OPPENHEIMER_TEST_REDIS_ADDR= OPPENHEIMER_TEST_REDIS_SENTINEL_ADDR= OPPENHEIMER_TEST_REDIS_CLUSTER_ADDR= OPPENHEIMER_TEST_KAFKA_BROKERS= go test -race ./...) || exit 1; done
+	@for m in $(MODULES); do echo "==> test $${m#$(ROOT)/}"; (cd $$m && OPPENHEIMER_TEST_MYSQL_DSN= OPPENHEIMER_TEST_POSTGRES_DSN= OPPENHEIMER_TEST_REDIS_ADDR= OPPENHEIMER_TEST_REDIS_SENTINEL_ADDR= OPPENHEIMER_TEST_REDIS_CLUSTER_ADDR= OPPENHEIMER_TEST_KAFKA_BROKERS= OPPENHEIMER_TEST_TEMPORAL_ADDR= go test -race ./...) || exit 1; done
 
 .PHONY: build
 build: ## 编译所有模块，并把各服务的二进制输出到 ./bin
@@ -239,12 +244,12 @@ up: up-core ## 启动 MySQL（含 order 两个分片的主从）、Redis（含�
 	@MYSQL_ROOT_PASSWORD=$(MYSQL_ROOT_PASSWORD) scripts/mysql-replication.sh
 
 .PHONY: down
-down: ## 停止本地依赖（含 kafbat-ui、otel-lgtm），保留数据
-	$(COMPOSE) --profile ui --profile obs down
+down: ## 停止本地依赖（含 kafbat-ui、otel-lgtm、Temporal），保留数据
+	$(COMPOSE) --profile ui --profile obs --profile temporal down
 
 .PHONY: down-volumes
-down-volumes: ## 停止本地依赖并删除全部数据（含扩容演练的 4 个实例、kafbat-ui 和 otel-lgtm）
-	$(COMPOSE) --profile expand --profile ui --profile obs down --volumes
+down-volumes: ## 停止本地依赖并删除全部数据（含扩容演练的 4 个实例、kafbat-ui、otel-lgtm 和 Temporal）
+	$(COMPOSE) --profile expand --profile ui --profile obs --profile temporal down --volumes
 
 REDIS_MODES_SERVICES := redis-s-master redis-s-replica redis-sentinel-1 redis-sentinel-2 redis-sentinel-3 \
 	redis-c1 redis-c2 redis-c3 redis-c4 redis-c5 redis-c6
@@ -305,6 +310,20 @@ obs-up: ## 启动本机可观测后端 otel-lgtm（profile obs，Grafana+Tempo+P
 .PHONY: obs-down
 obs-down: ## 停止并删除 otel-lgtm 容器（数据不持久化，一并丢失；不影响其他实例）
 	$(COMPOSE) --profile obs rm -f -s -v otel-lgtm
+
+.PHONY: temporal-up
+temporal-up: ## 启动 Temporal 的开发版 server（profile temporal，experiments/remediation 的对比实验用）并等待就绪，打印地址
+	$(COMPOSE) --profile temporal up -d --wait temporal
+	@echo "OPPENHEIMER_TEST_TEMPORAL_ADDR=$(OPPENHEIMER_TEST_TEMPORAL_ADDR)"
+	@echo "Web UI: http://127.0.0.1:8233"
+
+.PHONY: temporal-down
+temporal-down: ## 停止并删除 Temporal 的容器（存储在进程内，不持久化，工作流的历史一并丢失）
+	$(COMPOSE) --profile temporal rm -f -s -v temporal
+
+.PHONY: remediation-kill
+remediation-kill: ## 处置审批对比实验的强杀实验（IMPL=handrolled 或 temporal；要 mysql-test 和 make temporal-up）
+	@experiments/remediation/kill.sh $(IMPL)
 
 .PHONY: ps
 ps: ## 查看本地依赖的状态

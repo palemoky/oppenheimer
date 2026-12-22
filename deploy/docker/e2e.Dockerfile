@@ -38,6 +38,7 @@ WORKDIR /src
 # 依赖层：和服务镜像同样的写法和理由（只复制 go.work 和各模块的 go.mod、go.sum，下载依赖的层能被缓存）。
 COPY go.work go.work.sum ./
 COPY api/go.mod api/go.sum ./api/
+COPY experiments/remediation/go.mod experiments/remediation/go.sum ./experiments/remediation/
 COPY pkg/go.mod pkg/go.sum ./pkg/
 COPY retrieval/go.mod retrieval/go.sum ./retrieval/
 COPY services/agent/go.mod services/agent/go.sum ./services/agent/

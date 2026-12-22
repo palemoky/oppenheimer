@@ -1,6 +1,6 @@
 # 构建上下文是仓库根目录，只放构建用得到的东西。
-# 不能排掉：go.work（含 go.work.sum）、api/、pkg/、services/、test/
-# （go.work 列了 test/e2e 和 test/load，目录缺了 go 命令会报错）。
+# 不能排掉：go.work（含 go.work.sum）、api/、pkg/、services/、test/、experiments/
+# （go.work 列了 test/e2e、test/load 和 experiments/remediation，目录缺了 go 命令会报错）。
 .git
 .github
 bin/
