@@ -354,6 +354,18 @@ Agent 的开发分散在三个阶段：
 ### 6c 可选
 
 - [ ] 带人工确认的处置动作（重启、扩容、切流）
+  - [x] 审批流程的两种实现对比：手写状态机（MySQL 加扫描）对 Temporal 的工作流（2026-12-22 登记，主人同一天说的“可以按你说的做一下”；同一天做完）。只在本机做，没有上集群，没有接进线上的 Agent，执行器是假的（不碰任何真实的资源）。做法和数字在[设计 6c 处置审批](../design/6c-remediation-approval.md)，结论是 [ADR-0081](../adr/0081-remediation-approval-hand-rolled.md)（已采纳：主人 12-22 说的“都按建议”，设计第 8 节的四件事）。上面那一项仍然没有勾：流程有了，真正去动系统的那一层（Agent 的写权限、真实的重启和扩容、怎么通知人）没有做
+    - [x] 设计文档：处置单的状态机、两种实现各自怎么做、同一套场景用例、强杀实验的做法
+    - [x] 新模块 `experiments/remediation`：公共的类型和假执行器、手写实现（`handrolled`）、Temporal 实现（`durable`）、两边共用的场景用例（`conformance`）。`go.work` 多了一个模块，所以三份 Dockerfile 的依赖层各加了一行（`make lint test MODULES=$PWD/experiments/remediation` 过了；`SERVICE=risk` 的镜像构建到编译阶段过了）
+      - 16 个场景用例两边全过（带 `-race`）：手写的 9.1 秒，Temporal 的 3.7 秒。
+      - Temporal 那一半另有 4 个用例：历史能被现在的代码重放（一张正常的单 29 条事件）；worker 不在时批准，调用方 2 秒超时，worker 回来之后这个决定生效了；两个不连 server 的用例用假时间跑 30 分钟的过期和 20 分钟后的批准。
+    - [x] compose 里加 Temporal 的开发版 server（profile `temporal`，`make temporal-up`、`make temporal-down`），版本登记到 `versions.md`（CLI 1.11.0，里面是 Server 1.33.0；Go SDK v1.53.0）。空闲时 202 MiB
+    - [x] 强杀实验（2026-12-22 约 14:34 UTC，`make remediation-kill IMPL=handrolled`、`IMPL=temporal`，脚本 `experiments/remediation/kill.sh`）：两种实现各在“等审批”“核对前提中”“执行中”“核对效果中”四个位置 `kill -9` 处理进程、1 秒后重启。**两边都走完了，都是被杀的那一步重做一次、别的步骤不重做**
+      - 手写：等审批时被杀 2 秒走完，另外三个位置都是 12 秒（等满租约）。
+      - Temporal：等审批时被杀 6 秒（其中批准这一下等了 5 秒），另外三个位置 9 到 10 秒。从事件历史里对过：心跳时限 3.3 秒加退避 1 秒之后新的 worker 才拿到那一步，它做完之后的工作流任务又等了 5 秒（一条 `WorkflowTaskTimedOut`）：服务端先把任务发给被杀的那个 worker 专属的队列，5 秒没人领才改发。
+      - 没有验证的：Temporal 的服务端自己重启（开发版的存储在内存里）、多个处理进程同时跑时被杀、真的执行器。
+    - [x] ADR-0081：处置动作真做的时候用手写的那一种，不引入 Temporal；“面试考点”补了
+- [ ] 模型调用按 OpenTelemetry 的 GenAI 语义约定打 span，进现有的 Tempo（2026-12-22 登记，主人同一天定的：不接 Langfuse，改成这个）。位置是 `services/agent/internal/llm`；埋点只依赖 OTel SDK（ADR-0004），以后想看 Langfuse 的界面，让 Collector 多导一路就行，代码不用动。动工前先读语义约定现在的版本（属性名还在变），提示词和工具结果进不进 span 要先定（体积，以及里面有没有不该出集群的东西）
 - [x] 做成 MCP server，让 Claude Code 等客户端直接使用这些诊断工具（[设计 6c](../design/6c-mcp-server.md)，主人 2026-12-19 定了六件事都按建议；[ADR-0065](../adr/0065-mcp-server-thin-adapter.md)）
   - [x] 适配层 `services/agent/internal/mcpserver`、`serve` 的 `/mcp`、`agent mcp` 子命令、指标、测试（2026-12-19 写完，`make lint test MODULES=$PWD/services/agent` 过了；本机用 stdio 对着集群的 Prometheus 走通了，见设计 8.1）
   - [x] 部署到集群（主人 2026-12-19 同意；约 07:45 UTC，镜像 `agent:fb4c21b`，`scripts/cluster/monitoring.sh agent`；回退用 `AGENT_IMAGE_TAG=a2e5db3`）。经端口转发用 curl 手写协议消息验的：
@@ -422,4 +434,4 @@ Agent 的开发分散在三个阶段：
 
 ## 面试考点
 
-Agent 循环与工具调用机制；工具设计原则；上下文管理；Agent 评测方法；幻觉的控制与证据溯源；单 Agent 与多 Agent 的取舍；成本与延迟优化（缓存、模型分层、把封闭式判断从生成式模型里拆出去）；用模型判分时判分器本身怎么验证（和人工标注的一致率、置信度的校准）；评测的统计（同一个问题跑几遍、区间有多宽、为什么按场景成对比而不是比两个总数）；开发集和留出集为什么要先分；一次注入并发多个配置（把贵的那一头固定、便宜的一头做宽）；模型判自己写的东西会不会偏松、怎么量；Agent 的权限与安全边界；MCP。；给 Agent 的只读工具也要有资源上的护栏（一条不带分组的 LogQL unwrap 能把 Loki 撑到 OOM：只读不等于无害，限额要在执行之前生效，被拒绝时的错误信息要告诉模型怎么改）
+Agent 循环与工具调用机制；工具设计原则；上下文管理；Agent 评测方法；幻觉的控制与证据溯源；单 Agent 与多 Agent 的取舍；成本与延迟优化（缓存、模型分层、把封闭式判断从生成式模型里拆出去）；用模型判分时判分器本身怎么验证（和人工标注的一致率、置信度的校准）；评测的统计（同一个问题跑几遍、区间有多宽、为什么按场景成对比而不是比两个总数）；开发集和留出集为什么要先分；一次注入并发多个配置（把贵的那一头固定、便宜的一头做宽）；模型判自己写的东西会不会偏松、怎么量；Agent 的权限与安全边界；持久化执行（Temporal）是什么、代价是什么，不用它时同样的事怎么做（[设计 6c 处置审批](../design/6c-remediation-approval.md)第 9 节）；MCP。；给 Agent 的只读工具也要有资源上的护栏（一条不带分组的 LogQL unwrap 能把 Loki 撑到 OOM：只读不等于无害，限额要在执行之前生效，被拒绝时的错误信息要告诉模型怎么改）

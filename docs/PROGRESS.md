@@ -17,7 +17,7 @@
 | 分支 | `phase-9-summary`（从 `main` 的 `12bf824` 起），[PR #57](https://github.com/palemoky/oppenheimer/pull/57) 开着，等主人说合并。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 阶段 9 留下的：合并 PR #57；集群上的 e2e 带风控。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
-| 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
+| 并行线 | **6c 的处置审批对比实验（手写状态机对 Temporal）2026-12-22 做完、主人确认了，在 [PR #58](https://github.com/palemoky/oppenheimer/pull/58) 里，开着，没有说合并**：分支 `phase-6c-remediation-approval`，检出在 `.claude/worktrees/phase-6c-approval`。结论是 ADR-0081（真做的时候用手写的状态机，不引入 Temporal），做法和数字在[设计 6c 处置审批](design/6c-remediation-approval.md)。`go.work` 多了模块 `experiments/remediation`，三份 Dockerfile 各加了一行。为它起的 `mysql-test` 和 `temporal` 两个容器已经停了。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
@@ -43,9 +43,11 @@
 2. 两条事件喂的规则什么时候从观察改成生效：`pay.many_failed` 压测那一轮多拦 221 个攻击的请求、没有误杀；`order.many_unpaid` 集群上还没有被检验过。主会话的建议不变：先观察几天。
 3. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
 4. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
+5. **PR #58 合不合并**（6c 的对比实验；CI 的结果看 PR）。
 
 主人已经定了的：
 
+- 12-22：6c 对比实验的四件事都按建议（[设计](design/6c-remediation-approval.md)第 8 节）：ADR-0081 采纳；实验的代码留在仓库里；CI 不起 Temporal 的开发版 server；**不接 Langfuse**，改成给模型调用打 OpenTelemetry 的 GenAI span 进 Tempo（没有做，登记在阶段 6 计划的 6c）。提交并开 PR。
 - 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）；合并 PR #53，之后做 9b；9b 提交、开 PR，本机跑一轮攻击脚本加回放；12-22 设计 9b 的六件事都按建议，可以操作集群了（阶段 8 已经完成）。12-22 压测的档位：阶梯前面加一档 100 单/秒，带攻击的那一轮正常流量 100 单/秒。12-22 10:04 UTC：可以做 R1 到 R4；工作区的改动提交、推，合并 PR #54；“过载时风控被摘除”按建议改（`maxEjectionPercent` 50）。这三件 12-22 都做完了。12-22 约 11:22 UTC：故障实验和摘除上限的改动提交、开 PR（#55）；11:36 UTC：合并 #55。约 11:44 UTC：可以给风控留够 CPU（改 requests、部署、再压一轮）。之后：这一步的改动提交、开 PR（#56）；12:32 UTC：合并 #56。约 12:40 UTC：风控这一跳剩下的按建议做（快的告警、预算不动、目标按风控自己算），写阶段 9 的小结。约 12:46 UTC：收尾的改动提交、开 PR（#57）；把 risk 降到 300m 加 100m 再压一轮。
 - 12-20 定的事（分片、压测、第二版的设计）、12-19 定的事搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
 - 12-18 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
