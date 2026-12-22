@@ -13,46 +13,41 @@
 
 | | |
 |---|---|
-| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，PR #54 开着**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）做完了：两个定时检查都核对过（12-22 07:46 UTC，见“下一步”第 2 条） |
-| 分支 | `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着。提交时只 add 自己的文件 |
+| 阶段 | **9（风控）。9a 合并了**（PR #53）。**9b：本机的四项在 PR #54 里；12-22 风控上了集群**（[设计 9b](design/9b-risk.md) 已确认，[计划](plan/phase-9-risk.md)，ADR-0077、0078 已采纳）；剩压测和故障实验，没有登记。阶段 8（优惠券）做完了：两个定时检查都核对过（12-22 07:46 UTC，见“下一步”第 2 条） |
+| 分支 | `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着；12-22 的部署清单、监控、runbook 还没有提交。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
-| 没做的 | 9b：主人确认设计、合并 PR #54；动集群的三项。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
+| 没做的 | 9b：提交 12-22 的改动、合并 PR #54；压测、故障实验；集群上的 e2e 带风控。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | 现在没有。阶段 10 的收尾 2026-12-20 做完（PR #45）。以后再并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-21 约 12:15 UTC。**PR #53（9a）合并了，`main` 在 `182b7e9`。分支 `phase-9b-risk`，**9b 本机的四项写完了，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着**（`764f336` 的 CI 41 个检查全过；之后又推了攻击脚本的修复和这一轮的记录）。集群没有动过。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
+**写于 2026-12-22 约 08:30 UTC。**分支 `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着（已推的最后一个提交 `f2189a2` 的 CI 全过；之后分支上有别的会话的 `e50dbfc`，和**这次会话没有提交的部署清单、监控、runbook**）。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
 
-- **9b 细化了**：[设计 9b](design/9b-risk.md)，[ADR-0077](adr/0077-risk-event-features-and-replay.md)（事件特征和回放）、[ADR-0078](adr/0078-risk-verify-token.md)（验证凭证），都是“提议”。**设计第 8 节有六件事等主人定**，代码是按建议写的。
-- **本机的四项做完了**（每一项做了什么、和设计不一样的地方在[计划文件](plan/phase-9-risk.md) 9b 各项下面）：
-  - **实时特征**：risk 多一个消费组 `risk.features`，读 `order.events`、`payment.events`，写进和决策同一套滑动窗口。规则集的计数多一种来源 `events`，只能是按用户数不同的订单号或支付单号（重复投递不多数）。
-  - **离线回放**：`risk replay -file <规则集> -since 24h [-attack-users 号段]`，用留痕里的特征给新规则求值，报命中、决策的变化、拦截率和误杀率。只读。
-  - **验证凭证**：`POST /api/v1/risk/verify` 换凭证，请求头 `X-Risk-Token` 带着重来；一次性的 HMAC 签名凭证，绑定用户和场景，5 分钟。密钥在 `RISK_VERIFY_KEYS`（没配就是功能关着；本机脚本每次启动随机生成）。
-  - **攻击脚本**：`test/k6/attack-order.js`、`attack-claim.js`、`attack-pay.js`，`scripts/k6-local.sh` 能跑。
-- **本机跑了一轮攻击流量加回放**（主人同意的）：攻击的用户拦到 98.4%，正常的用户误杀 0.27%（按请求算是 62.7% 和 6.2%，口径差一个数量级）。两条事件喂的规则能工作，但照现在的阈值生效会把正常请求的误杀抬到 15%。数字和读法在[计划文件](plan/phase-9-risk.md)“本机跑一轮攻击流量加回放”那一项。
-  - 默认规则集（`services/risk/rules/default.json`）多了两个事件喂的计数和两条观察模式的规则。已经发布过规则集的本机库不会自动换成它。
-- **检查的结果**（各一遍）：全仓库 `make lint` 0 条、`make test`、`make test-faults`、`make e2e`（60 个用例）全过。
-- **动集群的三项没有登记、没有做**：部署、压测、故障实验。部署时要定的事在设计 9b 第 6 节。
-- **本机**：compose 起着（`make up` 的全部），服务都停了。`inventory_db` 里 1001、1002 的库存是 1000 万（这一轮改的），`risk_db` 的规则集是第 2 版。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
-- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。
+- **设计 9b 确认了**（12-22 主人答“都按建议”），ADR-0077、0078 是“已采纳”。
+- **风控上了集群**（12-22 07:50 到 08:10 UTC，做法和结果在[计划文件](plan/phase-9-risk.md)“部署到集群”那一项）：risk 两个副本、`risk_db`、`redis-risk`、网格的路由（0.1 秒）和访问控制、gateway 带 `RISK_ADDR`。规则集是默认的那份（集群上第 1 版）。从入口走过一遍：过密的下单被拒绝、过密的支付要求验证、换凭证通过、凭证不能再用；探针没有中断。
+- **看板、`redis-exporter` 的目标、十条告警都下发了**（告警 08:22 UTC，十条都是 inactive，在响的只有 Watchdog）。
+- **本机跑过一轮攻击流量加回放**（12-21）：攻击的用户拦到 98.4%，正常的用户误杀 0.27%（按请求算是 62.7% 和 6.2%）。两条事件喂的规则保持观察模式：照现在的阈值生效会把正常请求的误杀抬到 15%（那一轮的条件夸大了它）。
+- **没做的**：压测（P99 < 20 毫秒）和故障实验，**都还没有登记，动手前要把具体做法给主人看**。集群上的 e2e 没有带风控跑过。回退没有演练过。
+- **本机**：compose 起着，服务都停了。`inventory_db` 里 1001、1002 的库存是 1000 万（12-21 那一轮改的）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。
 
 ## 等主人定的
 
-1. **[设计 9b](design/9b-risk.md) 第 8 节的六件事**（都有建议，代码照建议写的）：事件喂的计数只数不同的编号；桶号按事件时间；凭证是一次性的签名凭证；Redis 不可用时认凭证；“撞库”换成“支付试探”；动集群的三项排在后面。定了之后把两篇 ADR 的状态改掉。
+1. **12-22 的改动（部署清单、监控、runbook、文档）要不要提交、推到 PR #54。**
 2. **PR #54 要不要合并。**
-3. 两条事件喂的规则（`order.many_unpaid`、`pay.many_failed`）的阈值要不要调、什么时候从观察改成生效。
+3. 两条事件喂的规则（`order.many_unpaid`、`pay.many_failed`）什么时候从观察改成生效：主会话建议先在集群上观察几天再定（利弊 12-22 讲过：调高阈值少误杀但触发前损失大、可以被压在阈值下绕过；更好的是换成比例、保持“要求验证”）。
 4. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（闸门的内存 12-22 降下来了，可以做了）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
 5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
 
 主人已经定了的：
 
-- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）；合并 PR #53，之后做 9b。
+- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9：12-21 设计 9a 的八件事都按建议，9a 提交、开 PR；名单确认不了时只有 IP 维度的黑名单按没命中算（ADR-0076 第 5 条）；合并 PR #53，之后做 9b；9b 提交、开 PR，本机跑一轮攻击脚本加回放；12-22 设计 9b 的六件事都按建议，可以操作集群了（阶段 8 已经完成）。
 - 12-20 定的事（分片、压测、第二版的设计）、12-19 定的事搬到了 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
 - 12-18 及更早定的事（R1 到 R3 期间的）搬到了 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
 
 ## 下一步
 
-1. **等主人看设计 9b、定“等主人定的”第 1 到 3 条。**之后是动集群的三项：部署（先登记：values、网格的路由和访问控制、`redis-risk`、gateway 到风控的并发上限、`RISK_VERIFY_KEYS` 的 Secret、告警和看板、runbook）、压测、故障实验。**每一项动手前在计划文件里登记具体做法、单独问主人。**
+1. **登记压测和故障实验的具体做法，给主人看过再做。**压测：风控决策 P99 < 20 毫秒；注意默认规则集里“每分钟超过 20 单拒绝”是生效的，少数用户下单很密的压测会被拦，要么换规则集、要么关 gateway 的开关 `risk`；`risk.features` 每个分区每秒约消化 1100 条，要量压测时跟不跟得上。故障实验：风控不可用、`redis-risk` 不可用、风控变慢，验证两层降级；顺带演练回退（gateway 删 `RISK_ADDR`）。
 2. 阶段 8 的两个定时检查都做了，没有剩下的：到期提醒 12-21 10:33 UTC 核对过，发出去了；卸载 12-22 07:46 UTC 核对过，批次 43、45 都卸了，`redis-gate` 降到 137 MiB（17.8%），**闸门内存不再挡压测和 gated 的批次**。记录在[阶段 8 计划](plan/phase-8-coupon.md)“12-22 核对了”和“券过期处理”那一项。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
@@ -65,6 +60,7 @@
 
 - 三个节点 Ready，`Kafka` 资源 Ready。探针起着，压测停着（12-19 04:57 UTC 留出集跑完后停的），本机 compose 12-21 起着（见“上次做到哪”）。没有进行中的故障实验，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**：只剩 Watchdog（12-20 18:20 UTC）。gateway 是平常的配置（按地址的限流开着），gateway、order 的 KEDA 没有暂停。告警规则和看板 12-20 09:23 UTC 下发过，带 coupon 的 `CouponExpireStalled`、`CouponExpireFailing` 和看板上过期、提醒的三个面板。
+- **风控（12-22 08:10 UTC 看的）**：risk `e50dbfc-p4` 两个副本，gateway 也换成了 `e50dbfc-p4`（带 `RISK_ADDR: risk:9089`；**退回**：values 里删掉这一行再部署，或者关 gateway 的开关 `risk`）。`mysql-main` 多 `risk_db`（规则集第 1 版是默认的那份；留痕里有部署时验证留下的几百行，用户 88000201、88000202）；命名空间 `redis` 多 `redis-risk`（单实例，在 `k3s-server`，不持久化）；网格里多 risk 的路由、并发上限和访问控制 `risk-callers`；Secret `risk-verify`（验证凭证的密钥，脚本生成的，轮换见 `docs/runbooks/risk-rules.md`）。消费组 `risk.decisions`、`risk.features`。看板 `Oppenheimer / risk 风控`。发布规则集、回放用 `scripts/cluster/risk.sh`。
 - **镜像**：coupon `ddbf7b1-p4`（12-21 08:57 UTC；退回用 `23e461d-p4`，没有迁移；再往前是 `1feb8f3-p4`，再往前是 `8662c92-p4`、`51aa378-p4`，迁移 `00007` 只加了一列、旧版本不读它，**退回之后 gated 的批次会被旧版本当成 direct 来领，先别再打它们**；**不能退回分片之前的镜像**：旧表已经改名成 `moved_*`，而且新版本写过数据，出问题往前修）；payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `51ffeb9-p4`（12-20 13:53 UTC，读券的全局库加分片库；`recon-daily` 带 `coupon`、`refund` 两对），三个 recon 的 Deployment 没有换；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
 - **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
 - **Redis**：闸门主库在 `redis-gate-1`（12-21 03:44 UTC 的 F2 切过去的，没有切回；12-21 07:10 UTC 看的），内存 505 MiB / 768 MiB（66%，其中 375 MiB 是券的压测留下的键）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。

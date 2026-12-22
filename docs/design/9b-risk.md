@@ -1,6 +1,6 @@
 # 设计 9b：实时特征、离线回放、验证凭证、攻击流量
 
-状态：**等主人确认**（2026-12-21 写的；第 8 节的六件事都有建议，主会话先按建议做本机的部分；动集群的三项单独登记、单独问）。前一段是[设计 9a](9a-risk.md)。取舍在 [ADR-0077](../adr/0077-risk-event-features-and-replay.md)、[ADR-0078](../adr/0078-risk-verify-token.md)。
+状态：**已确认**（2026-12-21 写的；2026-12-22 主人对第 8 节的六件事答“都按建议”；动集群的三项各自在计划文件里登记）。前一段是[设计 9a](9a-risk.md)。取舍在 [ADR-0077](../adr/0077-risk-event-features-and-replay.md)、[ADR-0078](../adr/0078-risk-verify-token.md)。
 
 ## 1. 先说结论
 
@@ -126,7 +126,7 @@ risk replay -file new.json -since 24h [-scene pay] [-attack-users 9000000000-900
 - gateway：`POST /api/v1/risk/verify`、请求头 `X-Risk-Token`（先改 OpenAPI）。
 - `test/k6/attack-*.js`；`rules/default.json` 加事件喂的计数和对应的规则（先放观察模式）。
 
-## 8. 要主人定的六件事（都有建议）
+## 8. 要主人定的六件事（2026-12-22 都按建议定了）
 
 1. **事件喂的计数只能数不同的编号**（不做“处理过了”的标记，数不了金额）。建议：同意。
 2. **桶号按事件发生的时间算**，出了窗口的事件跳过。建议：同意。

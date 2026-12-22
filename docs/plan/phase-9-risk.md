@@ -152,7 +152,42 @@
     - 攻击的请求少了 61 条（k6 发了 4031 次，留痕里 3970）：通过的留痕允许丢（设计 9a 第 7 节），压力下确实丢了一些。
   - **第一轮白跑了，查出攻击脚本的一个缺陷**：`lib/api.js` 给 k6 的 `responseCallback` 传了普通函数，k6 只收 `http.expectedStatuses()` 的返回值，每个请求在发出去之前就失败（`unsupported responseCallback`，记成 `CONN_ERROR`）。`k6 inspect` 查不出来。改成按状态码声明；代价是 503 分不出原因码，`RISK_UNAVAILABLE` 的 503 也进 `http_req_failed`。`scripts/k6-local.sh` 补了传 `ATTACKERS` 等四个变量。
   - **本机留下的**：`inventory_db` 里 1001、1002 的库存改成了 1000 万（`stocked` 一起改的）；券模板 4、批次 9；`risk_db` 的规则集第 2 版；这一轮的订单和留痕。服务停了。
-- [ ] 部署到集群：values、网格的路由和访问控制、`redis-risk`、告警和看板、runbook；留痕的表保留多久（动集群之前单独登记、单独问）
+- [x] 部署到集群：values、网格的路由和访问控制、`redis-risk`、告警和看板、runbook（2026-12-22 登记、当天做完；主人说“现在可以操作集群了”；清单是两个 Sonnet 子 Agent 写的，主会话验收和部署）
+  - **清单**（都入库，照 coupon 的 `d3dcf6e` 和 location 的 `14f3722`）：
+    - `deploy/cluster/services/risk.yaml`：两个副本，HTTP 8091、gRPC 9089，`risk_db` 在 `mysql-main` 上，Redis 指向 `redis-risk`，Kafka；`e2e/risk.yaml`、`loadtest-empty/risk.yaml`。
+    - `deploy/cluster/redis/redis-risk.yaml`：单个 Deployment 加 Service（照 `redis-geo`），不持久化、`noeviction`、256 MiB。**不做高可用**：它丢了就是计数从零攒起、名单的布隆过滤器重建，决策按“计数不可用”降级（设计 9a 第 6 节）；故障实验里正好要验证这一条。`middleware.sh` 加 `redis-risk` 一步，`redis-exporter` 加一个目标。
+    - `deploy/cluster/mesh/risk.yaml`：只有 gateway 到 risk 一条路由，**0.1 秒、不重试**（等于 gateway 进程里的跳时限减 `SidecarMargin`，和本机边车的 `to_risk` 一个数）；并发上限 1024（9a 的 CI 上查到 128 不够）；连续 5 次失败摘除。`mesh/security/policies.yaml` 加 `risk-callers`，只放行 gateway。`TestHopTimeoutMatchesMesh` 的清单加 risk。
+    - `mysql-main.yaml` 的 `databases` 加 `risk_db`；gateway 的 values 加 `RISK_ADDR: risk:9089`（`RISK_FAIL_POLICY` 不写，用默认的预案）。
+    - 密钥：`services.sh` 里加一步，集群里没有 Secret `risk-verify` 时用 `openssl rand -hex 32` 生成一个直接建进去（不落盘、不入库）；已经有就不动。risk 的 values 用 `secretEnv` 引它。轮换的办法写进 runbook。
+    - 规则集：集群上发布用 `kubectl exec -i deploy/risk -- risk rules publish -file /dev/stdin`，包成 `scripts/cluster/risk.sh`（`rules-publish`、`rules-check`、`replay`）。risk 起来时库里没有规则集，这时 `Decide` 答 `RISK_UNAVAILABLE`，gateway 按预案走，所以**次序是先起 risk、发布规则集、再滚 gateway**。
+    - 监控：`ConsumerNotConsuming` 的清单加 `risk.decisions`、`risk.features`；`ServiceMetricsMissing` 加 risk；风控自己的告警（风控不可用的比例、降级的比例、规则集加载失败、留痕丢弃、事件特征落后）和规则的单元测试；看板 `dashboards/risk.json`；runbook。
+  - **次序**（每一步核对了再做下一步）：
+    1. 只读地看：集群现在的镜像 tag、在响的告警、探针。
+    2. `mysql-main` 的 release 升级一次建 `risk_db`（升级前用 `helm template` 和 `helm get manifest` 比，确认 StatefulSet 不变、不会滚动）。
+    3. `redis-risk` 下发，等就绪。
+    4. 构建并推镜像：risk、gateway（带 `GO_TAGS=faults`，和集群上现在的做法一样）。
+    5. 建 Secret，`services.sh deploy risk`，核对两个副本就绪、迁移跑了、两个消费组在消费。
+    6. 发布默认规则集，核对 risk 的日志里加载到了。
+    7. `services.sh deploy gateway`（带 `RISK_ADDR`）。核对：探针的下单没有中断；从入口走一遍“下单通过”“黑名单拒绝”“要求验证、换凭证、带凭证通过”；留痕落库。
+    8. 告警规则、看板下发；`make rules-test`。
+  - **回退**：gateway 的 values 里删掉 `RISK_ADDR` 再滚动（风控整个关掉，主链路回到没有风控的样子），或者 gateway 的开关 `risk` 关掉（不用滚动）。risk 的 release、`risk_db`、`redis-risk` 留着无害。
+  - **知道的风险**：默认规则集里“每分钟超过 20 单拒绝”是生效的，以后的压测如果少数用户下单很密会被它拦（本机那一轮就是这样）；压测前要么换规则集、要么关开关 `risk`，写进压测的做法里。
+  - **做了的结果**（2026-12-22 07:50 到 08:10 UTC）：
+    - `mysql-main` 升级前比过渲染结果：只有备份的 CronJob 里库名清单多一个 `risk_db`，StatefulSet 没有变，两个 Pod 没有重启。`risk_db` 和授权都在。
+    - `redis-risk` 在 `k3s-server` 上，内存上限 384 MiB（`maxmemory` 256 MiB）。
+    - 镜像 `e50dbfc-p4`（risk、gateway，带 `GO_TAGS=faults`）。risk 两个副本就绪，迁移建了六张表；Secret `risk-verify` 是脚本生成的（08:01 UTC）。
+    - 规则集发布成第 1 版（`scripts/cluster/risk.sh rules-publish`，经标准输入送进 Pod）。发布之前 risk 的日志里是预期的两种：`engine: no active rule set` 和 `feature: no rule set loaded yet`（消费者等着、不提交位点）；发布后约 10 秒内 `rule set switched`，两种都停了。
+    - gateway 滚动用了约 20 秒，探针前后每分钟都是 60 个周期全成功。
+    - **从入口走的一遍**（用户 88000202，SKU 9001，两秒一次，躲开按用户的限流）：下单第 21 次起 403 `RISK_REJECTED`；对同一笔订单支付第 21 次起 403 `RISK_VERIFY_REQUIRED`；`/api/v1/risk/verify` 答错 403、答对拿到凭证；带凭证支付 202；同一个凭证再用 403。留痕落了库（`risk_db.decision`：下单通过 176、拒绝 3，支付通过 163、要求验证 4）。
+    - 指标都到了 Prometheus（`risk_*` 十九个、`gateway_risk_checks_total`）；看板 `Oppenheimer / risk 风控`、`redis-exporter` 的 `redis-risk` 目标下发了。告警规则等历史事件的积压清完（08:17 UTC）才下发（08:22 UTC），免得 `RiskConsumerBehind`、`RiskFeatureLagging` 一上来就响；下发后十条都是 inactive，在响的只有 Watchdog。
+  - **部署时碰到的三件事**：
+    - **新的消费组从最早的位置读起**：`risk.features` 第一次起来时两个 topic 上有约 107 万条历史事件，全部解码、因为早于窗口被跳过。消化的速度每个分区约每秒 1100 条，Redis 和 risk 的 CPU 都是闲的（Redis 每秒 24 个命令，risk 25m），也就是说**上限在消费者的拉取和暂停恢复上，不在处理上**。压测时 `order.events` 的产生速度会不会超过它，要量。
+    - **按用户的限流排在风控前面**：连着发 23 单，第 12 单起是 429，根本到不了风控。风控的“每分钟超过 20 单”只有在请求慢到躲得开限流（突发 11、之后按速率）时才轮得到它。两层的阈值应该一起看。
+    - **chart 改了一处**：`secretEnv` 原来只能引固定的那个 Secret，加了可选的 `secret` 字段（不写就是原来的行为）。验证密钥不能放进 `oppenheimer-mysql`：那个 Secret 每次部署整份覆盖。
+  - **告警**（十条，阈值都是先定的、没有压测依据；`make rules-test` 过）：`RiskUnavailable`（gateway 按预案走的比例超过 5%，3 分钟，critical）、`RiskRuleSetNotLoaded`（critical）、`RiskDecisionsDegraded`、`RiskRuleSetRejected`、`RiskListSyncStale`、`RiskBlockRateHigh`（拦的比例超过 50%，10 分钟）、`RiskBlockedTrailLost`、`RiskTrailDropping`、`RiskFeatureLagging`、`RiskConsumerBehind`。`BreakerOpen` 已经覆盖风控的两个熔断器。runbook 三篇：`risk-unavailable.md`、`risk-rules.md`（含密钥轮换的三步）、`risk-trail-and-features.md`。
+  - **缺的指标**（子 Agent 查出来的，没有补）：没有规则集版本号的指标，也没有规则集轮询失败的计数。所以“各副本是不是同一个版本”“规则集多久没更新”现在只能看日志。
+  - **回退没有演练过。**
+  - **这次不做**：留痕的表的清理（没有代码；先记行数增长，压测之后按量定保留多久）；`recon` 不带风控。
 - [ ] 延迟预算：集群上压测，风控决策 P99 < 20ms
 - [ ] 故障实验：风控不可用、`redis-risk` 不可用、风控变慢，验证两层降级
 

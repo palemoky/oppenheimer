@@ -4,6 +4,23 @@
 
 ## 按时间的断点
 
+### 2026-12-21 约 12:15 UTC 写的（9b 本机的四项写完，PR #54 开着）
+
+**写于 2026-12-21 约 12:15 UTC。**PR #53（9a）合并了，`main` 在 `182b7e9`。分支 `phase-9b-risk`，**9b 本机的四项写完了，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着**（`764f336` 的 CI 41 个检查全过；之后又推了攻击脚本的修复和这一轮的记录）。集群没有动过。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
+
+- **9b 细化了**：[设计 9b](design/9b-risk.md)，[ADR-0077](adr/0077-risk-event-features-and-replay.md)（事件特征和回放）、[ADR-0078](adr/0078-risk-verify-token.md)（验证凭证），都是“提议”。**设计第 8 节有六件事等主人定**，代码是按建议写的。
+- **本机的四项做完了**（每一项做了什么、和设计不一样的地方在[计划文件](plan/phase-9-risk.md) 9b 各项下面）：
+  - **实时特征**：risk 多一个消费组 `risk.features`，读 `order.events`、`payment.events`，写进和决策同一套滑动窗口。规则集的计数多一种来源 `events`，只能是按用户数不同的订单号或支付单号（重复投递不多数）。
+  - **离线回放**：`risk replay -file <规则集> -since 24h [-attack-users 号段]`，用留痕里的特征给新规则求值，报命中、决策的变化、拦截率和误杀率。只读。
+  - **验证凭证**：`POST /api/v1/risk/verify` 换凭证，请求头 `X-Risk-Token` 带着重来；一次性的 HMAC 签名凭证，绑定用户和场景，5 分钟。密钥在 `RISK_VERIFY_KEYS`（没配就是功能关着；本机脚本每次启动随机生成）。
+  - **攻击脚本**：`test/k6/attack-order.js`、`attack-claim.js`、`attack-pay.js`，`scripts/k6-local.sh` 能跑。
+- **本机跑了一轮攻击流量加回放**（主人同意的）：攻击的用户拦到 98.4%，正常的用户误杀 0.27%（按请求算是 62.7% 和 6.2%，口径差一个数量级）。两条事件喂的规则能工作，但照现在的阈值生效会把正常请求的误杀抬到 15%。数字和读法在[计划文件](plan/phase-9-risk.md)“本机跑一轮攻击流量加回放”那一项。
+  - 默认规则集（`services/risk/rules/default.json`）多了两个事件喂的计数和两条观察模式的规则。已经发布过规则集的本机库不会自动换成它。
+- **检查的结果**（各一遍）：全仓库 `make lint` 0 条、`make test`、`make test-faults`、`make e2e`（60 个用例）全过。
+- **动集群的三项没有登记、没有做**：部署、压测、故障实验。部署时要定的事在设计 9b 第 6 节。
+- **本机**：compose 起着（`make up` 的全部），服务都停了。`inventory_db` 里 1001、1002 的库存是 1000 万（这一轮改的），`risk_db` 的规则集是第 2 版。`mysql` 上还留着 51 个以前超时没清的 `test_*` 库（没有删，删之前问主人）。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。
+
 ### 2026-12-21 约 10:35 UTC 写的（9a 写完，PR #53 开着）
 
 **写于 2026-12-21 约 10:35 UTC。**分支 `phase-9a-risk`，提交、推送了，**PR #53 开着**（主人说的）。集群没有动过。更早的断点在 [progress/phase-8.md](progress/phase-8.md) 最上面。
@@ -30,3 +47,4 @@
 - 2026-12-21：[设计 9a](../design/9a-risk.md) 第 11 节的八件事都按建议；9a 提交、开 PR。
 - 2026-12-21：名单确认不了时，只把 IP 维度的黑名单改成按没命中算，用户、设备、地址不动（[ADR-0076](../adr/0076-risk-lists-and-windows.md) 第 5 条）。
 - 2026-12-21：合并 PR #53，之后做 9b。
+- 2026-12-22：设计 9b 第 8 节的六件事都按建议；现在可以操作集群了，阶段 8 已经完成。
