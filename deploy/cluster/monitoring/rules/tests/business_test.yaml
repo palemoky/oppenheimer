@@ -9,6 +9,8 @@
 #   u-w  限流的退回按比例：过载时零星的超时不响、Redis 不在时探针的流量也响、流量太小时不响
 #   z1-z2 库存增量积压：两个副本报的是同一张表，取最大值不求和；别的命名空间不算
 #   y1-y4 受理比例对比一小时前：一小时前没有流量（序列在但不涨、序列不存在）时退回绝对门槛，照样响；现在正常时不响
+#   r1-r11 风控（阶段 9）：预案生效的比例（含流量太小不响）、降级的比例、没有规则集、规则集被拒、名单同步落后、
+#          拦截率、被拦的留痕丢失、通过的留痕丢弃的比例、事件特征落后、消费组积压；q3 风控的消费组位点不动；p 补了 risk 的指标消失
 # 断言都用 ALERTS：exp_alerts 要逐字对注解，注解改一个字就得改测试。
 rule_files:
   - ../business.yaml
@@ -500,6 +502,8 @@ tests:
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="location"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"}'
+        values: '50x60'
+      - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="risk"}'
         values: '50x60'
       - series: 'go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="payment"}'
         values: '50x10 stale'
@@ -1441,3 +1445,310 @@ tests:
           - labels: '{}'
             value: 1
 
+  # q3. 风控的两个消费组：features 有积压、位点不动（响）；decisions 没有积压（不响）。
+  - name: q3_consumer_not_consuming_risk
+    interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="risk.features",topic="order.events",partition="0"}'
+        values: '0x10 50+30x70'
+      - series: 'kafka_consumergroup_current_offset{consumergroup="risk.features",topic="order.events",partition="0"}'
+        values: '0+30x10 300x70'
+      - series: 'kafka_consumergroup_lag{consumergroup="risk.decisions",topic="risk.decisions",partition="0"}'
+        values: '0x80'
+      - series: 'kafka_consumergroup_current_offset{consumergroup="risk.decisions",topic="risk.decisions",partition="0"}'
+        values: '0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ConsumerNotConsuming",alertstate="firing"})
+        eval_time: 10m
+        exp_samples: []
+      - expr: count by (consumergroup) (ALERTS{alertname="ConsumerNotConsuming",alertstate="firing"})
+        eval_time: 30m
+        exp_samples:
+          - labels: '{consumergroup="risk.features"}'
+            value: 1
+
+  # r1. gateway 调风控失败的比例。order_submit：失败 0.2 次/秒、通过 1 次/秒（占 17%），t=5m 起，响；
+  #     coupon_claim：失败 3%，不响；pay：比例很高但流量只有 0.03 次/秒（低于下限 0.1），不响；
+  #     开关关着的（off）不进分母。风控的预案生效在 critical。
+  - name: r1_risk_unavailable
+    interval: 30s
+    input_series:
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="order_submit",outcome="pass"}'
+        values: '0+30x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="order_submit",outcome="fail_open"}'
+        values: '0x10 0+6x70'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="order_submit",outcome="off"}'
+        values: '0+500x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="coupon_claim",outcome="pass"}'
+        values: '0+30x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="coupon_claim",outcome="fail_closed"}'
+        values: '0+1x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="pay",outcome="pass"}'
+        values: '0+0x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="pay",outcome="fail_open"}'
+        values: '0+1x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskUnavailable",alertstate="firing"})
+        eval_time: 6m
+        exp_samples: []
+      - expr: count by (scene,severity) (ALERTS{alertname="RiskUnavailable",alertstate="firing"})
+        eval_time: 14m
+        exp_samples:
+          - labels: '{scene="order_submit",severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertname="RiskUnavailable",alertstate="firing"})
+        eval_time: 39m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # r2. 带降级标记的决策占 40%（redis-risk 不可用），t=5m 起：响。unavailable 的决策（没有规则集）不算在里面。
+  - name: r2_risk_decisions_degraded_fires
+    interval: 30s
+    input_series:
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="false"}'
+        values: '0+30x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="true"}'
+        values: '0x10 0+20x70'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskDecisionsDegraded",alertstate="firing"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="RiskDecisionsDegraded",alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # r2b. 降级的只占 3%，另有大量 unavailable（带 degraded=true，归 RiskRuleSetNotLoaded）：不响。
+  - name: r2b_risk_decisions_degraded_quiet
+    interval: 30s
+    input_series:
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="false"}'
+        values: '0+30x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="true"}'
+        values: '0+1x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="unknown",decision="unavailable",degraded="true"}'
+        values: '0+100x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskDecisionsDegraded",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r3. 没有规则集：unavailable 的计数 t=5m 第一次出现（值 3），2 分钟后（t=7m）响，t=10m（窗口过去）自己恢复。
+  - name: r3_risk_rule_set_not_loaded
+    interval: 30s
+    input_series:
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="unknown",decision="unavailable",degraded="true"}'
+        values: '_x10 3x70'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="false"}'
+        values: '0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskRuleSetNotLoaded",alertstate="firing"})
+        eval_time: 6m
+        exp_samples: []
+      - expr: count by (severity) (ALERTS{alertname="RiskRuleSetNotLoaded",alertstate="firing"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{severity="critical"}'
+            value: 1
+      - expr: count(ALERTS{alertname="RiskRuleSetNotLoaded",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r3b. 只有正常的决策：不响。
+  - name: r3b_risk_rule_set_loaded_quiet
+    interval: 30s
+    input_series:
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="false"}'
+        values: '0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskRuleSetNotLoaded",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r4. 规则集被拒：计数 t=5m 第一次出现，没有 for，马上响；10 分钟后恢复。
+  - name: r4_risk_rule_set_rejected
+    interval: 30s
+    input_series:
+      - series: 'risk_rule_set_rejections_total{k8s_namespace_name="oppenheimer",service_name="risk",k8s_pod_name="risk-a"}'
+        values: '_x10 1x70'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskRuleSetRejected",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="RiskRuleSetRejected",alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="RiskRuleSetRejected",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r4b. 很久以前拒绝过一次、之后没有变化：窗口过去之后不响。
+  - name: r4b_risk_rule_set_rejected_old
+    interval: 30s
+    input_series:
+      - series: 'risk_rule_set_rejections_total{k8s_namespace_name="oppenheimer",service_name="risk",k8s_pod_name="risk-a"}'
+        values: '1x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskRuleSetRejected",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r5. 名单同步：risk-b 的“离上一次成功同步”一直涨（每 30 秒加 30 秒），risk-a 每次都很新：只报 risk-b。
+  - name: r5_risk_list_sync_stale
+    interval: 30s
+    input_series:
+      - series: 'risk_list_sync_age_ms{k8s_namespace_name="oppenheimer",service_name="risk",k8s_pod_name="risk-a"}'
+        values: '800x80'
+      - series: 'risk_list_sync_age_ms{k8s_namespace_name="oppenheimer",service_name="risk",k8s_pod_name="risk-b"}'
+        values: '0+30000x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskListSyncStale",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (k8s_pod_name) (ALERTS{alertname="RiskListSyncStale",alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{k8s_pod_name="risk-b"}'
+            value: 1
+
+  # r6. 拦截率：coupon_claim 拒绝加要求验证占 75%、总共 1.3 次/秒，响；order_submit 只有 5%，不响；
+  #     pay 全拦但流量只有 0.03 次/秒，不响。
+  - name: r6_risk_block_rate_high
+    interval: 30s
+    input_series:
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="coupon_claim",decision="reject",degraded="false"}'
+        values: '0+30x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="coupon_claim",decision="verify",degraded="false"}'
+        values: '0+10x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="coupon_claim",decision="pass",degraded="false"}'
+        values: '0+13x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="pass",degraded="false"}'
+        values: '0+60x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="order_submit",decision="reject",degraded="false"}'
+        values: '0+3x80'
+      - series: 'risk_decisions_total{k8s_namespace_name="oppenheimer",service_name="risk",scene="pay",decision="reject",degraded="false"}'
+        values: '0+1x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskBlockRateHigh",alertstate="firing"})
+        eval_time: 9m
+        exp_samples: []
+      - expr: count by (scene) (ALERTS{alertname="RiskBlockRateHigh",alertstate="firing"})
+        eval_time: 16m
+        exp_samples:
+          - labels: '{scene="coupon_claim"}'
+            value: 1
+
+  # r7. 被拦的决策的留痕只进了日志（logged）：第一次出现时响，没有 for；之后恢复。只有 sent 的不响。
+  - name: r7_risk_blocked_trail_lost
+    interval: 30s
+    input_series:
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="logged"}'
+        values: '_x10 2x70'
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="sent"}'
+        values: '0+100x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskBlockedTrailLost",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="RiskBlockedTrailLost",alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="RiskBlockedTrailLost",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r8. 通过的留痕丢弃的比例：丢 1 次/秒、发 3.3 次/秒（23%），t=5m 起：响。
+  - name: r8_risk_trail_dropping_fires
+    interval: 30s
+    input_series:
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="sent"}'
+        values: '0+100x80'
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="dropped_full"}'
+        values: '0x10 0+30x70'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskTrailDropping",alertstate="firing"})
+        eval_time: 12m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="RiskTrailDropping",alertstate="firing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # r8b. 丢弃只占 1%，e2e 命名空间里丢得多但不算：不响。
+  - name: r8b_risk_trail_dropping_quiet
+    interval: 30s
+    input_series:
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="sent"}'
+        values: '0+100x80'
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer",service_name="risk",outcome="dropped_full"}'
+        values: '0+1x80'
+      - series: 'risk_trail_records_total{k8s_namespace_name="oppenheimer-e2e",service_name="risk",outcome="dropped_full"}'
+        values: '0+1000x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskTrailDropping",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r9. 事件特征的延迟 p99：全部观测都在 60 到 300 秒的桶里（p99 约 300 秒），响。
+  - name: r9_risk_feature_lagging
+    interval: 30s
+    input_series:
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="1"}'
+        values: '0+0x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="60"}'
+        values: '0+0x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="300"}'
+        values: '0+30x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="+Inf"}'
+        values: '0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskFeatureLagging",alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
+      - expr: count(ALERTS{alertname="RiskFeatureLagging",alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+
+  # r9b. 全部观测都在 1 秒的桶里：不响。
+  - name: r9b_risk_feature_healthy
+    interval: 30s
+    input_series:
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="1"}'
+        values: '0+30x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="60"}'
+        values: '0+30x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="300"}'
+        values: '0+30x80'
+      - series: 'risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer",service_name="risk",le="+Inf"}'
+        values: '0+30x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskFeatureLagging",alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+
+  # r10. risk.features 积压 6000 持续 5 分钟：响；risk.decisions 积压 20000（低于它的 50000）：不响。
+  - name: r10_risk_consumer_behind
+    interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="risk.features",topic="order.events",partition="0"}'
+        values: '20x4 6000x76'
+      - series: 'kafka_consumergroup_lag{consumergroup="risk.decisions",topic="risk.decisions",partition="0"}'
+        values: '20000x80'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskConsumerBehind",alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (consumergroup) (ALERTS{alertname="RiskConsumerBehind",alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{consumergroup="risk.features"}'
+            value: 1

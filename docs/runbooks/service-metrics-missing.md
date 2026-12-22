@@ -6,7 +6,7 @@
 
 ## 这条告警在说什么
 
-指标是服务自己用 OTLP 推给 Collector 的，没有 `up` 这个序列（ADR-0030）。服务挂了、推不出去时，序列停在最后一个值上然后消失，上面所有按指标算的规则（SLO、业务告警）都没有值、都不响。所以这条每个服务挑一个只要进程活着就一定在报的运行时指标 `go_goroutine_count`，按清单显式地查：`gateway`、`order`、`inventory`、`payment`、`orderindex`、`cdc`，任何一个 `absent(...)` 就报，持续 5 分钟。加上序列过期的 5 分钟，所以通知里写“10 分钟没有报任何指标”。
+指标是服务自己用 OTLP 推给 Collector 的，没有 `up` 这个序列（ADR-0030）。服务挂了、推不出去时，序列停在最后一个值上然后消失，上面所有按指标算的规则（SLO、业务告警）都没有值、都不响。所以这条每个服务挑一个只要进程活着就一定在报的运行时指标 `go_goroutine_count`，按清单显式地查：`gateway`、`order`、`inventory`、`payment`、`orderindex`、`coupon`、`location`、`cdc`、`risk`，任何一个 `absent(...)` 就报，持续 5 分钟。加上序列过期的 5 分钟，所以通知里写“10 分钟没有报任何指标”。
 
 清单是写死的：加服务时规则要跟着加。它**不覆盖**探针（`ProbeNoData` 管）和 `recon-totals`（`PaymentTotalsCheckStalled` 管）。
 

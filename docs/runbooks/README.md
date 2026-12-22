@@ -100,6 +100,9 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [breaker.md](breaker.md) | `BreakerOpen`、`OrderLandingBreakerOpen` |
 | [coupon-expire.md](coupon-expire.md) | `CouponExpireStalled`、`CouponExpireFailing`、`CouponExpireShardIdle` |
 | [coupon-claim-gate.md](coupon-claim-gate.md) | `CouponClaimLost`、`CouponLandingSlow`、`CouponGateHoldsStuck` |
+| [risk-unavailable.md](risk-unavailable.md) | `RiskUnavailable`、`RiskDecisionsDegraded` |
+| [risk-rules.md](risk-rules.md) | `RiskRuleSetNotLoaded`、`RiskRuleSetRejected`、`RiskBlockRateHigh`、`RiskListSyncStale` |
+| [risk-trail-and-features.md](risk-trail-and-features.md) | `RiskBlockedTrailLost`、`RiskTrailDropping`、`RiskFeatureLagging`、`RiskConsumerBehind` |
 | [degrade.md](degrade.md) | `DegradeSwitchLeftOff` |
 | [ratelimit-fallback.md](ratelimit-fallback.md) | `RateLimitFallingBack` |
 | [order-read-busy.md](order-read-busy.md) | `OrderReadBulkheadRejecting` |
