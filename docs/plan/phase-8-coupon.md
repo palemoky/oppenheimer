@@ -199,7 +199,7 @@
       - CI（PR #38）：order 的测试 job 5 分 23 秒（加退款之前 4 分 16 秒）。
       - 没有验证的：没支付的订单来退（e2e 里有）；滚动途中新旧版本并存时的退款（gateway 最后上，那段时间没有入口）；整单退完时券已过期的情况在集群上没有走（单测里有）；退款的吞吐。
       - 留在库里的：88000003 一笔已支付、已退完的订单，两张退款单，`coupon_refund` 四行；它的三张券都可用（两张平台券 12-20 13:20 UTC 过期）。
-- [x] 券过期处理：批量过期任务、到期提醒（2026-12-20 部署到集群后做完；一条真的提醒发到 `coupon.events` 还没有见到，12-21 10:24 UTC 之后看）
+- [x] 券过期处理：批量过期任务、到期提醒（2026-12-20 部署到集群后做完；一条真的提醒 12-21 10:23:57 UTC 发到了 `coupon.events`，见下面“一条真的提醒发出去了”）
   - 设计经主人确认（2026-12-20，[设计 8b（三）](../design/8b-coupon-expiry.md)第 8 节六件事都按建议），取舍在 [ADR-0069](../adr/0069-coupon-expiry-lazy-check-plus-sweeper.md)。
   - [x] proto：`event.v1` 的 `CouponEvent`、`CouponsExpiringSoon`；`api/eventx` 的 `TopicCouponEvents`、`UserKey`、编解码（2026-12-20）
   - [x] 本机实现（2026-12-20，`phase-8b-expiry`，PR #39）
@@ -235,7 +235,8 @@
         - 短命的那张 09:23:43 领到，`remind_at` 是空的；09:26:08 到期，09:26:25 的那一轮把它改成 `EXPIRED`（日志 `coupons expired`，`expired` 1、延迟 17.6 秒），多一条过期流水，“我的券”里是 `expired`。
         - 手工 `kubectl exec ... /app/coupon expire` 跑得通，打出 `{"expired":0}`。
         - 49 小时的那张 `remind_at` 是 12-21 10:23:38 UTC（到期前 24 小时），“我的券”里是 `available`。`outbox` 现在是空的。
-      - 没有验证的：一条真的提醒从 `outbox` 发到 `coupon.events`（要等 12-21 10:24 UTC 之后那一轮）；`skipped` 的轮；两条新告警真的响；滚动途中新旧版本并存时的领券（那 20 秒里没有领券的请求）。
+      - **一条真的提醒发出去了**（12-21 10:33 UTC 只读核对的，这时 coupon 是 `ddbf7b1-p4`）：`coupon_reminders_total` 从没有变成 1（3 小时的 `increase` 是 1）；`coupon_db_1.outbox` 的第 1 行，topic `coupon.events`、键 `88000003`，`created_at` 10:23:57.106、`published_at` 10:23:57.157（中继 51 毫秒）；`coupon.events` 分区 2 位点 0 有这一条，时间 10:23:57.113，带 `event-id: coupon-1:1` 和 `traceparent`，内容是 `expiring_soon`（消息体里是第 10 号字段）。没有消费者读它，只看到“发出去了”。
+      - 没有验证的：`skipped` 的轮；两条新告警真的响；滚动途中新旧版本并存时的领券（那 20 秒里没有领券的请求）。
       - 留在库里的：模板 5、7 和批次 5、7；88000003 多两张券（一张 `EXPIRED`，一张可用、12-22 10:23 UTC 到期）。
 - [ ] 用户券表的分片方案
   - 设计初稿 2026-12-20 写了（[设计 8b（四）](../design/8b-coupon-sharding.md)），主人 12-20 确认第 10 节的七件事都按建议，取舍在 [ADR-0070](../adr/0070-coupon-sharding-batch-quota-per-slot.md)。
@@ -586,6 +587,7 @@
         - 回收任务每分钟看一遍：领取结束超过 1 小时的批次调 `Unload`。指标 `coupon.gate.unloaded`。卸掉之所以安全：领取结束之后受理不再对这个批次调 `Hold`，只答重放。
         - 测试：`TestUnload`（`pkg/stockgate`）、`TestGatedMemoryWatermark`（到水位拒绝且什么都不写、已放行的照常落库、采样过期后照常受理、降下来恢复）、`TestGatedReaperUnloadsEndedBatches`（没结束的、没过等待期的、有占用的都不动；卸掉之后重放照旧、新请求是“不在领取时间”、另一个批次的每人已领数不受影响）。
         - **还要看的（12-22）**：闸门里现在登记着的只有批次 43、45。43 的领取到 12-22 04:21:57 UTC 结束，约 05:22 被卸；45 到 06:39:02 结束，约 07:39 被卸。那之后 `coupon:gate:skus` 应当是空的，两个 `bought` 的 hash（93 MiB）没有了，`coupon_gate_unloaded_total` 是 2（这个计数器第一次加之前在 Prometheus 里查不到，是正常的）。上线时闸门的内存是 514 MiB（66.9%），离 70% 的水位只差 3 个点：**幂等键过期之前 gated 的批次很可能一打就被水位拒掉**，这正是它该做的。
+        - **12-22 核对了，两个批次都卸掉了**（07:46 UTC，只读）：coupon 的日志里两条 `batch unloaded from the coupon gate`，批次 43 在 05:22:15、批次 45 在 07:39:16，都是领取结束后 1 小时零十几秒；`coupon:gate:skus` 空了，两个 `bought` 的 hash 都没有了，`coupon_gate_unloaded_total` 是 2。闸门的内存 137 MiB（17.8%），库里剩 7738 个键，回到了压测之前的底数（130 MiB）；比估的 31% 低，是因为幂等键和 hash 一起没了（31% 只算了幂等键过期）。中途 06:51 时是 390 MiB（50.7%）：批次 43 卸了，批次 45 的 117 万个字段和幂等键还在。这 4 小时里 coupon 两个副本没有 WARN、ERROR，在响的只有 Watchdog。**没有验证的**：水位真的拒绝（`coupon_claim_gate_full_total` 没有出现过，内存没有到过 70%）；有占用时不卸（只有单元测试）。
   - [x] 同样的轮次压 `gated` 的批次，和第一版比；故障实验并进上一项一起细化
 
 ## 验收标准

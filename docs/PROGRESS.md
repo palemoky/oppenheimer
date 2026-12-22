@@ -13,7 +13,7 @@
 
 | | |
 |---|---|
-| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，PR #54 开着**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）的任务都勾了，剩 12-22 的一次核对（见“下一步”第 2 条） |
+| 阶段 | **9（风控）。9a 做完、合并了**（PR #53，[设计 9a](design/9a-risk.md)）。**9b 本机的四项写完了，PR #54 开着**（[设计 9b](design/9b-risk.md) **等主人确认**，[计划](plan/phase-9-risk.md)，ADR-0077、0078 是“提议”）；动集群的三项（部署、压测、故障实验）没有登记。阶段 8（优惠券）做完了：两个定时检查都核对过（12-22 07:46 UTC，见“下一步”第 2 条） |
 | 分支 | `phase-9b-risk`，[PR #54](https://github.com/palemoky/oppenheimer/pull/54) 开着。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 9b：主人确认设计、合并 PR #54；动集群的三项。8a 剩下的：领券的 Redis 预筛、“下一步”第 4 条的几个小项。阶段 6 的可选项见“下一步”第 6 条 |
@@ -41,7 +41,7 @@
 1. **[设计 9b](design/9b-risk.md) 第 8 节的六件事**（都有建议，代码照建议写的）：事件喂的计数只数不同的编号；桶号按事件时间；凭证是一次性的签名凭证；Redis 不可用时认凭证；“撞库”换成“支付试探”；动集群的三项排在后面。定了之后把两篇 ADR 的状态改掉。
 2. **PR #54 要不要合并。**
 3. 两条事件喂的规则（`order.many_unpaid`、`pay.many_failed`）的阈值要不要调、什么时候从观察改成生效。
-4. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（12-22 之后）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
+4. 阶段 8 留下的：要不要另做一轮量 gated 的批次遇到断库丢多少人（闸门的内存 12-22 降下来了，可以做了）；F2 要不要用强杀再做一次；要不要接着查过载时 coupon 调闸门慢在哪。
 5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
 
 主人已经定了的：
@@ -53,7 +53,7 @@
 ## 下一步
 
 1. **等主人看设计 9b、定“等主人定的”第 1 到 3 条。**之后是动集群的三项：部署（先登记：values、网格的路由和访问控制、`redis-risk`、gateway 到风控的并发上限、`RISK_VERIFY_KEYS` 的 Secret、告警和看板、runbook）、压测、故障实验。**每一项动手前在计划文件里登记具体做法、单独问主人。**
-2. 阶段 8 的两个定时检查（都是只读的）：**12-21 10:24 UTC 之后**看到期提醒：`coupon_reminders_total` 涨了 1、`coupon_db_1.outbox` 里那一行有 `published_at`（用户 88000003 在 slot 3）、`coupon.events` 里有一条它的 `expiring_soon`。**12-22 07:40 UTC 之后**核对卸载和闸门的内存：批次 43、45 被卸，`coupon:gate:skus` 是空的、`coupon_gate_unloaded_total` 是 2，`redis-gate` 降到约 31%（在那之前不要打 gated 的批次）。细节在[阶段 8 计划](plan/phase-8-coupon.md)“还要看的（12-22）”。
+2. 阶段 8 的两个定时检查都做了，没有剩下的：到期提醒 12-21 10:33 UTC 核对过，发出去了；卸载 12-22 07:46 UTC 核对过，批次 43、45 都卸了，`redis-gate` 降到 137 MiB（17.8%），**闸门内存不再挡压测和 gated 的批次**。记录在[阶段 8 计划](plan/phase-8-coupon.md)“12-22 核对了”和“券过期处理”那一项。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 8a 收尾的小项（都不急）：`recon-changes` 换成新镜像；集群上的 e2e（`make cluster-e2e`）带着 coupon 还没有跑过。
 5. 模型分工：风控的决策、降级、规则集的替换由主会话（Fable）写或逐行看；表达式、过滤器、测试、脚本、chart 可以派出去（9a 就是这么分的）。
