@@ -649,6 +649,27 @@ services:
       retries: 30
       start_period: 20s
 
+  # ---------- profile temporal：Temporal 的开发版 server（make temporal-up） ----------
+  # 只给 experiments/remediation 的对比实验用（设计文档 6c 处置审批），业务服务不依赖它，平时 make up 和 CI 不启动。
+  # 这是 CLI 自带的单进程 server（temporal server start-dev）：frontend、history、matching、worker 四个角色
+  # 和 Web UI 都在一个进程里，存储是进程内的 SQLite，不挂卷，容器删除或重建后全部丢失。
+  # 正式部署是四个角色各自的进程加一个外部的数据库（MySQL、Postgres 或 Cassandra），不是这个样子。
+  # 端口只绑 127.0.0.1：gRPC 7233，Web UI 8233。
+  temporal:
+    image: temporalio/temporal:1.11.0
+    profiles: ["temporal"]
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0", "--log-level", "warn"]
+    mem_limit: 512m
+    ports:
+      - 127.0.0.1:${TEMPORAL_PORT:-7233}:7233
+      - 127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8233
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
   # ---------- profile redis-modes：Redis 的 Sentinel 和 Cluster 两种部署（make redis-modes-up） ----------
   # 给 pkg/redisx 和 pkg/ratelimit 的可选集成测试用。Sentinel 和 Cluster 把节点自己的地址告诉客户端，
   # 所以容器在自定义网络里用固定 IP，并让 Redis 通告这个 IP；OrbStack 下宿主机可以直接访问容器 IP。

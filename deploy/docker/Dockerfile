@@ -30,8 +30,10 @@ WORKDIR /src
 # 这些文件很少变，下面这一层就能被缓存：改业务代码不会触发重新下载。
 # 缺哪个文件 go 都会报错（go.work 列出的目录必须存在），所以全部模块（七个服务加 agent）的 go.mod 全部复制，
 # 即便只构建其中一个；代价是任何一个服务加了依赖，所有服务的这一层都会失效。
+# experiments/remediation 是对比实验的模块（设计文档 6c 处置审批），不进任何镜像，但它在 go.work 里，所以也要复制。
 COPY go.work go.work.sum ./
 COPY api/go.mod api/go.sum ./api/
+COPY experiments/remediation/go.mod experiments/remediation/go.sum ./experiments/remediation/
 COPY pkg/go.mod pkg/go.sum ./pkg/
 COPY retrieval/go.mod retrieval/go.sum ./retrieval/
 COPY services/agent/go.mod services/agent/go.sum ./services/agent/
