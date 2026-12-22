@@ -430,3 +430,121 @@ func BenchmarkWindowApply(b *testing.B) {
 		}
 	}
 }
+
+// TestWindowOpAtWritesOldBucket 是事件喂的计数的用法：处理的时候（now）已经比事件发生的时间晚了几分钟，
+// 事件按它发生的时间记进旧桶。读的时候按读的那一刻算窗口：旧桶还在窗口里就数得到，出了窗口就数不到。
+func TestWindowOpAtWritesOldBucket(t *testing.T) {
+	rdb, prefix := testredis.New(t)
+	c := New(rdb, prefix)
+	const w = 10 * time.Minute
+	d := mustSpec(t, "closed_10m", KindDistinct, w, 10)
+	n := mustSpec(t, "count_10m", KindCount, w, 10)
+	width := w / 10
+	happened := t0
+	now := t0.Add(7 * time.Minute) // 消费者落后 7 分钟
+
+	ops := []Op{
+		{Spec: d, Key: "u1", Member: "o1", At: happened},
+		{Spec: n, Key: "u1", Incr: 1, At: happened},
+	}
+	out := make([]int64, len(ops))
+	if err := c.Apply(t.Context(), now, ops, out); err != nil {
+		t.Fatal(err)
+	}
+	if out[0] != 1 || out[1] != 1 {
+		t.Fatalf("write returned %v, want [1 1]", out)
+	}
+
+	// 写进的是事件发生时的那个桶，不是 now 的桶。
+	bucket := happened.UnixMilli() / width.Milliseconds()
+	key := prefix + "closed_10m:{u1}:" + strconv.FormatInt(bucket, 10)
+	if rdb.Exists(t.Context(), key).Val() != 1 {
+		t.Fatalf("key %s for the event's bucket was not written", key)
+	}
+	// 过期时间仍然从 now 起算 W + 2w：旧桶在窗口里的时候键一定还在。
+	if ttl := rdb.PTTL(t.Context(), key).Val(); ttl <= w+width || ttl > w+2*width {
+		t.Fatalf("ttl = %v, want in (%v, %v]", ttl, w+width, w+2*width)
+	}
+
+	read := func(at time.Time) [2]int64 {
+		t.Helper()
+		var out [2]int64
+		if err := c.Apply(t.Context(), at, []Op{{Spec: d, Key: "u1"}, {Spec: n, Key: "u1"}}, out[:]); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// 事件之后 W 之内的任何时刻都数得到（包括 now）。
+	for _, at := range []time.Time{happened, now, happened.Add(w - time.Millisecond)} {
+		if got := read(at); got != [2]int64{1, 1} {
+			t.Fatalf("read at %v: %v, want [1 1]", at.Sub(happened), got)
+		}
+	}
+	// W + w 之后出了窗口。
+	if got := read(happened.Add(w + width)); got != [2]int64{0, 0} {
+		t.Fatalf("read after the window: %v, want [0 0]", got)
+	}
+}
+
+// TestWindowOpAtMixedBatch：一批里各带各的时间，结果和“每个操作按它的时间单独执行”一样，仍然是一次往返。
+func TestWindowOpAtMixedBatch(t *testing.T) {
+	rdb, prefix := testredis.New(t)
+	var trips atomic.Int64
+	rdb.AddHook(countingHook{&trips})
+	batch := New(rdb, prefix+"b:")
+	single := New(rdb, prefix+"s:")
+	now := t0.Add(time.Hour)
+
+	ops := mixedOps(t, "m")
+	for i := range ops {
+		if i%3 != 0 { // 留几个零值，用 now
+			ops[i].At = now.Add(-time.Duration(i) * 37 * time.Second)
+		}
+	}
+	want := make([]int64, len(ops))
+	for i, op := range ops {
+		at := op.At
+		if at.IsZero() {
+			at = now
+		}
+		op.At = time.Time{}
+		want[i] = apply1(t, single, at, op)
+	}
+	trips.Store(0)
+	got := make([]int64, len(ops))
+	if err := batch.Apply(t.Context(), now, ops, got); err != nil {
+		t.Fatal(err)
+	}
+	if n := trips.Load(); n != 1 {
+		t.Fatalf("%d round trips, want 1", n)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("batch %v, sequential %v", got, want)
+	}
+}
+
+// TestWindowOpAtFuture：At 比 now 晚（钟差）时，过期时间把多出来的那段加上。
+func TestWindowOpAtFuture(t *testing.T) {
+	rdb, prefix := testredis.New(t)
+	c := New(rdb, prefix)
+	const w = time.Minute
+	s := mustSpec(t, "future", KindCount, w, 6)
+	width := w / 6
+	ahead := 30 * time.Second
+	apply1(t, c, t0, Op{Spec: s, Key: "k", Incr: 1, At: t0.Add(ahead)})
+	ttl := rdb.PTTL(t.Context(), prefix+"future:{k}").Val()
+	if ttl <= w+width+ahead || ttl > w+2*width+ahead {
+		t.Fatalf("ttl = %v, want in (%v, %v]", ttl, w+width+ahead, w+2*width+ahead)
+	}
+}
+
+func TestWindowOpAtBeforeEpoch(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	t.Cleanup(func() { _ = rdb.Close() })
+	c := New(rdb, "p:")
+	s := mustSpec(t, "a", KindCount, time.Minute, 6)
+	err := c.Apply(t.Context(), t0, []Op{{Spec: s, Key: "k", Incr: 1, At: time.Unix(-1, 0)}}, make([]int64, 1))
+	if err == nil {
+		t.Fatal("want an error for a time before the epoch")
+	}
+}

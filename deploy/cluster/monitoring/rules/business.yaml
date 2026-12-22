@@ -548,9 +548,9 @@ spec:
         # order.close.delay 不看：它的“积压”是还没到期的延迟关单消息，是机制本身。指标来自 Kafka Exporter，按组名限定这一套。
         - alert: ConsumerNotConsuming
           expr: |
-            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|location\\.order-events|orderindex\\.cdc-orders"}) > 0
+            sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|risk\\.decisions|risk\\.features|location\\.order-events|orderindex\\.cdc-orders"}) > 0
             and
-            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|location\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
+            sum by (consumergroup, topic) (delta(kafka_consumergroup_current_offset{consumergroup=~"order\\.order-submit|order\\.payment-events|inventory\\.order-events|payment\\.order-events|coupon\\.order-events|coupon\\.claims|risk\\.decisions|risk\\.features|location\\.order-events|orderindex\\.cdc-orders"}[10m])) == 0
           for: 10m
           labels:
             severity: warning
@@ -852,6 +852,183 @@ spec:
             description: "这一类读的并发到了上限，多出来的直接返回“忙”（429）。说明这类读变慢了（它读的库或缓存慢），名额是在保护下单不被拖累。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/order-read-busy.md
 
+    # ---- 风控（阶段 9，设计 9a 第 6、7、8 节、9b 第 2 节）----
+    # 风控坏了主链路按预案走（下单、支付放行，领券拒绝）：放行的那一半没有人会从用户侧发现，所以最要紧的一条
+    # 是 gateway 一侧量的“预案生效”的比例（RiskUnavailable）。风控自己的指标在它整个不在时没有值，
+    # 那种情况由这一条和 ServiceMetricsMissing 发现。
+    # 下面所有阈值和 for 都是先定的，没有压测依据；9c 压测之后再按实测校准。
+    - name: business.risk
+      rules:
+        # gateway 调风控失败、按预案处理的比例：超时、被边车摘除、风控答 RISK_UNAVAILABLE（没有规则集）都算。
+        # 分子是 fail_open 和 fail_closed，分母是真的去调了的（不含开关关着的 off）。按场景分：领券的预案是拒绝，
+        # 它的失败用户看得见（503），下单和支付的失败是放行，用户看不见。
+        # 5%：正常时是 0（风控不碰库，正常几毫秒，预算 100 毫秒）；连续 5 次超时边车就把风控摘掉，之后接近 100%，
+        # 所以 5% 已经是“不是偶发的超时”。后一半是流量很小时的下限（每秒 0.1 次），免得一次超时算出一成。
+        # for 3 分钟：滚动发布时副本换一轮，gateway 到旧副本的连接会断，短暂失败，不该响。
+        # 级别 critical：下单和支付在放行，风控这一层整个没有了。
+        - alert: RiskUnavailable
+          expr: |
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome=~"fail_open|fail_closed"}[5m]))
+            /
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome!="off"}[5m]))
+            > 0.05
+            and
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome=~"fail_open|fail_closed"}[5m])) > 0.1
+          for: 3m
+          labels:
+            severity: critical
+            service: risk
+          annotations:
+            summary: "场景 {{ $labels.scene }} 有 {{ $value | humanizePercentage }} 的风控检查失败、走了预案"
+            description: "gateway 调不通风控（超时、被边车摘除，或者风控没有规则集）。这个场景的预案是放行（下单、支付）就是在没有风控的情况下放行，是拒绝（领券）就是用户在收 503 RISK_UNAVAILABLE。先分清是 risk 本身、redis-risk 还是网格。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-unavailable.md
+        # 风控能答，但带着降级标记：计数（redis-risk）读不到或熔断，读计数的规则被跳过，只剩名单和不读计数的规则。
+        # 分子不含 unavailable（没有规则集，那种情况 RiskRuleSetNotLoaded 和 RiskUnavailable 管）。
+        # 20%：redis-risk 一坏就是接近 100%，单个请求的计数超时是零星的；先定的。for 5 分钟：计数的熔断器冷却 5 秒，
+        # 抖动时会来回切，5 分钟的持续才算“计数不可用”。
+        - alert: RiskDecisionsDegraded
+          expr: |
+            sum(rate(risk_decisions_total{k8s_namespace_name="oppenheimer",degraded="true",decision!="unavailable"}[5m]))
+            /
+            sum(rate(risk_decisions_total{k8s_namespace_name="oppenheimer",decision!="unavailable"}[5m]))
+            > 0.2
+            and
+            sum(rate(risk_decisions_total{k8s_namespace_name="oppenheimer",degraded="true",decision!="unavailable"}[5m])) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控 {{ $value | humanizePercentage }} 的决策带着降级标记"
+            description: "计数（redis-risk）读不到，或者名单的确认走不通：读计数的规则被跳过，频控没有在起作用，只剩名单和不读计数的规则。决策照常答，不是不可用。看 redis-risk、risk_counters 的熔断器和开关。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-unavailable.md
+        # 风控起来了但一个规则集都没有加载（库里没有生效的版本，或者启动时库不可用、之后一直没读到）：
+        # Decide 对每个请求答 RISK_UNAVAILABLE，gateway 全部走预案。决策计数里 decision="unavailable" 只有这一个来源。
+        # 没有 for 之外的门槛：正常时它一次都不该有。写成两半：计数从无到有的第一次 increase 看不到。
+        - alert: RiskRuleSetNotLoaded
+          expr: |
+            sum(increase(risk_decisions_total{k8s_namespace_name="oppenheimer",decision="unavailable"}[5m])) > 0
+            or
+            sum(risk_decisions_total{k8s_namespace_name="oppenheimer",decision="unavailable"} unless risk_decisions_total{k8s_namespace_name="oppenheimer",decision="unavailable"} offset 5m) > 0
+          for: 2m
+          labels:
+            severity: critical
+            service: risk
+          annotations:
+            summary: "风控没有规则集，所有决策答“不可用”"
+            description: "risk 没有加载到任何规则集（库里没有生效的版本，或者读库一直失败）。gateway 全部走预案。查 risk 的日志（no rule set loaded），用 risk rules show 看生效的版本；刚发布的版本有没有被拒（RiskRuleSetRejected）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-rules.md
+        # 生效的规则集编译不过、副本拒绝切换：继续用旧的。发布工具会先编译，所以平时是 0；
+        # 不是 0 是有人绕过工具改了库，或者求值器升级之后旧版本编译不过。每个坏版本每个副本记一次。
+        - alert: RiskRuleSetRejected
+          expr: |
+            sum(increase(risk_rule_set_rejections_total{k8s_namespace_name="oppenheimer"}[10m])) > 0
+            or
+            sum(risk_rule_set_rejections_total{k8s_namespace_name="oppenheimer"} unless risk_rule_set_rejections_total{k8s_namespace_name="oppenheimer"} offset 10m) > 0
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控的副本拒绝了生效的规则集（编译不过），还在用旧的"
+            description: "生效指针指向的规则集这个副本编译不过，没有切换：规则变更没有生效，各副本也可能不一致。用 risk rules show 看指针，回滚到上一个能用的版本（risk rules activate）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-rules.md
+        # 名单同步落后：离上一次成功同步（增量每秒一次，全量每 5 分钟）过了多久（毫秒）。一直涨说明同步在失败，
+        # 用的是旧名单，新加的黑名单不生效。60 秒是 60 个增量周期；先定的。
+        # 代码里没有“规则集轮询失败”的指标，规则集的失败只能从 RiskRuleSetRejected 和 RiskRuleSetNotLoaded 间接看到。
+        - alert: RiskListSyncStale
+          expr: max by (k8s_pod_name) (risk_list_sync_age_ms{k8s_namespace_name="oppenheimer"}) > 60000
+          for: 5m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控 {{ $labels.k8s_pod_name }} 的名单已经 {{ $value | humanize }} 毫秒没有同步成功"
+            description: "这个副本读不到名单库（risk_db），用的是旧名单：新加的黑名单不生效，移除的白名单还在生效。看 risk_db 的主库和 risk 的日志（list sync）。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-rules.md
+        # 拦截率突变：拒绝加要求验证的比例很高。可能是规则发错了（误杀），也可能是真的被攻击；这条只提醒人去看，不判断是哪一种。
+        # 50%：正常用户被拦是极少数，压测的攻击流量（9b 第 5 节）里被拦的是攻击那一部分；先定的，宁可不响也不要天天响。
+        # 后一半是流量下限（每秒 1 次）。for 10 分钟：攻击和发布的影响都不是几十秒的事。不含 unavailable 和降级前的区别。
+        - alert: RiskBlockRateHigh
+          expr: |
+            sum by (scene) (rate(risk_decisions_total{k8s_namespace_name="oppenheimer",decision=~"reject|verify"}[5m]))
+            /
+            sum by (scene) (rate(risk_decisions_total{k8s_namespace_name="oppenheimer",decision!="unavailable"}[5m]))
+            > 0.5
+            and
+            sum by (scene) (rate(risk_decisions_total{k8s_namespace_name="oppenheimer",decision!="unavailable"}[5m])) > 1
+          for: 10m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "场景 {{ $labels.scene }} 有 {{ $value | humanizePercentage }} 的请求被风控拒绝或要求验证"
+            description: "拦截率很高。刚发布过规则就先怀疑误杀：回滚上一个版本（risk rules activate）；没发布过就看是不是真的被攻击（来源集中在少数用户、设备、地址）。看 risk_rule_hits_total 按规则的命中速率，看哪条规则在拦。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-rules.md
+        # 留痕里被拦的决策（拒绝、要求验证）没能发到 Kafka，只打进了日志：logged。通过的留痕允许丢（队列满、发送失败），
+        # 被拦的不允许，被拦的人会来问“为什么拦我”。平时是 0；写成两半。
+        - alert: RiskBlockedTrailLost
+          expr: |
+            sum(increase(risk_trail_records_total{k8s_namespace_name="oppenheimer",outcome="logged"}[10m])) > 0
+            or
+            sum(risk_trail_records_total{k8s_namespace_name="oppenheimer",outcome="logged"} unless risk_trail_records_total{k8s_namespace_name="oppenheimer",outcome="logged"} offset 10m) > 0
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "有被拦的决策的留痕没有发到 Kafka，只在 risk 的日志里"
+            description: "被拦的决策同步发 risk.decisions、等确认，没发出去就把整条记录打进日志兜底。库里没有这些决策，按决策号查不到，回放也看不到。看 Kafka 是否可用，在日志里按 trail 关键词把这些记录捞出来。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-trail-and-features.md
+        # 通过的留痕丢得多：队列满（dropped_full）或者发送出错（send_error）占全部留痕的比例。
+        # 偶尔丢是设计内的（通过的是绝大多数，丢几条不影响什么）；比例高说明留痕在大面积丢：回放的分母偏小、
+        # 事件特征之外的审计缺一块。5%、持续 10 分钟，先定的。
+        - alert: RiskTrailDropping
+          expr: |
+            sum(rate(risk_trail_records_total{k8s_namespace_name="oppenheimer",outcome=~"dropped_full|send_error"}[5m]))
+            /
+            sum(rate(risk_trail_records_total{k8s_namespace_name="oppenheimer"}[5m]))
+            > 0.05
+            and
+            sum(rate(risk_trail_records_total{k8s_namespace_name="oppenheimer",outcome=~"dropped_full|send_error"}[5m])) > 0.5
+          for: 10m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控的留痕有 {{ $value | humanizePercentage }} 被丢弃或发送失败"
+            description: "队列满了（发得比生产慢），或者发 Kafka 在出错。通过的决策丢留痕不影响结果，但回放的分母和事后的审计会缺。看 Kafka 的生产延迟、risk.decisions 的分区。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-trail-and-features.md
+        # 事件特征落后：事件发生到被风控处理的 p99。特征比事实晚这么多，计数偏少，频控偏松。
+        # 60 秒：窗口最短的是分钟级（见规则集），落后超过一分钟计数已经明显偏少；先定的。
+        # 这个直方图只在有事件被处理时有观测值，消费者完全停了时没有新值，由下面那条按积压看的发现。
+        - alert: RiskFeatureLagging
+          expr: |
+            histogram_quantile(0.99, sum by (le) (rate(risk_feature_delay_seconds_bucket{k8s_namespace_name="oppenheimer"}[5m]))) > 60
+          for: 5m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控的事件特征落后 {{ $value | humanizeDuration }}（p99）"
+            description: "订单和支付事件到计数里要等很久：计数比事实少，依赖这些计数的规则（比如下单失败率、支付失败率）偏松。看 risk.features 消费者的滞后、redis-risk 的写入。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-trail-and-features.md
+        # 风控的两个消费组积压。指标来自 Kafka Exporter，不依赖风控自己活着。
+        # risk.features 的积压直接让计数偏少：5000 条（订单加支付的事件，压测前没有基线，先定的），持续 5 分钟。
+        # risk.decisions 是留痕按批落库：积压只是库里晚一些、不影响决策，所以阈值放宽到 50000。
+        # 完全不动的情况（位点停了）由 ConsumerNotConsuming 管，它的清单里也有这两个组。
+        - alert: RiskConsumerBehind
+          expr: |
+            sum by (consumergroup) (kafka_consumergroup_lag{consumergroup="risk.features"}) > 5000
+            or
+            sum by (consumergroup) (kafka_consumergroup_lag{consumergroup="risk.decisions"}) > 50000
+          for: 5m
+          labels:
+            severity: warning
+            service: risk
+          annotations:
+            summary: "风控的消费组 {{ $labels.consumergroup }} 有 {{ $value | humanize }} 条消息没有处理"
+            description: "risk.features 落后会让计数偏少；risk.decisions 落后只是留痕晚落库。多半是 risk 的 Pod 不在、redis-risk 或 risk_db 写得慢、或者 Kafka 有问题。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-trail-and-features.md
+
     # ---- 服务不报指标了 ----
     # 指标是服务自己推给 Collector 的，没有 up 这个序列（ADR-0030）；服务挂了、推不出去时，上面按指标算的规则全都没有值、都不响。
     # 每个服务挑一个只要进程活着就一定在报的运行时指标（go_goroutine_count），按服务的清单显式地查。加服务时这里要跟着加。
@@ -867,6 +1044,7 @@ spec:
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="coupon"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="location"})
             or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="cdc"})
+            or absent(go_goroutine_count{k8s_namespace_name="oppenheimer",service_name="risk"})
           for: 5m
           labels:
             severity: warning

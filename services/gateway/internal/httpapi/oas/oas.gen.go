@@ -195,6 +195,27 @@ func (e RefundStatus) Valid() bool {
 	}
 }
 
+// Defines values for RiskVerifyRequestScene.
+const (
+	RiskVerifyRequestSceneCouponClaim RiskVerifyRequestScene = "coupon_claim"
+	RiskVerifyRequestSceneOrderSubmit RiskVerifyRequestScene = "order_submit"
+	RiskVerifyRequestScenePay         RiskVerifyRequestScene = "pay"
+)
+
+// Valid indicates whether the value is a known member of the RiskVerifyRequestScene enum.
+func (e RiskVerifyRequestScene) Valid() bool {
+	switch e {
+	case RiskVerifyRequestSceneCouponClaim:
+		return true
+	case RiskVerifyRequestSceneOrderSubmit:
+		return true
+	case RiskVerifyRequestScenePay:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SimulatedOutcome.
 const (
 	SimulatedOutcomeFailure SimulatedOutcome = "failure"
@@ -838,6 +859,30 @@ type RiderLocationReport struct {
 	ReportedAtMs int64 `json:"reported_at_ms"`
 }
 
+// RiskVerifyRequest defines model for RiskVerifyRequest.
+type RiskVerifyRequest struct {
+	// Answer 验证的答案
+	Answer string `json:"answer"`
+
+	// DecisionId 403 响应里的 `decision_id`，可以不带。只用来排查，不影响结果
+	DecisionId *string `json:"decision_id,omitempty"`
+
+	// Scene 凭证要用在哪一类请求上：下单、领券、支付。和被要求验证的那个请求一致
+	Scene RiskVerifyRequestScene `json:"scene"`
+}
+
+// RiskVerifyRequestScene 凭证要用在哪一类请求上：下单、领券、支付。和被要求验证的那个请求一致
+type RiskVerifyRequestScene string
+
+// RiskVerifyResponse defines model for RiskVerifyResponse.
+type RiskVerifyResponse struct {
+	// ExpireTime 凭证的过期时间
+	ExpireTime time.Time `json:"expire_time"`
+
+	// Token 凭证。放在 `X-Risk-Token` 请求头里
+	Token string `json:"token"`
+}
+
 // SimulatedOutcome 指定模拟支付的结果，仅用于测试。省略时由支付服务决定。
 type SimulatedOutcome string
 
@@ -967,6 +1012,9 @@ type MerchantId = string
 // OrderId defines model for OrderId.
 type OrderId = string
 
+// RiskToken defines model for RiskToken.
+type RiskToken = string
+
 // SkuId defines model for SkuId.
 type SkuId = string
 
@@ -1005,6 +1053,12 @@ type ClaimCouponParams struct {
 	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
 	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
 	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
+
+	// XRiskToken 验证通过后拿到的凭证（`POST /api/v1/risk/verify`）。请求被风控要求验证（403 `RISK_VERIFY_REQUIRED`）时，
+	// 验证之后带着它重发原来的请求。凭证只对拿它的用户和场景有效，5 分钟过期，只能用一次；
+	// 它只免掉“要求验证”，被拒绝（`RISK_REJECTED`）的请求带着它也一样被拒绝。
+	// 不带、过期、用过了、不是自己的，都按没带处理：请求照常过风控，不会因为凭证不对而报错。
+	XRiskToken *RiskToken `json:"X-Risk-Token,omitempty"`
 }
 
 // ListCouponsParams defines parameters for ListCoupons.
@@ -1051,6 +1105,12 @@ type CreateOrderParams struct {
 	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
 	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
 	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
+
+	// XRiskToken 验证通过后拿到的凭证（`POST /api/v1/risk/verify`）。请求被风控要求验证（403 `RISK_VERIFY_REQUIRED`）时，
+	// 验证之后带着它重发原来的请求。凭证只对拿它的用户和场景有效，5 分钟过期，只能用一次；
+	// 它只免掉“要求验证”，被拒绝（`RISK_REJECTED`）的请求带着它也一样被拒绝。
+	// 不带、过期、用过了、不是自己的，都按没带处理：请求照常过风控，不会因为凭证不对而报错。
+	XRiskToken *RiskToken `json:"X-Risk-Token,omitempty"`
 }
 
 // PayOrderParams defines parameters for PayOrder.
@@ -1058,6 +1118,12 @@ type PayOrderParams struct {
 	// XDeviceId 客户端自报的设备号，最多 128 个字符，可以不带。风控按它计数（比如一台设备上有几个账号在领券）。
 	// 它不是身份，也不可信；不带的请求按“没有设备号”处理，不会因此被拒绝。
 	XDeviceId *DeviceId `json:"X-Device-Id,omitempty"`
+
+	// XRiskToken 验证通过后拿到的凭证（`POST /api/v1/risk/verify`）。请求被风控要求验证（403 `RISK_VERIFY_REQUIRED`）时，
+	// 验证之后带着它重发原来的请求。凭证只对拿它的用户和场景有效，5 分钟过期，只能用一次；
+	// 它只免掉“要求验证”，被拒绝（`RISK_REJECTED`）的请求带着它也一样被拒绝。
+	// 不带、过期、用过了、不是自己的，都按没带处理：请求照常过风控，不会因为凭证不对而报错。
+	XRiskToken *RiskToken `json:"X-Risk-Token,omitempty"`
 }
 
 // RequestRefundParams defines parameters for RequestRefund.
@@ -1110,6 +1176,9 @@ type RejectDispatchJSONRequestBody = DispatchAttempt
 
 // ReportRiderLocationJSONRequestBody defines body for ReportRiderLocation for application/json ContentType.
 type ReportRiderLocationJSONRequestBody = RiderLocationReport
+
+// VerifyRiskJSONRequestBody defines body for VerifyRisk for application/json ContentType.
+type VerifyRiskJSONRequestBody = RiskVerifyRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -1170,6 +1239,9 @@ type ServerInterface interface {
 	// SetRiderOffline 骑手下线
 	// (POST /api/v1/rider/offline)
 	SetRiderOffline(c *gin.Context)
+	// VerifyRisk 完成一次验证，换一个凭证
+	// (POST /api/v1/risk/verify)
+	VerifyRisk(c *gin.Context)
 	// GetStock 查询库存
 	// (GET /api/v1/skus/{sku_id}/stock)
 	GetStock(c *gin.Context, skuId SkuId)
@@ -1248,6 +1320,25 @@ func (siw *ServerInterfaceWrapper) ClaimCoupon(c *gin.Context) {
 		}
 
 		params.XDeviceId = &XDeviceId
+
+	}
+
+	// ------------- Optional header parameter "X-Risk-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Risk-Token")]; found {
+		var XRiskToken RiskToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Risk-Token, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Risk-Token", valueList[0], &XRiskToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Risk-Token: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XRiskToken = &XRiskToken
 
 	}
 
@@ -1464,6 +1555,25 @@ func (siw *ServerInterfaceWrapper) CreateOrder(c *gin.Context) {
 
 	}
 
+	// ------------- Optional header parameter "X-Risk-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Risk-Token")]; found {
+		var XRiskToken RiskToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Risk-Token, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Risk-Token", valueList[0], &XRiskToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Risk-Token: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XRiskToken = &XRiskToken
+
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -1585,6 +1695,25 @@ func (siw *ServerInterfaceWrapper) PayOrder(c *gin.Context) {
 		}
 
 		params.XDeviceId = &XDeviceId
+
+	}
+
+	// ------------- Optional header parameter "X-Risk-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-Risk-Token")]; found {
+		var XRiskToken RiskToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandler(c, fmt.Errorf("Expected one value for X-Risk-Token, got %d", n), http.StatusBadRequest)
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-Risk-Token", valueList[0], &XRiskToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter X-Risk-Token: %w", err), http.StatusBadRequest)
+			return
+		}
+
+		params.XRiskToken = &XRiskToken
 
 	}
 
@@ -1814,6 +1943,19 @@ func (siw *ServerInterfaceWrapper) SetRiderOffline(c *gin.Context) {
 	siw.Handler.SetRiderOffline(c)
 }
 
+// VerifyRisk operation middleware
+func (siw *ServerInterfaceWrapper) VerifyRisk(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.VerifyRisk(c)
+}
+
 // GetStock operation middleware
 func (siw *ServerInterfaceWrapper) GetStock(c *gin.Context) {
 
@@ -1971,6 +2113,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/payment", wrapper.GetPayment)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)
 	router.POST(options.BaseURL+"/api/v1/coupon-batches/:batch_id/claim", wrapper.ClaimCoupon)
+	router.POST(options.BaseURL+"/api/v1/risk/verify", wrapper.VerifyRisk)
 	router.GET(options.BaseURL+"/api/v1/coupons", wrapper.ListCoupons)
 	router.POST(options.BaseURL+"/api/v1/coupons/quote", wrapper.QuoteCoupons)
 	router.GET(options.BaseURL+"/api/v1/skus/:sku_id/stock", wrapper.GetStock)

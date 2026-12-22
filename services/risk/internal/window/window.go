@@ -25,6 +25,10 @@
 // 时钟慢的实例此刻还把那个桶算在窗口里，于是少算这一个桶。偏差在 NTP 的量级（毫秒）时可以忽略；
 // 偏差接近桶宽时这个误差才看得见。
 //
+// 一次操作可以带自己的时间（Op.At），桶号按它算，不按 Apply 的 now：事件喂的计数要把事件记进它发生的那个桶，
+// 消费者落后几分钟时窗口不能被推后（设计文档 9b 第 2 节）。过期时间仍然从 now 起算（见 build），
+// 读的结果是“在 At 那一刻看到的窗口”。
+//
 // # 一次往返
 //
 // Apply 把一次请求要碰的所有计数器放进一个 pipeline，一次往返完成（风控决策的预算是端到端 P99 20 毫秒）。
@@ -146,11 +150,18 @@ func validName(s string) bool {
 
 // Op 是对一个计数器的一次操作。Key 是维度值（用户号、IP 等），不能为空。
 // 计数：Incr >= 0，为 0 时只读。去重计数：Member 是要加入的成员，为空时只读；Incr 必须为 0。
+//
+// At 是这次操作的时间，零值表示用 Apply 的 now。桶号按它算，返回值是 At 那一刻的窗口。
+// 一批里的操作可以各带各的时间，仍然是一次往返。
 type Op struct {
 	Spec   Spec
 	Key    string
 	Incr   int64
 	Member string
+	At     time.Time
+	// WriteOnly 表示调用方不要这个操作的结果（out 里对应的位置是 0）。只对带成员的 distinct 起作用：
+	// 跳过合并各个桶的那一步，见 distinctScript。
+	WriteOnly bool
 }
 
 // countScript 处理一个计数器：KEYS[1] 是它的 hash；ARGV 是 incr、当前桶号、B、过期毫秒数。返回窗口里的总数。
@@ -202,13 +213,20 @@ return sum
 `)
 
 // distinctScript 处理一个去重计数器：KEYS 是窗口里 B+1 个桶的 HLL，当前桶在第一个；
-// ARGV 是成员（空串表示只读）和过期毫秒数。返回并集的基数。
+// ARGV 是成员（空串表示只读）、过期毫秒数、只写的标记（'1' 表示不要结果）。返回并集的基数；只写时返回 0。
+//
+// 只写是给事件喂的计数用的（internal/feature）：它们只加不读。PFCOUNT 要把 B+1 个 HLL 合并一遍，
+// 是这段脚本里最贵的一步（window_test 的基准：每个键 3000 个成员、13 个桶约 92 微秒），而这个 Redis
+// 是和决策共用的、单线程的。只写时 KEYS 也只带当前桶一个键。
 //
 // 只有当前桶会被写，所以只给它设过期时间。PFCOUNT 对不存在的键当作空集，只读时不会创建键。
 var distinctScript = redis.NewScript(`
 if ARGV[1] ~= '' then
   redis.call('PFADD', KEYS[1], ARGV[1])
   redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+if ARGV[3] == '1' then
+  return 0
 end
 return redis.call('PFCOUNT', unpack(KEYS))
 `)
@@ -314,8 +332,13 @@ func (c *Counters) exec(ctx context.Context, calls []call, idx []int,
 	return cmds, err
 }
 
-// build 校验 op 并算好它的脚本、键和参数。
-func (c *Counters) build(cl *call, op Op, ms int64) error {
+// build 校验 op 并算好它的脚本、键和参数。nowMs 是 Apply 的 now。
+//
+// 过期时间从 now 起算，不从 At 起算。At 比 now 早时，从 now 起的 W + 2w 比“At 所在的桶滑出窗口”还晚，
+// 键多活一会儿，没有害处；反过来不能缩短：计数的所有桶在一个 hash 里，用旧事件的时间缩短过期时间
+// 会让同一个 hash 里新的桶跟着提前消失，而 PEXPIRE 给出 0 或负数会直接删键。
+// At 比 now 晚时（调用方的钟和事件的钟有偏差），把多出来的这段加上，保证 At 所在的桶在窗口里时键还活着。
+func (c *Counters) build(cl *call, op Op, nowMs int64) error {
 	s := op.Spec
 	if s.widthMs == 0 {
 		return errors.New("spec was not built by NewSpec")
@@ -323,6 +346,14 @@ func (c *Counters) build(cl *call, op Op, ms int64) error {
 	if op.Key == "" {
 		return fmt.Errorf("%s: empty key", s.Name)
 	}
+	ms := nowMs
+	if !op.At.IsZero() {
+		ms = op.At.UnixMilli()
+		if ms < 0 {
+			return fmt.Errorf("%s: time %v is before the unix epoch", s.Name, op.At)
+		}
+	}
+	ttl := s.ttlMs + max(0, ms-nowMs)
 	cur := ms / s.widthMs
 	// 所有键共用 {Key} 这个 hash tag，一次操作的键在 Cluster 上落在同一个槽里。
 	base := c.prefix + s.Name + ":{" + op.Key + "}"
@@ -336,7 +367,7 @@ func (c *Counters) build(cl *call, op Op, ms int64) error {
 		}
 		cl.script = countScript
 		cl.keys = []string{base}
-		cl.args = []any{op.Incr, cur, s.buckets, s.ttlMs}
+		cl.args = []any{op.Incr, cur, s.buckets, ttl}
 	case KindDistinct:
 		if op.Incr != 0 {
 			return fmt.Errorf("%s: incr is not allowed on a distinct count", s.Name)
@@ -351,7 +382,13 @@ func (c *Counters) build(cl *call, op Op, ms int64) error {
 		}
 		cl.script = distinctScript
 		cl.keys = keys
-		cl.args = []any{op.Member, s.ttlMs}
+		writeOnly := "0"
+		if op.WriteOnly && op.Member != "" {
+			// 只写：只碰当前桶，不合并。没有成员的“只写”什么都不做，仍然按读处理（返回基数）。
+			cl.keys = keys[:1]
+			writeOnly = "1"
+		}
+		cl.args = []any{op.Member, ttl, writeOnly}
 	default:
 		return fmt.Errorf("%s: unknown kind %d", s.Name, s.Kind)
 	}

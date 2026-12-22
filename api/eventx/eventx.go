@@ -272,6 +272,10 @@ const TopicRiskDecisions = "risk.decisions"
 // GroupRiskDecisions 是风控把留痕按批写进库的消费者组。
 const GroupRiskDecisions = "risk.decisions"
 
+// GroupRiskFeatures 是风控把订单、支付的事件写成滑动窗口计数的消费者组（设计文档 9b 第 2 节）。
+// 它读 order.events 和 payment.events，不发任何东西。
+const GroupRiskFeatures = "risk.features"
+
 // MarshalRiskDecision 把一次决策的留痕编码成消息的 key（用户号）和 value。
 func MarshalRiskDecision(rec *riskv1.DecisionRecord) (key, value []byte, err error) {
 	if rec.GetDecisionId() <= 0 || rec.GetRequest().GetUserId() <= 0 {

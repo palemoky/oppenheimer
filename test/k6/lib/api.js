@@ -18,6 +18,11 @@ export function fakeAddr(prefix, n) {
   return `${prefix}.${(x >> 16) & 255}.${(x >> 8) & 255}.${x & 255}`;
 }
 
+// 攻击脚本（attack-*.js）用的预期状态码：2xx、409、429，加上被风控拦下的 403。
+// k6 的 responseCallback 只收 http.expectedStatuses() 的返回值，给一个普通函数会让每个请求都失败
+// （“unsupported responseCallback”），所以没法按响应体区分：503 不管是不是 RISK_UNAVAILABLE 都算失败。
+const riskExpected = http.expectedStatuses({ min: 200, max: 299 }, 403, 409, 429);
+
 function headers(user, extra) {
   const h = { 'X-User-Id': String(user), 'X-Load-Run': cfg.runId };
   if (cfg.spoofAddr) h['X-Forwarded-For'] = fakeAddr(12, Number(user) - cfg.userBase);
@@ -60,6 +65,10 @@ function call(op, method, path, user, opts = {}) {
     timeout: cfg.reqTimeout,
     responseType: opts.discard ? 'none' : 'text',
   };
+  // 攻击脚本：设备号头，以及把风控的 403 当作预期结果。
+  if (opts.json) params.headers['Content-Type'] = 'application/json';
+  if (opts.device) params.headers['X-Device-Id'] = opts.device;
+  if (opts.risk) params.responseCallback = riskExpected;
   // 骑手的请求：不带 X-User-Id，带 X-Rider-Id、X-Rider-City 和骑手自己的假地址。
   if (opts.rider) {
     const h = { 'X-Rider-Id': String(opts.rider.id), 'X-Rider-City': String(opts.rider.city), 'X-Load-Run': cfg.runId };
@@ -90,12 +99,13 @@ export function listOrders(user, group) {
 
 // 返回 {res, order}；202 时 order 是响应里的订单（k6 的响应对象不能加属性，所以另包一层）。
 // couponId（可选）：这笔订单要用的券，写进 user_coupon_id（int64 的十进制字符串）。
-export function createOrder(user, skuId, quantity, key, group, delivery, couponId) {
+// extra（可选）：{device, risk}，攻击脚本用，见 call。
+export function createOrder(user, skuId, quantity, key, group, delivery, couponId, extra) {
   const req = { items: [{ sku_id: String(skuId), quantity }] };
   if (delivery) req.delivery = delivery; // {store_id, destination:{lat,lng}}
   if (couponId) req.user_coupon_id = String(couponId);
   const body = JSON.stringify(req);
-  const res = call('createOrder', 'POST', '/api/v1/orders', user, { body, key, group });
+  const res = call('createOrder', 'POST', '/api/v1/orders', user, { body, key, group, device: extra && extra.device, risk: extra && extra.risk });
   const tags = group ? { load_group: group } : {};
   m.createCnt.add(1, tags);
   let order = null;
@@ -117,6 +127,18 @@ export function cancelOrder(user, orderId, group) {
 
 export function payOrder(user, orderId, group) {
   return call('payOrder', 'POST', `/api/v1/orders/${orderId}/pay`, user, { discard: true, group });
+}
+
+// 发起支付并指定模拟的结果（outcome: 'success' | 'failure'，gateway.yaml 的 PayOrderRequest）。
+// 响应体不丢：被风控拦下时要读原因码。extra（可选）：{device, risk}。
+export function payOrderWith(user, orderId, outcome, group, extra) {
+  return call('payOrder', 'POST', `/api/v1/orders/${orderId}/pay`, user, {
+    body: JSON.stringify({ outcome }),
+    json: true, // 接口规范里支付不带幂等键，只要 Content-Type
+    group,
+    device: extra && extra.device,
+    risk: extra && extra.risk,
+  });
 }
 
 export function getPayment(user, orderId, group) {
@@ -191,8 +213,13 @@ export function checkDelivery(user, storeId, lat, lng) {
 
 // 领一张券。key 是幂等键：超时或 5xx 之后带同一个键重试不会多领（gateway.yaml 的 claimCoupon）。
 // 响应体不丢：409 的原因码（领完了、到上限了）是这个场景要数的东西。
-export function claimCoupon(user, batchId, key) {
-  return call('claimCoupon', 'POST', `/api/v1/coupon-batches/${batchId}/claim`, user, { key });
+// extra（可选）：{device, risk}，攻击脚本用，见 call。
+export function claimCoupon(user, batchId, key, extra) {
+  return call('claimCoupon', 'POST', `/api/v1/coupon-batches/${batchId}/claim`, user, {
+    key,
+    device: extra && extra.device,
+    risk: extra && extra.risk,
+  });
 }
 
 // ---- 组合动作 ----
@@ -206,9 +233,9 @@ export function nextKey() {
 
 // 下单。被受理（202）时输出一行订单号清单（console.log，由包装脚本提取成 orders.jsonl）。
 // 返回 {res, orderId, key, acceptedAtMs}；orderId 为 null 表示没被受理。
-export function placeOrder(user, skuId, quantity, group, delivery, couponId) {
+export function placeOrder(user, skuId, quantity, group, delivery, couponId, extra) {
   const key = nextKey();
-  const { res, order } = createOrder(user, skuId, quantity, key, group, delivery, couponId);
+  const { res, order } = createOrder(user, skuId, quantity, key, group, delivery, couponId, extra);
   if (res.status !== 202 || !order || !order.order_id) {
     return { res, orderId: null, key, acceptedAtMs: 0 };
   }
@@ -263,4 +290,32 @@ export function pollLanded(user, orderId, acceptedAtMs, group) {
       if (ra > 0) wait = Math.max(wait, ra * 1000);
     }
   }
+}
+
+// ---- 攻击脚本：把一次响应归成有限的结果并计数 ----
+
+// 返回 pass、rejected（RISK_REJECTED）、verify（RISK_VERIFY_REQUIRED）、unavailable（RISK_UNAVAILABLE）、
+// rate_limited（429）、other_error。响应体要保留（不能 discard）才认得出原因码。
+export function attackOutcome(res) {
+  if (res.status >= 200 && res.status < 300) return 'pass';
+  if (res.status === 429) return 'rate_limited';
+  if (res.status === 403 || res.status === 503) {
+    let code = '';
+    try {
+      code = JSON.parse(res.body).error.code || '';
+    } catch (e) {
+      code = '';
+    }
+    if (code === 'RISK_REJECTED') return 'rejected';
+    if (code === 'RISK_VERIFY_REQUIRED') return 'verify';
+    if (code === 'RISK_UNAVAILABLE') return 'unavailable';
+  }
+  return 'other_error';
+}
+
+// op 是 operationId。返回结果类别。
+export function recordAttack(op, res) {
+  const outcome = attackOutcome(res);
+  m.attackCnt.add(1, { op, outcome });
+  return outcome;
 }

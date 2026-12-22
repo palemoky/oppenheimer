@@ -102,3 +102,17 @@ spec:
     - from:
         - source:
             principals: [cluster.local/ns/__NS__/sa/gateway, cluster.local/ns/__NS__/sa/order]
+---
+# risk：只有 gateway（下单、领券、支付三个入口先问风控）。
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: risk-callers
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: risk}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: [cluster.local/ns/__NS__/sa/gateway]

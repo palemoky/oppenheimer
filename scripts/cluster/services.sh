@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 在 MacBook 上给集群部署六个业务服务（设计文档 2c 第 11 节）。
+# 在 MacBook 上给集群部署九个业务服务（设计文档 2c 第 11 节）。
 #
 #   services.sh deploy [服务...]   复制 Secret、应用 Istio 的流量规则、helm upgrade --install --wait、应用 mTLS 和访问控制，
 #                                  最后打印各 Pod 的状态
 #   services.sh status             Pod、Service、HTTPRoute 的状态
 #   services.sh render [服务]      只把渲染后的清单打印出来（helm template），不碰集群上的资源
 #   services.sh e2e-prepare        端到端测试那一套的准备：命名空间、Secret（含 root 密码）、OTLP 接收端的 Service
-#   services.sh e2e-up             e2e-prepare 之后把六个服务部署到 e2e 的命名空间（values 叠上 deploy/cluster/services/e2e/）
+#   services.sh e2e-up             e2e-prepare 之后把九个服务部署到 e2e 的命名空间（values 叠上 deploy/cluster/services/e2e/）
 #   services.sh e2e-down           删掉 e2e 的命名空间，再清理它留在中间件里的库、topic、消费者组和 Redis 键
 #   services.sh e2e-render [服务]   只渲染 e2e 那一套的清单
 #   services.sh recon-cron         装或更新对账的两个 CronJob（recon-hourly、recon-daily，deploy/cluster/recon/），可重复执行
@@ -22,7 +22,7 @@
 #   services.sh probe-stop         把探针的副本数改成 0（正式压测之前）
 #   services.sh probe-start        改回 1（压测之后）
 #
-# 不带服务名就是八个，按依赖顺序：inventory、coupon、location、order、payment、orderindex、cdc、gateway。
+# 不带服务名就是九个，按依赖顺序：inventory、coupon、location、risk、order、payment、orderindex、cdc、gateway。
 # 环境变量：
 #   IMAGE_TAG      deploy、e2e-up 必须设置（make deploy、make cluster-e2e 会设好）：镜像的 tag。不猜，也不用 latest。
 #   APP_NAMESPACE  部署到哪个命名空间，默认 oppenheimer。
@@ -34,12 +34,12 @@
 #                  可以用冒号隔开写几个目录，按顺序叠（scripts/cluster/bench.sh 用）。
 #   LOADTEST       deploy 时设为 1，在 deploy/cluster/services/<服务>.yaml 之上叠 deploy/cluster/services/loadtest/<服务>.yaml
 #                  （压测用：关掉 gateway 按客户端地址的限流 RATE_LIMIT_IP）。不影响 e2e 那一套。压完不带它再 deploy 一次就恢复。
-#   RECON_IMAGE_TAG recon-cron 用的 recon 镜像的 tag，默认取现在部署的 order Deployment 的 tag（make deploy 把七个镜像推成同一个 tag）。
+#   RECON_IMAGE_TAG recon-cron 用的 recon 镜像的 tag，默认取现在部署的 order Deployment 的 tag（make deploy 把全部镜像推成同一个 tag）。
 #                  镜像要已经在仓库里，没有的话 Job 起不来（ImagePullBackOff）；脚本会先问仓库，没有就报错。
 #   PROBE_SKUS     probe 用的 SKU，范围或逗号分隔，默认 9001-9010。要先建好（loadtest.sh skus 9001 10），脚本只检查、不替你建；
 #                  探针要求它们的限购是 0（loadtest.sh skus 建出来的就是 0）。
 #   PROBE_IMAGE_TAG probe 用的 chaos 镜像的 tag，默认按当前工作区算（images.sh tag，和 make deploy 一样）。仓库里没有就用 images.sh 构建并推送。
-#                  探针和六个服务不必是同一个 tag：它只走对外的 HTTP 接口。
+#                  探针和业务服务不必是同一个 tag：它只走对外的 HTTP 接口。
 #   LOADTEST_RIDER deploy 时设为 1，再叠 deploy/cluster/services/loadtest-rider/<服务>.yaml（阶段 10 的压测：gateway 多信发压机的地址、
 #                  入口放开骑手的路由；只有 gateway 有这一层）。压完不带它再部署一次。
 #   LOADTEST_GRANT1 deploy 时设为 1，再叠 deploy/cluster/services/loadtest-grant1/<服务>.yaml（8b 抢券压测的对照组：coupon 的
@@ -84,8 +84,11 @@ MESH_RULES="$ROOT/deploy/cluster/mesh"
 MESH_SECURITY="$MESH_RULES/security/policies.yaml"
 E2E_MESH_LOAD="$E2E_MANIFESTS/mesh-load.yaml"
 # 依赖顺序：被依赖的先部署。order 启动时要预热对 inventory 的调用、落库时调 coupon、受理带配送的订单时调 location，
-# payment 调 order，gateway 调所有。
-SERVICES=(inventory coupon location order payment orderindex cdc gateway)
+# payment 调 order，gateway 调所有（包括下单、领券、支付之前问的风控 risk）。
+SERVICES=(inventory coupon location risk order payment orderindex cdc gateway)
+
+# risk 的验证凭证签名密钥：本命名空间里的 Secret（chart 的 secretEnv 里 secret: risk-verify 引它），键 keys。
+RISK_VERIFY_SECRET="risk-verify"
 
 # 应用用的 Secret（本命名空间里），键名带上实例。chart 的 secretName 默认值是同一个名字。
 SECRET_NAME="oppenheimer-mysql"
@@ -292,6 +295,18 @@ data:"
   echo "    secret $NS/$name synced from $MYSQL_NS"
 }
 
+# 确保 Secret risk-verify 存在：没有就随机生成一个，已经有就不动（换密钥会让手里的凭证作废，所以不自动轮换）。
+# 密钥只走管道：openssl 的输出经标准输入交给 kubectl，不落盘、不打印、不进命令行参数和 shell 历史。
+# 不用 apply：每次部署都会调用，apply 会用新生成的值覆盖已有的密钥。e2e 的命名空间同理（deploy_releases 共用）。
+ensure_risk_verify_secret() {
+  if kubectl -n "$NS" get secret "$RISK_VERIFY_SECRET" >/dev/null 2>&1; then
+    echo "    secret $NS/$RISK_VERIFY_SECRET exists, kept"
+    return
+  fi
+  openssl rand -hex 32 | kubectl -n "$NS" create secret generic "$RISK_VERIFY_SECRET" --from-file=keys=/dev/stdin >/dev/null
+  echo "    secret $NS/$RISK_VERIFY_SECRET created"
+}
+
 cmd_deploy() { # [服务...]
   require_tag
   echo "==> namespace $NS"
@@ -319,6 +334,14 @@ deploy_releases() { # [服务...]
   if kubectl -n "$NS" get authorizationpolicy order-callers >/dev/null 2>&1; then
     apply_mesh_security
   fi
+
+  # risk 要在 Secret risk-verify 存在之后才起得来（secretKeyRef 找不到会 CreateContainerConfigError）。
+  for s in ${list[@]+"${list[@]}"}; do
+    if [[ "$s" == risk ]]; then
+      echo "==> secret $RISK_VERIFY_SECRET"
+      ensure_risk_verify_secret
+    fi
+  done
 
   for s in "${list[@]}"; do
     echo "==> $s (image tag $IMAGE_TAG)"

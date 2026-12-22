@@ -45,6 +45,18 @@ export const claimOkMs = new Trend('lt_claim_ok_ms', true); // 领到的那一�
 export const claimRetries = new Counter('lt_claim_retries'); // 5xx、超时之后带同一个幂等键重试的次数
 export const claimGaveUp = new Counter('lt_claim_gave_up'); // 重试用完仍然没有确定的结果
 
+// 攻击脚本（attack-*.js）：每个请求按结果计一次，标签 op（operationId）、outcome（见 ATTACK_OUTCOMES）。
+export const attackCnt = new Counter('lt_attack');
+export const ATTACK_OUTCOMES = ['pass', 'rejected', 'verify', 'unavailable', 'rate_limited', 'other_error'];
+const ATTACK_OPS = ['createOrder', 'claimCoupon', 'payOrder'];
+
+// 让 lt_attack 的子指标出现在汇总里（占位阈值，永远通过）；再加上不因 403 失败的 http_req_failed。
+export function attackThresholds() {
+  const out = { http_req_failed: ['rate<0.001'] };
+  for (const o of ATTACK_OPS) for (const r of ATTACK_OUTCOMES) out[`lt_attack{op:${o},outcome:${r}}`] = ['count>=0'];
+  return out;
+}
+
 // 用券下单场景（couponorder.js）。step 取值：claim、order、poll、pay、cancel；
 // outcome 取值：ok、status_409、status_429、status_4xx、status_5xx、timeout（请求超时）、conn_error、bad_body、failed（订单落库失败）、poll_timeout、other_state。
 export const coClaimed = new Counter('lt_co_claimed'); // 领到券（200 且拿到券号）
@@ -113,6 +125,9 @@ export const REASONS = [
   'TIMEOUT',
   'CONN_ERROR',
   'HTTP_5XX',
+  'RISK_REJECTED',
+  'RISK_VERIFY_REQUIRED',
+  'RISK_UNAVAILABLE',
   'OTHER',
 ];
 const REASON_SET = {};
@@ -297,4 +312,41 @@ function summaryOut(data, scenario, L) {
   const out = { stdout: L.join('\n') };
   out[`${cfg.outDir}/summary.json`] = JSON.stringify(full);
   return out;
+}
+
+// 攻击脚本的汇总。ops：这个脚本发的接口；title：第一行的补充说明。
+export function attackSummary(data, scenario, title, ops) {
+  return makeSummary(data, scenario, {
+    lines: (d) => {
+      const L = [];
+      const secs = d.state && d.state.testRunDurationMs ? d.state.testRunDurationMs / 1000 : 0;
+      const dropped = cnt(d, 'dropped_iterations');
+      L.push(`== k6 场景 ${scenario}  ${title}  时长 ${secs.toFixed(1)}s ==`);
+      L.push(
+        `迭代数 ${cnt(d, 'iterations')}，因虚拟用户不够未发出的迭代 dropped_iterations=${dropped}` +
+          `${dropped > 0 ? '  [!] 实际速率低于目标，结果不可当作目标速率下的结果' : ''}`,
+      );
+      const reqs = vals(d, 'http_reqs');
+      const failed = vals(d, 'http_req_failed');
+      if (reqs) {
+        L.push(
+          `http 请求 ${reqs.count}（${reqs.rate.toFixed(1)}/s），失败比例 ` +
+            `${failed && failed.rate !== undefined ? (100 * failed.rate).toFixed(3) : '-'}%` +
+            `（5xx、超时、连接错误及意外的 4xx；风控的 403、RISK_UNAVAILABLE 的 503、409、429 不算）`,
+        );
+      }
+      for (const o of ops) {
+        const parts = ATTACK_OUTCOMES.map((r) => `${r}=${cnt(d, `lt_attack{op:${o},outcome:${r}}`)}`);
+        L.push(`${o}: ${parts.join(' ')}`);
+        L.push(`${o} 耗时 http_req_duration: ${trendLine(d, `http_req_duration{name:${o}}`)}`);
+      }
+      const rs = [];
+      for (const r of REASONS) {
+        const n = cnt(d, `lt_reason{reason:${r}}`);
+        if (n > 0) rs.push(`${r}=${n}`);
+      }
+      L.push(`原因码计数: ${rs.length > 0 ? rs.join(' ') : '无'}`);
+      return L;
+    },
+  });
 }

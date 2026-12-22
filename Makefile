@@ -354,11 +354,11 @@ monitoring-status: ## 看可观测后端的状态：Pod 在哪个节点、卷、
 	scripts/cluster/monitoring.sh status
 
 .PHONY: images
-images: ## 构建九个业务服务的 linux/amd64 镜像并推送到集群仓库，tag 是提交号（有未提交改动时带 -dirty-时间）；make images IMAGE_SERVICES="order gateway" 只做部分
+images: ## 构建十个业务服务的 linux/amd64 镜像并推送到集群仓库，tag 是提交号（有未提交改动时带 -dirty-时间）；make images IMAGE_SERVICES="order gateway" 只做部分
 	scripts/cluster/images.sh all $(IMAGE_SERVICES)
 
 .PHONY: deploy
-deploy: ## 构建并推送镜像，再用同一个 tag 把八个业务服务部署到集群（chart 在 deploy/charts/service）；服务之间走 Istio 的边车，要先 make mesh-up；gateway、order 按请求速率伸缩，要先 make monitoring-up（装 KEDA）；make deploy IMAGE_SERVICES="order gateway" 只做部分，可重复执行
+deploy: ## 构建并推送镜像，再用同一个 tag 把九个业务服务部署到集群（chart 在 deploy/charts/service）；服务之间走 Istio 的边车，要先 make mesh-up；gateway、order 按请求速率伸缩，要先 make monitoring-up（装 KEDA）；make deploy IMAGE_SERVICES="order gateway" 只做部分，可重复执行
 	@tag="$$(scripts/cluster/images.sh tag)" && \
 	IMAGE_TAG="$$tag" scripts/cluster/images.sh all $(IMAGE_SERVICES) && \
 	IMAGE_TAG="$$tag" scripts/cluster/services.sh deploy $(IMAGE_SERVICES)

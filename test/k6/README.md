@@ -233,3 +233,85 @@ gateway 限流和 rider 场景一样（每个请求带按用户号算出的 `X-F
 - 失败 = 5xx、超时、连接错误和意外的 4xx（包括 `deliverable` 对没有配送范围的门店的 404）；429 不算失败，单独在原因码里数，末行是 429 占全部请求的比例。阈值只有 `http_req_failed` 比例 < 1%，延迟没有阈值，自己看数。
 - `dropped_iterations` 不为 0 说明虚拟用户不够，结果不能当作目标速率下的结果，调大 `MAX_VUS`。
 - 没有验证过的地方：脚本只用 `k6 inspect` 检查过能被解析、选项合法（含 `STAGES`），没有对着真实的 gateway 跑过，所以汇总输出的格式、`lt_nearby_*` 指标在 summary.json 里的样子、集群上 remote write 的序列名还没看过。
+
+## 攻击场景：模拟刷单、薅券、支付试探（给风控用，设计见 `docs/design/9b-risk.md` 第 5 节）
+
+三个脚本模拟三种攻击流量，用来验证风控的规则能不能拦住、会不会误杀正常流量。**跑之前要问主人**（发压；不要自己起）。脚本只做过 `k6 inspect`（解析脚本和选项），没有对着 gateway 跑过。
+
+| 脚本 | 模拟的行为 | 该被哪类规则拦 |
+|---|---|---|
+| `attack-order.js` | 少数账号（`ATTACKERS`，默认 20，每个账号一台固定设备）连着下单、不支付 | 请求喂的计数（每分钟下单数）；事件喂的计数（24 小时里关掉的订单数） |
+| `attack-claim.js` | 每次迭代一个新账号、只有 `DEVICES`（默认 5）个设备号，每个账号领一张 `BATCH_ID` 的券 | 设备上不同账号的个数 |
+| `attack-pay.js` | 少数账号（`ATTACKERS`）反复下单，再对每笔订单发 `PAYS_PER_ORDER`（默认 3）次带 `{"outcome":"failure"}` 的支付 | 事件喂的计数（10 分钟里失败的支付单数）；请求喂的计数 |
+
+脚本里的原则：被拦（403）不重试，5xx、超时也不重试，攻击者拿到拒绝就换下一个请求。
+
+### 号段
+
+攻击的账号都在 `ATTACK_USER_BASE`（默认 9000000000）起的 100 万个号里，正常流量的脚本不用这个范围（普通脚本默认 `USER_BASE` 是 2^39，约 5.5 千亿）。三个脚本用互不重叠的一段，事后可以拿号段当标签：
+
+| 脚本 | 偏移 | 默认号段（含两端） |
+|---|---|---|
+| `attack-order.js` | [0, 10 万) | 9000000000-9000099999 |
+| `attack-claim.js` | [10 万, 90 万) | 9000100000-9000899999 |
+| `attack-pay.js` | [90 万, 100 万) | 9000900000-9000999999 |
+
+`attack-claim.js` 每个迭代一个新账号，速率 x 时长不要超过 80 万，超过后账号转回头重领，得到 `COUPON_CLAIM_LIMIT_REACHED`（409）。`ATTACK_USER_BASE + 100 万` 不能超过 2^40。
+
+### 用法
+
+本机用 `scripts/k6-local.sh attack-order` 这样跑（它认这三个场景名，`ATTACK_USER_BASE`、`ATTACKERS`、`DEVICES`、`PAYS_PER_ORDER` 会传进去，结果照常放在 `tmp/k6/<RUN_ID>/`）；集群上用 `scripts/cluster/k6.sh attack-order`（2026-12-22 起认这三个场景和这四个变量）。下面的例子直接用 k6（这三个脚本不读数据文件），变量用 `-e` 传，和其他场景同名的（`RATE`、`DURATION`、`STAGES`、`MAX_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT`、`SKUS`）含义不变。
+
+```sh
+# 刷单：20 个账号，共 10 次/秒，跑 2 分钟
+ATTACKERS=20 RATE=10 DURATION=2m k6 run test/k6/attack-order.js
+# 薅券：批次 9，5 台设备，20 次/秒，每个请求一个新账号
+BATCH_ID=9 DEVICES=5 RATE=20 DURATION=1m k6 run test/k6/attack-claim.js
+# 支付试探：20 个账号，每秒 5 笔订单，每笔发 3 次失败的支付
+ATTACKERS=20 PAYS_PER_ORDER=3 RATE=5 DURATION=2m k6 run test/k6/attack-pay.js
+```
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `ATTACK_USER_BASE` | 9000000000 | 攻击号段的起点 |
+| `ATTACKERS` | 20 | order、pay：攻击账号数（不超过 10 万） |
+| `DEVICES` | 5 | claim：设备号个数 |
+| `PAYS_PER_ORDER` | 3 | pay：每笔订单发几次支付 |
+| `BATCH_ID` | 必填 | claim：领的批次（总量要够，每人限领不低于 1） |
+
+支付失败是造得出来的：`payOrder` 的请求体可以带 `{"outcome":"failure"}`（`gateway.yaml` 的 `PayOrderRequest`、`SimulatedOutcome`，“指定模拟支付的结果，仅用于测试”），`attack-pay.js` 就是用它。注意一笔订单只有一张支付单：对同一笔订单再次支付拿到的是已有的那张，不会产生第二次失败，所以失败的支付单数要靠多笔订单攒（脚本每次迭代下一笔新订单），同一笔订单上的重复支付只喂请求数的计数。
+
+### 和 mixed.js 一起跑
+
+分两个进程，各自的 `RUN_ID`，用户号段不重叠（`mixed.js` 用 `USER_BASE`，默认 2^39 起，攻击用 9000000000 起）：
+
+```sh
+RATE=50 DURATION=5m RUN_ID=mix-1 scripts/k6-local.sh mixed &
+BATCH_ID=9 RATE=20 DURATION=5m RUN_ID=atk-claim-1 k6 run test/k6/attack-claim.js
+wait
+```
+
+攻击进程不写 `tmp/k6/<RUN_ID>/`（不走包装脚本）；被受理的订单照常 `console.log` 一行，要的话加 `--console-output=...` 自己收。两个进程共用一个 gateway，本机的按地址限流（见下）会让两边互相挤占。
+
+### 结果怎么读
+
+每个请求按结果记一次 `lt_attack{op,outcome}`，`op` 是接口（`createOrder`、`claimCoupon`、`payOrder`），`outcome` 取值：
+
+| outcome | 含义 |
+|---|---|
+| `pass` | 2xx，通过 |
+| `rejected` | 403 `RISK_REJECTED` |
+| `verify` | 403 `RISK_VERIFY_REQUIRED` |
+| `unavailable` | 503 `RISK_UNAVAILABLE`（风控不可用且预案是拒绝；支付接口在风控不可用时照常受理，所以 `payOrder` 没有这一项） |
+| `rate_limited` | 429 |
+| `other_error` | 其余（409 领完了、到上限，5xx，超时，意外的 4xx）；原因码另见 `lt_reason` |
+
+风控的 403 是这三个脚本的预期结果，不进 `http_req_failed`（请求带自己的 `responseCallback`，其他场景不受影响）；5xx、超时仍算失败，`RISK_UNAVAILABLE` 的 503 也算（k6 的 `responseCallback` 只能按状态码分，分不出 503 的原因码；风控不可用的那一类单独看 `lt_attack` 的 `unavailable`）。mixed 这类正常流量的脚本没有把 403 声明成预期，被风控拦的请求会进它们的 `http_req_failed`，阈值还是 `http_req_failed` 比例 < 0.1%。汇总按接口一行给出六类的计数和耗时。`lt_reason` 里新增了 `RISK_REJECTED`、`RISK_VERIFY_REQUIRED`、`RISK_UNAVAILABLE` 三个原因码。
+
+跑完用 `risk replay -attack-users <号段>`（号段见上表，含两端）算拦截率和误杀率，实际的流量以 `risk replay` 读到的事件为准，k6 的计数只是发出去的量。
+
+### 限流会先于风控出现
+
+本机 gateway 默认按地址（每秒 200）和按用户加接口限流。这三个脚本不带 `X-Forwarded-For`，所有请求算一个地址；账号又很少（order、pay 只有 `ATTACKERS` 个），按用户的限额也会先到。现象：汇总里 `rate_limited` 很多、`lt_reason{reason:RATE_LIMITED}` 不为 0，风控的拒绝反而少，这时量到的是限流不是风控。要看风控，把限流放开：按地址的限流用 `RATE_LIMIT_IP=off`（本机 `RATE_LIMIT_IP=off make run`，集群上 `LOADTEST=1` 部署 gateway，和 claim 场景一样）；按用户的限额用 `RATE_LIMIT_USER` 按接口覆盖（格式 `operationId=速率/桶,...`，值可以是 `off`，如 `createOrder=off`），或者调低 `RATE`/`ATTACKERS` 到限额以内。这样做之后，限流在生产里该不该先于风控是另一个问题，这里只是为了单独看风控。
+
+本机造不出地址的维度：gateway 不信任客户端写的 `X-Forwarded-For`，一台发压机只有一个地址（见设计文档 9b 第 5 节）。

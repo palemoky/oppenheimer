@@ -78,6 +78,7 @@ var operations = [...]operation{
 	{http.MethodPost, "/api/v1/coupon-batches/:batch_id/claim", "claimCoupon", callerUser},
 	{http.MethodGet, "/api/v1/coupons", "listCoupons", callerUser},
 	{http.MethodPost, "/api/v1/coupons/quote", "quoteCoupons", callerUser},
+	{http.MethodPost, "/api/v1/risk/verify", "verifyRisk", callerUser},
 	{http.MethodGet, "/api/v1/skus/:sku_id/stock", "getStock", callerUser},
 	{http.MethodGet, "/api/v1/merchants/:merchant_id/orders", "listMerchantOrders", callerUser},
 	{http.MethodGet, "/api/v1/stores/nearby", "listNearbyStores", callerUser},
@@ -159,6 +160,9 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"listCoupons": {Rate: 10, Burst: 20},
 	// 结算页每改一次商品或选的券就试算一次，比翻“我的券”频繁；每次要读两个下游。
 	"quoteCoupons": {Rate: 10, Burst: 20},
+	// 验证是人做的，一次验证换一个凭证。限得比别的写接口紧：这个接口可以被拿来试答案（设计文档 9b 第 4 节），
+	// 这里是唯一挡着它的东西。
+	"verifyRisk": {Rate: 1, Burst: 5},
 }
 
 // OperationIDs 返回规范里所有接口的 operationId，按字母序。

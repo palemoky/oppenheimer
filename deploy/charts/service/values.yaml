@@ -83,6 +83,8 @@ config:
 # 这些变量排在 env 列表的最前面，expandEnv 里的 $(变量名) 才能引用它们（被引用的必须在前面）。
 secretName: oppenheimer-mysql
 secretEnv: []          # - {name: MYSQL_ORDER_0_PASSWORD, key: order-0-app-password}
+#                        可选的 secret 指到别的 Secret（不写就是上面的 secretName）：risk 的验证密钥在单独的 risk-verify 里。
+#                        - {name: RISK_VERIFY_KEYS, key: keys, secret: risk-verify}
 # 引用上面变量的环境变量（DSN 在这里拼），原样写进 env。
 expandEnv: []          # - {name: MYSQL_DSN, value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(...)/db"}
 

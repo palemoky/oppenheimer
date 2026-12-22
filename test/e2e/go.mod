@@ -3,6 +3,7 @@ module github.com/palemoky/oppenheimer/test/e2e
 go 1.27
 
 require (
+	github.com/palemoky/oppenheimer/api v0.0.0
 	github.com/palemoky/oppenheimer/pkg v0.0.0
 	go.opentelemetry.io/proto/otlp v1.11.0
 	google.golang.org/grpc v1.85.0
@@ -35,3 +36,5 @@ require (
 )
 
 replace github.com/palemoky/oppenheimer/pkg => ../../pkg
+
+replace github.com/palemoky/oppenheimer/api => ../../api

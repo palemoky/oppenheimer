@@ -7,7 +7,9 @@
     {"name": "device.claim_user_distinct_1h", "kind": "distinct", "dim": "device", "member": "user", "scenes": ["coupon_claim"], "window": "1h", "buckets": 6},
     {"name": "ip.claim_user_distinct_10m", "kind": "distinct", "dim": "ip", "member": "user", "scenes": ["coupon_claim"], "window": "10m", "buckets": 10},
     {"name": "user.pay_cnt_1m", "kind": "count", "dim": "user", "scenes": ["pay"], "window": "1m", "buckets": 6},
-    {"name": "device.pay_user_distinct_1h", "kind": "distinct", "dim": "device", "member": "user", "scenes": ["pay"], "window": "1h", "buckets": 6}
+    {"name": "device.pay_user_distinct_1h", "kind": "distinct", "dim": "device", "member": "user", "scenes": ["pay"], "window": "1h", "buckets": 6},
+    {"name": "user.unpaid_orders_24h", "kind": "distinct", "dim": "user", "member": "order", "events": ["order.closed", "order.cancelled"], "window": "24h", "buckets": 12},
+    {"name": "user.pay_failed_10m", "kind": "distinct", "dim": "user", "member": "payment", "events": ["payment.failed"], "window": "10m", "buckets": 10}
   ],
   "rules": [
     {"id": "order.blacklist", "scene": "order_submit", "expr": "list.black", "action": "reject", "reason": "BLACKLISTED", "mode": "enforce"},
@@ -22,6 +24,8 @@
 
     {"id": "pay.blacklist", "scene": "pay", "expr": "list.black", "action": "reject", "reason": "BLACKLISTED", "mode": "enforce"},
     {"id": "pay.user_burst", "scene": "pay", "expr": "user.pay_cnt_1m > 20", "action": "verify", "reason": "PAY_TOO_FREQUENT", "mode": "enforce"},
-    {"id": "pay.device_many_users", "scene": "pay", "expr": "device.pay_user_distinct_1h >= 5", "action": "verify", "reason": "DEVICE_SHARED", "mode": "shadow"}
+    {"id": "pay.device_many_users", "scene": "pay", "expr": "device.pay_user_distinct_1h >= 5", "action": "verify", "reason": "DEVICE_SHARED", "mode": "shadow"},
+    {"id": "order.many_unpaid", "scene": "order_submit", "expr": "user.unpaid_orders_24h >= 10", "action": "verify", "reason": "ORDER_MANY_UNPAID", "mode": "shadow"},
+    {"id": "pay.many_failed", "scene": "pay", "expr": "user.pay_failed_10m >= 5", "action": "verify", "reason": "PAY_MANY_FAILED", "mode": "shadow"}
   ]
 }

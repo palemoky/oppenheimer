@@ -156,7 +156,10 @@ if ! MYSQL_DSN="$risk_dsn" "$BIN/risk" rules show >/dev/null 2>&1; then
   MYSQL_DSN="$risk_dsn" "$BIN/risk" rules publish -file "$ROOT/services/risk/rules/default.json" -note "run-local default" >/dev/null
   echo "published services/risk/rules/default.json to ${DB_PREFIX}risk_db"
 fi
-start risk 8091 MYSQL_DSN="$risk_dsn" RISK_REDIS_ADDR="127.0.0.1:${RISK_REDIS_PORT:-6382}" WORKER_ID=5
+# 验证凭证的签名密钥（设计文档 9b 第 4 节）：没给就每次启动随机生成一个。密钥不入库；本机重启后上一次的凭证
+# 作废（它们本来也只活 5 分钟）。要让凭证跨重启有效、或者几个 risk 进程共用，自己设 RISK_VERIFY_KEYS。
+risk_verify_keys="${RISK_VERIFY_KEYS:-$(openssl rand -hex 32)}"
+start risk 8091 MYSQL_DSN="$risk_dsn" RISK_REDIS_ADDR="127.0.0.1:${RISK_REDIS_PORT:-6382}" WORKER_ID=5 RISK_VERIFY_KEYS="$risk_verify_keys"
 # 给 -- 后面的命令用：风控的端到端用例（test/e2e/risk_test.go）暂停、恢复这个进程，模拟风控不响应。
 export E2E_RISK_PID="${pids[${#pids[@]}-1]}"
 # shellcheck disable=SC2086 # 有意按空格拆成几个 KEY=VALUE

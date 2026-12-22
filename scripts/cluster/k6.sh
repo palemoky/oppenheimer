@@ -2,7 +2,8 @@
 # 从 MacBook 发起，在发压机（Mac mini）上原生运行一个 k6 压测场景，打集群的入口。
 #
 #   scripts/cluster/k6.sh <场景名> [k6 的额外参数]
-#   场景名：order | flash | mixed | ratelimit | rider | nearby（对应 test/k6/<场景名>.js）
+#   场景名：order | flash | mixed | ratelimit | rider | nearby | claim | couponorder | attack-order | attack-claim | attack-pay
+#   （对应 test/k6/<场景名>.js）
 #
 # 例：
 #   SKUS=3001 RATE=30 DURATION=20s scripts/cluster/k6.sh order
@@ -53,15 +54,15 @@ REMOTE_BASE='oppenheimer-k6' # 相对发压机的 $HOME
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 
 if [ $# -lt 1 ]; then
-  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim|couponorder> [k6 的额外参数]" >&2
+  echo "用法: $0 <order|flash|mixed|ratelimit|rider|nearby|claim|couponorder|attack-order|attack-claim|attack-pay> [k6 的额外参数]" >&2
   exit 2
 fi
 SCENARIO="$1"
 shift
 case "$SCENARIO" in
-  order | flash | mixed | ratelimit | rider | nearby | claim | couponorder) ;;
+  order | flash | mixed | ratelimit | rider | nearby | claim | couponorder | attack-order | attack-claim | attack-pay) ;;
   *)
-    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim couponorder）" >&2
+    echo "未知场景: $SCENARIO（可选 order flash mixed ratelimit rider nearby claim couponorder attack-order attack-claim attack-pay）" >&2
     exit 2
     ;;
 esac
@@ -72,7 +73,8 @@ POLL_INTERVAL_MS POLL_BACKOFF POLL_MAX_INTERVAL_MS POLL_TIMEOUT_MS PAY_RATIO CAN
 RIDERS REPORT_INTERVAL_S ACCEPT_RATIO REJECT_RATIO DELIVER_S ORDER_RATE TRACK_RATIO TRACK_TIMEOUT_S TRACK_INTERVAL_MS SKU_MERCHANTS ORDER_START_S DRAIN_S
 DELIVERABLE_RATIO JITTER_M RADIUS_MIX NEARBY_LIMIT
 BATCH_ID DUP_RATIO CLAIM_RETRIES CLAIM_RETRY_BASE_MS
-QUANTITY SETTLE_DELAY_MAX"
+QUANTITY SETTLE_DELAY_MAX
+ATTACK_USER_BASE ATTACKERS DEVICES PAYS_PER_ORDER"
 
 # rider、nearby 场景要读数据文件（location-seed -k6-out 的输出）。DATA_FILE 是本机路径，不在 VARS 里，下面单独处理。
 DATA_LOCAL=""

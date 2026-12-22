@@ -47,7 +47,7 @@ func (s *server) ClaimCoupon(c *gin.Context, rawBatchID oas.BatchId, params oas.
 		return
 	}
 	// 风控在领券之前（设计文档 9a 第 8 节）。风控答不出来时这里默认是拒绝：券是送出去的钱。
-	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_COUPON_CLAIM, BatchId: batchID}, params.XDeviceId) {
+	if !s.riskCheck(c, &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_COUPON_CLAIM, BatchId: batchID}, params.XDeviceId, params.XRiskToken) {
 		return
 	}
 	resp, err := client.Claim(c.Request.Context(), &couponv1.ClaimRequest{

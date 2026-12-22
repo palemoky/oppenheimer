@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	RiskService_Decide_FullMethodName = "/oppenheimer.risk.v1.RiskService/Decide"
+	RiskService_Verify_FullMethodName = "/oppenheimer.risk.v1.RiskService/Verify"
 )
 
 // RiskServiceClient is the client API for RiskService service.
@@ -41,6 +42,11 @@ type RiskServiceClient interface {
 	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT   scene 未指定，或者 user_id 不是正数
 	//   FAILED_PRECONDITION  reason=RISK_UNAVAILABLE   还没有加载到任何规则集，降级
 	Decide(ctx context.Context, in *DecideRequest, opts ...grpc.CallOption) (*DecideResponse, error)
+	// Verify 核对一次验证（验证码之类）的答案，通过了发一个凭证（设计文档 9b 第 4 节）。
+	// 被要求验证（DECISION_VERIFY）的请求带着凭证重来时，要求验证的规则对它不再生效；拒绝的规则照旧。
+	// 凭证绑定用户和场景，几分钟内有效，只能用一次。验证本身是模拟的：答案对不对由风控的配置决定。
+	// 没有配置签名密钥时返回降级错误（FEATURE_DISABLED）。答案不对返回 PERMISSION_DENIED。
+	Verify(ctx context.Context, in *VerifyRequest, opts ...grpc.CallOption) (*VerifyResponse, error)
 }
 
 type riskServiceClient struct {
@@ -55,6 +61,16 @@ func (c *riskServiceClient) Decide(ctx context.Context, in *DecideRequest, opts 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DecideResponse)
 	err := c.cc.Invoke(ctx, RiskService_Decide_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *riskServiceClient) Verify(ctx context.Context, in *VerifyRequest, opts ...grpc.CallOption) (*VerifyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VerifyResponse)
+	err := c.cc.Invoke(ctx, RiskService_Verify_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +96,11 @@ type RiskServiceServer interface {
 	//   INVALID_ARGUMENT     reason=INVALID_ARGUMENT   scene 未指定，或者 user_id 不是正数
 	//   FAILED_PRECONDITION  reason=RISK_UNAVAILABLE   还没有加载到任何规则集，降级
 	Decide(context.Context, *DecideRequest) (*DecideResponse, error)
+	// Verify 核对一次验证（验证码之类）的答案，通过了发一个凭证（设计文档 9b 第 4 节）。
+	// 被要求验证（DECISION_VERIFY）的请求带着凭证重来时，要求验证的规则对它不再生效；拒绝的规则照旧。
+	// 凭证绑定用户和场景，几分钟内有效，只能用一次。验证本身是模拟的：答案对不对由风控的配置决定。
+	// 没有配置签名密钥时返回降级错误（FEATURE_DISABLED）。答案不对返回 PERMISSION_DENIED。
+	Verify(context.Context, *VerifyRequest) (*VerifyResponse, error)
 	mustEmbedUnimplementedRiskServiceServer()
 }
 
@@ -92,6 +113,9 @@ type UnimplementedRiskServiceServer struct{}
 
 func (UnimplementedRiskServiceServer) Decide(context.Context, *DecideRequest) (*DecideResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Decide not implemented")
+}
+func (UnimplementedRiskServiceServer) Verify(context.Context, *VerifyRequest) (*VerifyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Verify not implemented")
 }
 func (UnimplementedRiskServiceServer) mustEmbedUnimplementedRiskServiceServer() {}
 func (UnimplementedRiskServiceServer) testEmbeddedByValue()                     {}
@@ -132,6 +156,24 @@ func _RiskService_Decide_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RiskService_Verify_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VerifyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RiskServiceServer).Verify(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RiskService_Verify_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RiskServiceServer).Verify(ctx, req.(*VerifyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RiskService_ServiceDesc is the grpc.ServiceDesc for RiskService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -142,6 +184,10 @@ var RiskService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Decide",
 			Handler:    _RiskService_Decide_Handler,
+		},
+		{
+			MethodName: "Verify",
+			Handler:    _RiskService_Verify_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

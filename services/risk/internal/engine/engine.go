@@ -72,7 +72,10 @@ type CounterSource struct {
 	// Member 只用于 distinct：数的是哪个维度上不同的值。比如 Dim=device、Member=user 是“这台设备上有几个账号”。
 	Member string `json:"member,omitempty"`
 	// Scenes 是哪些场景的请求会让它加一。别的场景的规则也可以读它，只是不加。
-	Scenes []string `json:"scenes"`
+	Scenes []string `json:"scenes,omitempty"`
+	// Events 是哪些业务事件会让它加一（events.go 里的名字，比如 "order.closed"）。和 Scenes 只能有一个。
+	// 事件喂的计数只能是 Dim=user 的 distinct，Member 是 "order" 或 "payment"：见 compileEventCounter。
+	Events []string `json:"events,omitempty"`
 	// Window 是窗口的长度，time.ParseDuration 的写法（"1m"、"10m"、"1h"）。
 	Window  string `json:"window"`
 	Buckets int    `json:"buckets"`
@@ -195,6 +198,7 @@ type Scratch struct {
 	hits    []Hit
 	skipped []string
 	errored []string
+	replay  []ReplayRule
 }
 
 type counter struct {
@@ -204,6 +208,9 @@ type counter struct {
 	member Dim
 	// incr[scene] 为真表示这个场景的请求让它加一。
 	incr [numScenes]bool
+	// events[e] 为真表示这种事件让它加一；eventMember 是数事件里的哪个编号。只有事件喂的计数才有。
+	events      [numEvents]bool
+	eventMember eventMember
 }
 
 type rule struct {
@@ -229,6 +236,8 @@ type Set struct {
 	schema  *expr.Schema
 	scenes  [numScenes]scene
 	nRules  int
+	// byEvent[e] 是这种事件要加一的计数。
+	byEvent [numEvents][]*counter
 }
 
 // Version 是规则集的版本号。
@@ -269,13 +278,21 @@ func Compile(version int64, src SetSource) (*Set, error) {
 		fields = append(fields, expr.Field{Name: cs.Name, Type: expr.TypeInt})
 		counters = append(counters, c)
 	}
+	var byEvent [numEvents][]*counter
+	for _, c := range counters {
+		for e := range numEvents {
+			if c.events[e] {
+				byEvent[e] = append(byEvent[e], c)
+			}
+		}
+	}
 	// 名字重复（计数之间，或者计数和请求自带的特征之间）由 NewSchema 查出来。
 	schema, err := expr.NewSchema(fields)
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 
-	set := &Set{version: version, schema: schema, nRules: len(src.Rules)}
+	set := &Set{version: version, schema: schema, nRules: len(src.Rules), byEvent: byEvent}
 	// used[scene][slot] 记这个场景的规则读了哪些计数。
 	var used [numScenes]map[int]bool
 	seen := make(map[string]bool, len(src.Rules))
@@ -311,6 +328,9 @@ func Compile(version int64, src SetSource) (*Set, error) {
 }
 
 func compileCounter(cs CounterSource) (*counter, error) {
+	if len(cs.Events) > 0 {
+		return compileEventCounter(cs)
+	}
 	var kind window.Kind
 	switch cs.Kind {
 	case "count":

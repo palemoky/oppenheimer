@@ -11,8 +11,13 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
+	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/testdb"
+	risk "github.com/palemoky/oppenheimer/services/risk"
 )
 
 const defaultRules = "../../rules/default.json"
@@ -347,6 +352,143 @@ func TestLoadConfigRuleRefreshInterval(t *testing.T) {
 			}
 			if err == nil && cfg.ruleRefreshInterval != tt.want {
 				t.Errorf("interval = %v, want %v", cfg.ruleRefreshInterval, tt.want)
+			}
+		})
+	}
+}
+
+// insertDecision 往 decision 表里写一条留痕。
+func insertDecision(t *testing.T, db *sql.DB, id, user int64, at time.Time, orig riskv1.Decision, qty int64) {
+	t.Helper()
+	rec := &riskv1.DecisionRecord{
+		DecisionId: id,
+		Request:    &riskv1.DecideRequest{Scene: riskv1.Scene_SCENE_ORDER_SUBMIT, UserId: user},
+		Decision:   orig,
+		Features:   []*riskv1.Feature{{Name: "req.item_quantity", Value: &riskv1.Feature_IntValue{IntValue: qty}}},
+		DecideTime: timestamppb.New(at),
+	}
+	blob, err := proto.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testdb.MustExec(t, db, `INSERT INTO decision (decision_id, user_id, scene, decision, rule_set_version, degraded, decide_time, record)
+		VALUES (?, ?, 1, ?, 1, 0, ?, ?)`, id, user, int32(orig), at, blob)
+}
+
+const replayRules = `{
+  "counters": [],
+  "rules": [{"id": "qty", "scene": "order_submit", "expr": "req.item_quantity > 10", "action": "reject", "reason": "QTY", "mode": "enforce"}]
+}`
+
+func TestAdminReplay(t *testing.T) {
+	e := newAdminEnv(t)
+	if err := mysqlx.Migrate(t.Context(), e.db, risk.Migrations, risk.MigrationsDir); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	insertDecision(t, e.db, 1, 9001, now.Add(-time.Hour), riskv1.Decision_DECISION_PASS, 20)
+	insertDecision(t, e.db, 2, 101, now.Add(-time.Hour), riskv1.Decision_DECISION_PASS, 1)
+	insertDecision(t, e.db, 3, 102, now.Add(-30*time.Hour), riskv1.Decision_DECISION_PASS, 20)
+	f := writeFile(t, "r.json", replayRules)
+
+	type rates struct {
+		BlockRate      *float64 `json:"block_rate"`
+		FalseBlockRate *float64 `json:"false_block_rate"`
+	}
+	type output struct {
+		Scanned int64  `json:"scanned"`
+		Scene   string `json:"scene"`
+		Limit   int    `json:"limit"`
+		Rules   []struct {
+			ID   string `json:"id"`
+			Mode string `json:"mode"`
+			Hit  int64  `json:"hit"`
+		} `json:"rules"`
+		Changes struct {
+			AsWritten struct {
+				FromPass struct {
+					ToReject int64 `json:"to_reject"`
+				} `json:"from_pass"`
+			} `json:"as_written"`
+		} `json:"changes"`
+		Labels *struct {
+			Requests struct {
+				AsWritten rates `json:"as_written"`
+			} `json:"requests"`
+		} `json:"labels"`
+		Caveats []string `json:"caveats"`
+	}
+	run := func(args string) output {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runAdmin(t.Context(), e.cfg, strings.Fields(args), &out); err != nil {
+			t.Fatalf("%s: %v", args, err)
+		}
+		var o output
+		if err := json.Unmarshal(out.Bytes(), &o); err != nil {
+			t.Fatalf("output %q: %v", out.String(), err)
+		}
+		return o
+	}
+
+	// 默认是最近 24 小时：30 小时前的那条不算。
+	o := run("replay -file " + f + " -attack-users 9000-9999")
+	if o.Scanned != 2 || o.Scene != "all" || len(o.Rules) != 1 || o.Rules[0].ID != "qty" || o.Rules[0].Mode != "enforce" ||
+		o.Rules[0].Hit != 1 || o.Changes.AsWritten.FromPass.ToReject != 1 || len(o.Caveats) == 0 {
+		t.Errorf("default range: %+v", o)
+	}
+	if o.Labels == nil || o.Labels.Requests.AsWritten.BlockRate == nil || *o.Labels.Requests.AsWritten.BlockRate != 1 ||
+		o.Labels.Requests.AsWritten.FalseBlockRate == nil || *o.Labels.Requests.AsWritten.FalseBlockRate != 0 {
+		t.Errorf("labels %+v", o.Labels)
+	}
+	if o := run("replay -file " + f + " -since 48h -scene order_submit -limit 10"); o.Scanned != 3 || o.Scene != "order_submit" || o.Limit != 10 || o.Labels != nil {
+		t.Errorf("48h: %+v", o)
+	}
+	from, to := now.Add(-31*time.Hour).Format(time.RFC3339), now.Add(-29*time.Hour).Format(time.RFC3339)
+	if o := run("replay -file " + f + " -from " + from + " -to " + to); o.Scanned != 1 {
+		t.Errorf("from/to: %+v", o)
+	}
+	if o := run("replay -file " + f + " -from " + from); o.Scanned != 3 {
+		t.Errorf("from only: %+v", o)
+	}
+	if o := run("replay -file " + f + " -scene pay"); o.Scanned != 0 || len(o.Rules) != 0 {
+		t.Errorf("pay: %+v", o)
+	}
+}
+
+func TestAdminReplayUsage(t *testing.T) {
+	// 这些都在连库之前就失败：用不可达的库证明。编译不过的规则集也是。
+	cfg := config{mysqlDSN: "root:x@tcp(127.0.0.1:1)/nodb"}
+	good := writeFile(t, "r.json", replayRules)
+	bad := writeFile(t, "bad.json", strings.Replace(replayRules, "req.item_quantity > 10", "no.such.feature > 10", 1))
+	for name, args := range map[string]string{
+		"no file":           "replay",
+		"broken rule set":   "replay -file " + bad,
+		"since and from":    "replay -file " + good + " -since 1h -from 2026-01-01T00:00:00Z",
+		"negative since":    "replay -file " + good + " -since -1h",
+		"to without from":   "replay -file " + good + " -to 2026-01-01T00:00:00Z",
+		"bad from":          "replay -file " + good + " -from yesterday",
+		"bad to":            "replay -file " + good + " -from 2026-01-01T00:00:00Z -to tomorrow",
+		"empty range":       "replay -file " + good + " -from 2026-01-02T00:00:00Z -to 2026-01-01T00:00:00Z",
+		"same from and to":  "replay -file " + good + " -from 2026-01-01T00:00:00Z -to 2026-01-01T00:00:00Z",
+		"bad scene":         "replay -file " + good + " -scene refund",
+		"bad attack users":  "replay -file " + good + " -attack-users 5-1",
+		"zero limit":        "replay -file " + good + " -limit 0",
+		"unknown flag":      "replay -file " + good + " -bogus",
+		"stray argument":    "replay -file " + good + " extra",
+		"unreachable mysql": "replay -file " + good,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runAdmin(t.Context(), cfg, strings.Fields(args), &out)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if out.Len() != 0 {
+				t.Errorf("wrote %q", out.String())
+			}
+			if reachedDB := strings.Contains(err.Error(), "open mysql"); reachedDB != (name == "unreachable mysql") {
+				t.Errorf("error %q: reached the database %v", err, reachedDB)
 			}
 		})
 	}

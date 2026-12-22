@@ -81,3 +81,29 @@ func ruleHitAttrs(ruleID string, mode riskv1.RuleMode) metric.MeasurementOption 
 	}
 	return metric.WithAttributes(attribute.String("rule", ruleID), attribute.String("mode", m))
 }
+
+var (
+	verifyAttempts = otelx.Counter(meter, "risk.verify.attempts",
+		"验证的次数，按结果：issued 发了凭证；wrong 答案不对；disabled 没配密钥；error 签发出错")
+	tokenUses = otelx.Counter(meter, "risk.verify.tokens",
+		"决策时凭证的使用，按结果：accepted 认了并用掉；accepted_unchecked 认了但没能核对一次性（Redis 不可用）；"+
+			"replayed 用过了；expired 过期；mismatch 不是这个用户或场景的；bad_signature 签名不对；malformed 格式不对；disabled 没配密钥")
+
+	attemptIssued   = outcomeAttr("issued")
+	attemptWrong    = outcomeAttr("wrong")
+	attemptDisabled = outcomeAttr("disabled")
+	attemptError    = outcomeAttr("error")
+
+	tokenAccepted          = outcomeAttr("accepted")
+	tokenAcceptedUnchecked = outcomeAttr("accepted_unchecked")
+	tokenReplayed          = outcomeAttr("replayed")
+	tokenExpired           = outcomeAttr("expired")
+	tokenMismatch          = outcomeAttr("mismatch")
+	tokenBadSignature      = outcomeAttr("bad_signature")
+	tokenMalformed         = outcomeAttr("malformed")
+	tokenDisabled          = outcomeAttr("disabled")
+)
+
+func outcomeAttr(v string) metric.MeasurementOption {
+	return metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", v)))
+}
