@@ -1,14 +1,16 @@
 # risk 服务（设计文档 9a、9b）：风控。release 名 risk。只有 gateway 调它（gRPC 9089，规则在 deploy/cluster/mesh/risk.yaml）。
 replicas: 2   # 节点号各自从库里租（ADR-0028）；计数在 redis-risk 里，两个副本共用，决策是无状态的
 ports: {http: 8091, grpc: 9089}
-# CPU requests 有意定得比用量高（2026-12-22，阶段 9 计划“过载时给风控留够 CPU”）：300 单/秒（写入能力的 2 倍）下
-# 每个 Pod 量到业务容器 0.16 到 0.25 核、边车 0.07 到 0.15 核。别的服务的 requests 是用量的 0.5 到 0.8 倍（gateway.yaml 的说明），
-# 这里是 1.6 倍以上：gateway 到风控这一跳只有 0.1 秒，节点满的时候排队几十毫秒就超时，超时的下单是按预案放行的。
+# CPU requests 定到接近过载时的用量（2026-12-22，ADR-0080）：300 单/秒（写入能力的 2 倍）下每个 Pod 量到
+# 业务容器 0.27 核、边车 0.15 核。别的服务的 requests 是用量的 0.5 到 0.8 倍（gateway.yaml 的说明），这里约 0.95 倍：
+# gateway 到风控这一跳只有 0.1 秒，节点满的时候排队几十毫秒就超时，超时的下单是按预案放行的。
+# 100m 加 50m 时 8.5% 的下单被放行，现在是 0.11%。不再往上加：400m 加 150m 试过（0.02%），
+# 但那样一个工作节点坏掉时另一个装不下受理路径的替身（差 105m）；现在余 45m。
 # requests 是抢 CPU 时的权重，不是上限；不设 CPU limits。
-resources: {cpu: 400m, memoryRequestMi: 64, memoryLimitMi: 512}
+resources: {cpu: 300m, memoryRequestMi: 64, memoryLimitMi: 512}
 # 边车三项要一起写（gateway.yaml 的说明）：内存照网格的默认值。
 istio:
-  proxy: {cpu: 150m, memory: 64Mi, memoryLimit: 192Mi}
+  proxy: {cpu: 100m, memory: 64Mi, memoryLimit: 192Mi}
 
 config:
   # mutex、block 剖析的采样（和其余服务一样常开；起步值和开销的对照见设计 4b 第 8 节、chart 的 values 注释）。
