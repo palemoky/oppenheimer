@@ -260,7 +260,7 @@ gateway 限流和 rider 场景一样（每个请求带按用户号算出的 `X-F
 
 ### 用法
 
-本机用 `scripts/k6-local.sh attack-order` 这样跑（它认这三个场景名，`ATTACK_USER_BASE`、`ATTACKERS`、`DEVICES`、`PAYS_PER_ORDER` 会传进去，结果照常放在 `tmp/k6/<RUN_ID>/`）；`scripts/cluster/k6.sh` 的白名单里还没有它们。下面的例子直接用 k6（这三个脚本不读数据文件），变量用 `-e` 传，和其他场景同名的（`RATE`、`DURATION`、`STAGES`、`MAX_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT`、`SKUS`）含义不变。
+本机用 `scripts/k6-local.sh attack-order` 这样跑（它认这三个场景名，`ATTACK_USER_BASE`、`ATTACKERS`、`DEVICES`、`PAYS_PER_ORDER` 会传进去，结果照常放在 `tmp/k6/<RUN_ID>/`）；集群上用 `scripts/cluster/k6.sh attack-order`（2026-12-22 起认这三个场景和这四个变量）。下面的例子直接用 k6（这三个脚本不读数据文件），变量用 `-e` 传，和其他场景同名的（`RATE`、`DURATION`、`STAGES`、`MAX_VUS`、`BASE_URL`、`HOST_HEADER`、`RUN_ID`、`REQ_TIMEOUT`、`SKUS`）含义不变。
 
 ```sh
 # 刷单：20 个账号，共 10 次/秒，跑 2 分钟
