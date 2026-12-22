@@ -105,7 +105,21 @@ func claimFrom(t *testing.T, userID int64, batchOf func() (string, error)) strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := mustCall(t, http.MethodPost, "/api/v1/coupon-batches/"+batch+"/claim", userID, newKey(), nil)
+	// 领券在风控不可用时按预案答 503 RISK_UNAVAILABLE（“稍后再试”）。并行的用例里有成批下单的
+	// （抢购 300 个并发），CI 的机器上能把风控的决策顶过边车的 0.1 秒，连续 5 次之后 gateway 的边车
+	// 把风控摘除 5 秒，这段时间里的领券都是 503（2026-12-22 PR #54 的 e2e 就是这样挂了 9 个用例）。
+	// 用到券的用例不是在测风控，照客户端该做的带同一个幂等键重试；被风控挡住的请求没有到过 coupon。
+	key := newKey()
+	var r response
+	eventually(t, 20*time.Second, "the claim to get past the risk check", func() bool {
+		r = mustCall(t, http.MethodPost, "/api/v1/coupon-batches/"+batch+"/claim", userID, key, nil)
+		if r.status != http.StatusServiceUnavailable || r.errorCode() != "RISK_UNAVAILABLE" {
+			return true
+		}
+		t.Logf("claim coupon: risk is unavailable (ejected by the sidecar after another test's burst?), retrying")
+		time.Sleep(200 * time.Millisecond)
+		return false
+	})
 	if r.status != http.StatusOK {
 		t.Fatalf("claim coupon: status %d: %s", r.status, r.body)
 	}
