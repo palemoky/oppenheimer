@@ -36,6 +36,9 @@ config:
   # 附近的门店、能不能送、骑手的接口、查配送进展（设计文档 10b）。规则在 deploy/cluster/mesh/location.yaml 的 from-gateway、gateway-to-location。
   # 删掉这一行再滚动一次，这 9 条路由的开关在启动时关上（答 503 FEATURE_DISABLED），别的接口不受影响。
   LOCATION_ADDR: location:9087
+  # 风控（设计文档 9a）：下单、领券、支付三个入口先问风控。规则在 deploy/cluster/mesh/risk.yaml 的 from-gateway（0.1 秒）、gateway-to-risk。
+  # 删掉这一行再滚动一次就是关掉风控（三个入口都不调、全部放行）。RISK_FAIL_POLICY 没写：风控答不出来时用代码里默认的预案（按场景放行或拒绝）。
+  RISK_ADDR: risk:9089
   RATE_LIMIT_REDIS_ADDR: cluster://redis-cache.redis.svc:6379
   # 入口的 Envoy 会在 X-Forwarded-For 里追加客户端地址。入口 Pod 的地址不固定，先信整个 Pod 网段；
   # 任何 Pod 都能伪造这个头的问题留给 2d 的 NetworkPolicy（设计文档 7.5）。

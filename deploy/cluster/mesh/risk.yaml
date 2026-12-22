@@ -1,0 +1,70 @@
+# 调到 risk 的流量在网格里的规则（设计文档 2d 的 3.4，ADR-0029；risk 是设计文档 9a），和 risk 自己的边车的设置。
+# 对两个命名空间各 kubectl apply -n 一次（scripts/cluster/services.sh），所以 host 都写短名字。
+# 数值和本机手写的边车（deploy/envoy/gateway.yaml 的 to_risk）是同一套；Go 的测试核对这里的超时和代码里的常量一致
+# （gateway 的 TestHopTimeoutMatchesMesh，对 risk 用的是 RiskHopBudget，不是别的下游的 DownstreamHopBudget）。改数时一起改。
+# 每个字段为什么这样写见 payment.yaml 的注释，这里只写 risk 自己的。
+#
+# 只有 gateway 一个调用方：下单、领券、支付三个入口都先问风控，用户在等。
+# 超时 0.1 秒，等于 gateway 进程里的跳时限（services/gateway/internal/httpapi/risk.go 的 RiskHopBudget，进程里是它加
+# grpcx.SidecarMargin，让边车先超时），和本机边车 deploy/envoy/gateway.yaml 的 to_risk 是同一个数。
+# 比别的下游（3 秒）短得多：风控的决策不碰数据库，正常几毫秒，100 毫秒已经是出了问题；超时之后 gateway 按场景的预案放行或拒绝。
+# 兜底路由的时限也用 0.1 秒：别的调用方（目前没有）不该比 gateway 更能拖住风控。
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: risk
+spec:
+  hosts: [risk]
+  http:
+    - name: from-gateway
+      match:
+        - sourceLabels: {app.kubernetes.io/name: gateway}
+      route:
+        - destination: {host: risk, port: {number: 9089}}
+      timeout: 0.1s
+      retries: {attempts: 0}
+    - name: from-anyone-else
+      route:
+        - destination: {host: risk, port: {number: 9089}}
+      timeout: 0.1s
+      retries: {attempts: 0}
+---
+# gateway 对 risk 的并发上限和摘除。
+# 并发上限 1024：9a 的 CI 上 128 不够（下单、领券、支付三个入口都先过风控，它看到的是入口的全部并发）。
+# 这一跳只有 0.1 秒，在途数 = 入口并发 × 风控的耗时，不会积压；溢出时立刻 UNAVAILABLE，gateway 按预案走，不会拖慢请求。
+# 摘除照 coupon：连续 5 次 5xx 摘 30 秒；两个副本都被摘除时请求立刻失败，gateway 按预案处理。
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: gateway-to-risk
+spec:
+  host: risk
+  workloadSelector:
+    matchLabels: {app.kubernetes.io/name: gateway}
+  trafficPolicy:
+    connectionPool:
+      tcp: {connectTimeout: 1s}
+      http: {http2MaxRequests: 1024, http1MaxPendingRequests: 1024}
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+      minHealthPercent: 0
+      splitExternalLocalOriginErrors: false
+    loadBalancer:
+      localityLbSetting: {enabled: false}
+---
+# risk 自己的边车：入站的并发上限，出站只下发本命名空间和 istio-system 的服务（它不调别的服务）。
+apiVersion: networking.istio.io/v1
+kind: Sidecar
+metadata:
+  name: risk
+spec:
+  workloadSelector:
+    labels: {app.kubernetes.io/name: risk}
+  # 入站 1024（和 coupon 的一样）：每个 gateway 的 Pod 最多同时发来 1024 个，入站不该比一个调用方的出站先满。
+  inboundConnectionPool:
+    http: {http2MaxRequests: 1024, http1MaxPendingRequests: 1024}
+  egress:
+    - hosts: ["./*", "istio-system/*"]

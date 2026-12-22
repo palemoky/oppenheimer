@@ -596,19 +596,24 @@ func meshEdgeRoute(t *testing.T, path string, routes []meshRoute, caller string)
 	return meshRoute{}, false
 }
 
-// TestHopTimeoutMatchesMesh：gateway 到六个下游的 VirtualService 路由都存在，timeout 等于 DownstreamHopBudget、不重试；
+// TestHopTimeoutMatchesMesh：gateway 到七个下游的 VirtualService 路由都存在，timeout 等于 DownstreamHopBudget、不重试；
 // 并且每个文件里的每条路由都有 timeout 和 retries.attempts: 0，没有 match 的兜底路由在最后
 // （Istio 取第一条匹配的，兜底放前面会吃掉后面所有的路由）。
 func TestHopTimeoutMatchesMesh(t *testing.T) {
-	for _, callee := range []string{"order", "inventory", "payment", "orderindex", "coupon", "location"} {
+	for _, callee := range []string{"order", "inventory", "payment", "orderindex", "coupon", "location", "risk"} {
 		t.Run(callee, func(t *testing.T) {
+			// 风控这一跳的预算比别的下游短得多（RiskHopBudget，设计文档 9a 第 8 节），其余都是 DownstreamHopBudget。
+			budget := DownstreamHopBudget
+			if callee == "risk" {
+				budget = RiskHopBudget
+			}
 			path := "../../../../deploy/cluster/mesh/" + callee + ".yaml"
 			routes := meshRoutes(t, path)
 			if len(routes) == 0 {
 				t.Fatalf("%s: VirtualService has no http routes", path)
 			}
 			if r, ok := meshEdgeRoute(t, path, routes, "gateway"); ok {
-				checkMeshRoute(t, path, r, DownstreamHopBudget)
+				checkMeshRoute(t, path, r, budget)
 			}
 			for _, r := range routes {
 				checkMeshRoute(t, path, r, 0)

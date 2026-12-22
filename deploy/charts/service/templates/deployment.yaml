@@ -123,7 +123,7 @@ spec:
             - name: {{ .name }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ $.Values.secretName }}
+                  name: {{ .secret | default $.Values.secretName }}
                   key: {{ .key }}
             {{- end }}
             - name: HTTP_ADDR

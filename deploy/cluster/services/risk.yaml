@@ -1,0 +1,29 @@
+# risk 服务（设计文档 9a、9b）：风控。release 名 risk。只有 gateway 调它（gRPC 9089，规则在 deploy/cluster/mesh/risk.yaml）。
+replicas: 2   # 节点号各自从库里租（ADR-0028）；计数在 redis-risk 里，两个副本共用，决策是无状态的
+ports: {http: 8091, grpc: 9089}
+# 资源先照 coupon 的数（一个库、一个消费者）：风控在受理路径上、每个请求都问一次，但决策只读 Redis 里的计数，
+# 还没有在集群上压测过，压测之后按实测重定。边车用网格的默认值 50m。
+resources: {cpu: 100m, memoryRequestMi: 64, memoryLimitMi: 512}
+
+config:
+  # mutex、block 剖析的采样（和其余服务一样常开；起步值和开销的对照见设计 4b 第 8 节、chart 的 values 注释）。
+  DEBUG_MUTEX_FRACTION: "100"
+  DEBUG_BLOCK_RATE: "1ms"
+  # 消费 order.events 等事件做特征（设计文档 9b），topic 由 risk 启动时自己建（kafkax.EnsureTopics）。
+  KAFKA_BROKERS: kafka-kafka-bootstrap.kafka.svc:9092
+  # 滑动窗口的计数和布隆过滤器：单实例、不落盘、noeviction（deploy/cluster/redis/redis-risk.yaml）。
+  # 它不在时风控按“计数不可用”降级，gateway 按场景的预案放行或拒绝；服务本身照常启动。
+  RISK_REDIS_ADDR: redis-risk.redis.svc:6379
+  # 不设 RISK_VERIFY_ANSWER：验证的答案用代码里的默认。
+
+# 库在共享实例上（deploy/cluster/mysql/mysql-main.yaml 的 databases）。
+secretEnv:
+  - {name: MYSQL_MAIN_PASSWORD, key: main-app-password}
+  # 验证凭证的签名密钥：不在 oppenheimer-mysql 里，单独一个 Secret risk-verify（scripts/cluster/services.sh 在部署 risk 之前
+  # 确保它存在，没有就随机生成一个；密钥不进仓库）。凭证只活 5 分钟，换密钥只是让手里的凭证作废。
+  # 格式见 services/risk/internal/verify.ParseKeys：逗号分隔的十六进制串，openssl rand -hex 32 生成的一个就够（多个用于轮换）。
+  - {name: RISK_VERIFY_KEYS, key: keys, secret: risk-verify}
+expandEnv:
+  - name: MYSQL_DSN
+    value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/risk_db"
+  # 不设 WORKER_ID：节点号启动时从自己的库里租（ADR-0028），每个副本各一个。

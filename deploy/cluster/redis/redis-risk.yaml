@@ -1,0 +1,91 @@
+# redis-risk：风控的滑动窗口计数和布隆过滤器（设计文档 9a、9b，ADR-0074）。命名空间 redis，
+# 由 scripts/cluster/middleware.sh redis-risk 用 kubectl apply 装（不是 Helm：只有一个 Deployment 和一个 Service）。
+#
+# 单实例、不持久化、noeviction，和本机 compose 里的 redis-risk 是同样的参数：
+#   - 为什么不做高可用：里面全是带过期时间的计数和一个可重建的布隆过滤器，丢了就是计数从零攒起、布隆过滤器重建，
+#     不会放大成资损。这期间风控按“计数不可用”降级（gateway 按场景的预案放行或拒绝），下单、领券、支付不会停。
+#     为它做主从加 Sentinel，换来的只是“计数少丢几秒”，代价是多两个 Pod 和一套要维护的故障切换。所以不要主从、不要卷，
+#     Pod 没了重新起一个空的就行。
+#   - noeviction：计数被悄悄淘汰的话阈值会偏松，而且看不出来；写满时宁可写失败（风控降级，指标上看得见）。
+#   - 没有放进 redis-cache（Cluster）：那边是 allkeys-lru，会淘汰计数；而且风控的计数是最密的写入，不该和查询缓存、限流抢内存。
+# 内存：maxmemory 256mb，容器给 384Mi：Redis 的实际占用会超过 maxmemory（复制缓冲、碎片、fork 之外的开销），
+# 上限刚好等于 maxmemory 的话写满之前就先被 OOM 杀掉，看不到 noeviction 的报错。
+# 没有设密码，和另外几套 Redis 一样靠集群内网。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-risk
+  namespace: redis
+  labels: &labels
+    app.kubernetes.io/name: redis-risk
+    app.kubernetes.io/part-of: middleware
+spec:
+  replicas: 1
+  # 先停旧的再起新的：只有一个实例，新旧两个同时在的话 risk 的连接分在两个空的 Redis 上。
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis-risk
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      priorityClassName: middleware
+      # 优先放到 k3s-server：两个工作节点的内存 requests 已经很满，那里的余量要留给一个节点不在时另一个节点的替身（ADR-0061）。
+      # 用“优先”不是“必须”。
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: Exists}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:8.10.3
+          args:
+            - --appendonly
+            - "no"
+            - --save
+            - ""
+            - --maxmemory
+            - 256mb
+            - --maxmemory-policy
+            - noeviction
+            # 主线程被卡住超过 100 毫秒记一笔（LATENCY LATEST），和 redis-gate、redis-geo 一样；只记录，不改行为。
+            - --latency-monitor-threshold
+            - "100"
+          ports:
+            - {name: redis, containerPort: 6379}
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {memory: 384Mi}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: [redis-cli, ping]}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-risk
+  namespace: redis
+  labels:
+    app.kubernetes.io/name: redis-risk
+    app.kubernetes.io/part-of: middleware
+spec:
+  selector:
+    app.kubernetes.io/name: redis-risk
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
