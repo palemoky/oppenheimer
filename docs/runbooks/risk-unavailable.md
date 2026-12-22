@@ -1,6 +1,6 @@
 # 风控不可用或降级
 
-覆盖的告警：`RiskUnavailable`（critical）、`RiskDecisionsDegraded`（warning）
+覆盖的告警：`RiskUnavailableFast`（critical）、`RiskUnavailable`（critical）、`RiskDecisionsDegraded`（warning）
 
 规则：[business.yaml](../../deploy/cluster/monitoring/rules/business.yaml) 的 `business.risk` 组。出处：设计 [9a](../design/9a-risk.md) 第 8 节、[ADR-0074](../adr/0074-risk-sync-check-at-gateway.md)。阈值都是先定的，没有压测依据，9c 之后再校准。
 
@@ -15,11 +15,12 @@ gateway 在下单、领券、支付三个入口同步调 risk 的 `Decide`（时
 | 领券 `coupon_claim` | 拒绝 | 503 `RISK_UNAVAILABLE`（放行等于告诉薅券的人先把风控打挂） |
 
 - **`RiskUnavailable`**：`gateway_risk_checks_total` 里 `fail_open`、`fail_closed` 占全部检查（不含 `off`）的比例超过 5%，而且这个场景每秒至少 0.1 次，持续 3 分钟，按场景。这是最重要的一条：放行的那一半没有人会从用户侧发现，只有它能发现。风控连续 5 次超时，边车把它摘掉（`MeshEndpointEjected`），之后立刻失败、立刻走预案，比例接近 100%。
+- **`RiskUnavailableFast`**：同一个比例，看 1 分钟、超过 50%、持续 30 秒，按场景。意思是“风控基本没了”：挂了，或者变慢超过这一跳的 0.1 秒（对 gateway 是一回事）。注入后约 70 秒响；长的故障里它先响，两三分钟后 `RiskUnavailable` 跟着响。5% 到 50% 之间的漏（过载时一部分超时）只有慢的那条响。
 - **`RiskDecisionsDegraded`**：风控能答，但 `risk_decisions_total{degraded="true"}` 占（不含 `unavailable` 的）决策的比例超过 20%，持续 5 分钟。意思是计数（`redis-risk`）读不到或熔断器（`risk_counters`）打开了：读计数的规则被跳过，频控不起作用，只剩名单和不读计数的规则。
 
 ## 影响
 
-- `RiskUnavailable`：下单、支付在没有风控的情况下放行，刷单和攻击没有拦截；领券的用户收 503。**现在就看。** 主链路本身（限流、库存闸门、限购）还在，所以不会超卖。
+- `RiskUnavailableFast`、`RiskUnavailable`：下单、支付在没有风控的情况下放行，刷单和攻击没有拦截；领券的用户收 503。**现在就看。** 主链路本身（限流、库存闸门、限购）还在，所以不会超卖。
 - `RiskDecisionsDegraded`：风控没有倒，但频控（按用户、设备、地址的计数）没有在起作用，名单还在。当天看；在被攻击时现在就看。
 
 ## 先看什么
@@ -79,12 +80,13 @@ gateway 在下单、领券、支付三个入口同步调 risk 的 `Decide`（时
 
 ## 怎么人为触发它
 
-要动集群的故障注入先登记到 [phase-9-risk.md](../plan/phase-9-risk.md)，并拿到主人对具体做法的同意。待定，建议：
+要动集群的故障注入先登记到 [phase-9-risk.md](../plan/phase-9-risk.md)，并拿到主人对具体做法的同意。2026-12-22 做过一轮（做法和结果在那份计划的“故障实验”一项），下面是建议的做法：
 
-- `RiskUnavailable`：把 risk 缩到 0（`kubectl -n oppenheimer scale deploy/risk --replicas=0`，做完缩回原来的副本数），有下单流量时 3 分钟左右响；领券场景会同时看到 503 `RISK_UNAVAILABLE`。或者给 risk 的 Pod 注入延迟（`scripts/cluster/fault.sh`）。
+- `RiskUnavailable`：把 risk 缩到 0（`kubectl -n oppenheimer scale deploy/risk --replicas=0`，做完缩回原来的副本数），有下单流量时 `RiskUnavailableFast` 一分多钟响、`RiskUnavailable` 3 分钟左右响；领券场景会同时看到 503 `RISK_UNAVAILABLE`。或者给 risk 的 Pod 注入延迟（`scripts/cluster/fault.sh`）。
 - `RiskDecisionsDegraded`：把 risk 的开关 `risk_counters` 关掉（`scripts/cluster/degrade.sh risk risk_counters off`）：计数那一侧走降级，决策带 `degraded`，5 分钟后响。做完 `... auto` 恢复。
 - 只想验证路由和通知，用 [README](README.md) 里往 Alertmanager 塞合成告警的办法。
 
 ## 历史
 
-（还没有真的响过）
+- 2026-12-22，计划内的故障实验（[phase-9-risk.md](../plan/phase-9-risk.md)“故障实验”一项）：R1（两个 risk 挂住，100 秒后被存活探针重启）和 R3（risk 出向加 200 毫秒，2 分钟）里 `RiskUnavailable` 都响了，都是注入后 3 分半、故障已经结束之后。因此同一天加了 `RiskUnavailableFast`（还没有真的响过，只有规则的单元测试和当天数据的回放）。R2（`redis-risk` 缩到 0，2 分钟）里 `RiskDecisionsDegraded` 只到 pending，没有响，响的是 `BreakerOpen`。
+- R3 之后风控多关了 80 秒：摘除的时长按次数累加，延迟撤掉之后端点还被摘着。看到 `RiskUnavailable` 在故障修好之后还不消，先看 `MeshEndpointEjected` 和边车的 `ejections_active`，不用急着重启。

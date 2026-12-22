@@ -882,6 +882,29 @@ spec:
             summary: "场景 {{ $labels.scene }} 有 {{ $value | humanizePercentage }} 的风控检查失败、走了预案"
             description: "gateway 调不通风控（超时、被边车摘除，或者风控没有规则集）。这个场景的预案是放行（下单、支付）就是在没有风控的情况下放行，是拒绝（领券）就是用户在收 503 RISK_UNAVAILABLE。先分清是 risk 本身、redis-risk 还是网格。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-unavailable.md
+        # 同一件事的快的一条：上面那条是 5 分钟的比例加 for 3 分钟，9b 的故障实验里（风控全挂 100 秒、变慢 2 分钟）
+        # 它都是注入后 3 分半才响，那时故障已经结束了。这一条看 1 分钟的比例过半：风控整个不可用时 40 秒以内就过半
+        # （R1、R3 实测），加 for 30 秒，注入后 70 秒左右响。
+        # 50% 和上面的 5% 分工：过半是“风控基本没了”，要快；5% 到 50% 之间是漏（过载时一部分超时），慢的那条管。
+        # 不会被什么误触发（同一天的数据回放）：risk、gateway 的滚动发布 1 分钟的比例最高 0.1%；2 倍过载在
+        # 提了 risk 的 requests 之后最高 1%，之前最高 16%。
+        # 两条会一起响：长的故障里先响这条、两三分钟后响上面那条，同一份 runbook。
+        - alert: RiskUnavailableFast
+          expr: |
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome=~"fail_open|fail_closed"}[1m]))
+            /
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome!="off"}[1m]))
+            > 0.5
+            and
+            sum by (scene) (rate(gateway_risk_checks_total{k8s_namespace_name="oppenheimer",outcome=~"fail_open|fail_closed"}[1m])) > 0.1
+          for: 30s
+          labels:
+            severity: critical
+            service: risk
+          annotations:
+            summary: "场景 {{ $labels.scene }} 过去 1 分钟有 {{ $value | humanizePercentage }} 的风控检查失败、走了预案"
+            description: "gateway 基本调不通风控了（挂了、变慢超过 0.1 秒，或者没有规则集）。这个场景的预案是放行（下单、支付）就是在没有风控的情况下放行，是拒绝（领券）就是用户在收 503 RISK_UNAVAILABLE。先看 risk 的 Pod 和网格里它的端点。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/risk-unavailable.md
         # 风控能答，但带着降级标记：计数（redis-risk）读不到或熔断，读计数的规则被跳过，只剩名单和不读计数的规则。
         # 分子不含 unavailable（没有规则集，那种情况 RiskRuleSetNotLoaded 和 RiskUnavailable 管）。
         # 20%：redis-risk 一坏就是接近 100%，单个请求的计数超时是零星的；先定的。for 5 分钟：计数的熔断器冷却 5 秒，

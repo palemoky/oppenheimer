@@ -1502,6 +1502,44 @@ tests:
           - labels: '{}'
             value: 1
 
+  # r1b. 快的一条。order_submit：t=5m 起全部失败（通过的停住、失败 30 次/30 秒），t=6m 还没响（1 分钟的比例刚过半），
+  #      t=7m 响；慢的那条这时还没响（要到 t=8m 之后）。coupon_claim：失败一直占 17%（漏），快的不响，慢的管。
+  #      pay：t=5m 起只失败了 30 秒就好了（一次抖动），快的不响。
+  - name: r1b_risk_unavailable_fast
+    interval: 30s
+    input_series:
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="order_submit",outcome="pass"}'
+        values: '0+30x10 300x70'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="order_submit",outcome="fail_open"}'
+        values: '0x10 0+30x70'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="coupon_claim",outcome="pass"}'
+        values: '0+30x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="coupon_claim",outcome="fail_closed"}'
+        values: '0+6x80'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="pay",outcome="pass"}'
+        values: '0+30x10 300 330+30x69'
+      - series: 'gateway_risk_checks_total{k8s_namespace_name="oppenheimer",service_name="gateway",scene="pay",outcome="fail_open"}'
+        values: '0x10 30x70'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="RiskUnavailableFast",alertstate="firing"})
+        eval_time: 6m
+        exp_samples: []
+      - expr: count by (scene,severity) (ALERTS{alertname="RiskUnavailableFast",alertstate="firing"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{scene="order_submit",severity="critical"}'
+            value: 1
+      - expr: count by (scene) (ALERTS{alertname="RiskUnavailable",alertstate="firing"})
+        eval_time: 7m
+        exp_samples:
+          - labels: '{scene="coupon_claim"}'
+            value: 1
+      - expr: count by (scene) (ALERTS{alertname="RiskUnavailableFast",alertstate="firing"})
+        eval_time: 30m
+        exp_samples:
+          - labels: '{scene="order_submit"}'
+            value: 1
+
   # r2. 带降级标记的决策占 40%（redis-risk 不可用），t=5m 起：响。unavailable 的决策（没有规则集）不算在里面。
   - name: r2_risk_decisions_degraded_fires
     interval: 30s
