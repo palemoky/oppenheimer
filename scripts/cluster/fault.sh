@@ -24,9 +24,9 @@
 # 每个场景打印 PASS/FAIL 和量到的数，结束时打印结果表；任何一个 FAIL，退出码 1。
 #
 # 做的事，按顺序（同 scripts/cluster/chaos.sh，没有测试 Job：请求都从 MacBook 经入口发）：
-#   1. 构建并推送六个服务的镜像（E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG）
+#   1. 构建并推送九个服务和 e2e 镜像（灌基线数据的 Job 用它里面的 risk。E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG）
 #   2. 占用命名空间 oppenheimer-e2e（和 e2e、chaos 共用，规则见 e2e-lib.sh 的“命名空间的占用”）
-#   3. 建 e2e_* 库并授权；services.sh e2e-up 部署六个服务，values 在 e2e 那两层上
+#   3. 建 e2e_* 库并授权；灌基线数据（风控的规则集、门店和骑手，同 e2e.sh）；services.sh e2e-up 部署九个服务，values 在 e2e 那两层上
 #      再叠 deploy/cluster/services/fault/（关限流、gateway 和 inventory 各 2 个副本、打开边车的统计项）
 #   4. 灌 SKU 3001（库存很大），等网关经入口就绪
 #   5. 依次跑场景；结束时（无论成败）先把挂住的进程全部 SIGCONT，失败时收日志，再 e2e-down（E2E_KEEP=1 保留现场）
@@ -88,7 +88,7 @@ export E2E_OVERLAY_DIR="$ROOT/deploy/cluster/services/fault"
 if [[ "${FAULT_TELEMETRY:-0}" == 1 ]]; then
   E2E_OVERLAY_DIR="$E2E_OVERLAY_DIR:$ROOT/deploy/cluster/services/fault-telemetry"
 fi
-IMAGES="gateway order inventory payment orderindex cdc"
+IMAGES="gateway order inventory payment orderindex cdc coupon location risk e2e"
 SKIP_DEPLOY="${FAULT_SKIP_DEPLOY:-0}"
 
 MAX_HOLD="${FAULT_MAX_HOLD:-18}"
@@ -776,6 +776,9 @@ else
   e2e_create_dbs
   e2e_wait_replicated
 
+  "$HERE/services.sh" e2e-prepare
+  echo "==> seed data (risk baseline rules, location stores and riders)"
+  e2e_seed_data "$NS" "$IMAGE_TAG" "$E2E_RUN_ID" || die 2 "seeding the baseline data failed"
   "$HERE/services.sh" e2e-up
 
   # inventory 已经就绪，表已经迁移好了。闸门里的库存由 inventory 第一次用到这个 SKU 时从 MySQL 装载（seed.sh 的说明）。

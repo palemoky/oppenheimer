@@ -7,12 +7,13 @@
 # 参数原样交给测试二进制；不带 test. 前缀的 -run、-v 这类会补成 -test.run、-test.v（编译出来的测试二进制只认带前缀的）。
 #
 # 做的事，按顺序：
-#   1. 构建并推送六个服务和测试的镜像（同一个 tag，同 make deploy）。E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG
+#   1. 构建并推送九个服务和测试的镜像（同一个 tag，同 make deploy）。E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG
 #   2. 上一次保留下来的 e2e 命名空间还在，就先 services.sh e2e-down；再建命名空间并标成占用。
 #      命名空间正被另一次 e2e 或 chaos（scripts/cluster/chaos.sh，共用这个命名空间）占着就拒绝，退出码 3
 #   3. 拉起两个订单从库的复制，用 root 在各主库上重建 e2e_* 库并给 app、cdc 授权，等订单库复制到从库
-#   4. services.sh e2e-prepare（命名空间、Secret、OTLP 接收端的 Service），建测试 Job
-#   5. services.sh e2e-up 部署六个服务；Job 在这期间等网关经入口就绪（E2E_WAIT_READY）
+#   4. services.sh e2e-prepare（命名空间、Secret、OTLP 接收端的 Service）；起一次性的灌数据 Job（发布风控的基线规则集、
+#      灌配送用例的门店和骑手，要在服务启动之前做完）；建测试 Job
+#   5. services.sh e2e-up 部署九个服务；测试 Job 在这期间等网关经入口就绪（E2E_WAIT_READY）
 #   6. 把 Job 的日志流到终端（同时存一份到 tmp/），按 Job 的结果退出
 # 结束时（无论成败）：对两个订单从库 START REPLICA；失败时把各 Pod 的日志、事件收到 tmp/cluster-e2e-logs/；
 # 默认 services.sh e2e-down 删掉命名空间并清理中间件。E2E_KEEP=1 保留现场（命名空间和中间件里的东西都不删），
@@ -21,6 +22,8 @@
 # 为什么 Job 先于服务：OTLP 接收端在测试进程里。服务先起而接收端还没监听的话，gRPC 导出器连不上就按指数退避
 # 重连（最长 120 秒），部署要几分钟，测试开始时它可能正在等下一次重连，trace_test.go 要的 span 就丢了。
 # 本机的 make e2e 里服务和测试只隔几秒，没有这个问题。
+#
+# 和本机的差别：暂停风控进程的用例（要 E2E_RISK_PID，测试进程对别的 Pod 发不了信号）在这里跳过，别的用例两边一样。
 #
 # 网关看到的客户端地址：Job 访问入口的 LoadBalancer 地址，kube-proxy 在本节点上直接转给入口 Envoy 的 Pod，
 # 源地址是 Job 的 Pod 地址；入口 Envoy 把它写进 X-Forwarded-For，网关信任 Pod 网段（TRUSTED_PROXIES），
@@ -54,7 +57,7 @@ JOB_TEMPLATE="$ROOT/deploy/cluster/e2e/test-job.yaml"
 JOB="e2e"
 LOG_DIR="$ROOT/tmp/cluster-e2e-logs"
 # 服务的镜像都要；recon 不参与端到端测试。
-IMAGES="gateway order inventory payment orderindex cdc e2e"
+IMAGES="gateway order inventory payment orderindex cdc coupon location risk e2e"
 
 # 每个参数编码成 JSON 字符串（YAML 的流式序列认 JSON 的写法），只需要转义反斜杠和双引号。
 json_str() {
@@ -102,15 +105,7 @@ job_pod() {
   kubectl -n "$NS" get pods -l "job-name=$JOB" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
 }
 
-# Job 的结果：succeeded、failed 或空（还在跑）。
-job_result() {
-  local st
-  st="$(kubectl -n "$NS" get job "$JOB" -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)" || st=""
-  case "$st" in
-  1/*) echo succeeded ;;
-  */[1-9]*) echo failed ;;
-  esac
-}
+job_result() { e2e_job_result "$NS" "$JOB"; }
 
 # 失败时把现场收下来（e2e-lib.sh）。
 collect_logs() { e2e_collect_logs "$NS" "$LOG_DIR"; }
@@ -178,8 +173,11 @@ e2e_start_replicas
 e2e_create_dbs
 e2e_wait_replicated
 
-# ---------- 4. 命名空间、Secret、Job ----------
+# ---------- 4. 命名空间、Secret、数据、Job ----------
 "$HERE/services.sh" e2e-prepare
+# 放在建测试 Job 之前：测试 Job 的时限从建出来就开始算。
+echo "==> seed data (risk baseline rules, location stores and riders)"
+e2e_seed_data "$NS" "$IMAGE_TAG" "$E2E_RUN_ID"
 echo "==> test job"
 render_job "$REGISTRY_ADDR/oppenheimer/e2e:$IMAGE_TAG" "$@" | kubectl -n "$NS" apply -f - >/dev/null
 echo "    job $NS/$JOB created; it waits for the gateway before running the tests"

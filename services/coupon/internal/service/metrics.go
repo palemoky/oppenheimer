@@ -76,6 +76,8 @@ var (
 		"从闸门放行到券写进库里的时间")
 	holdsReaped = otelx.Counter(meter, "coupon.gate.reaped",
 		"回收任务还掉的未认领的占用数：受理了但消息没发出去，或者消息排队超过了宽限期")
+	reapDeferred = otelx.Counter(meter, "coupon.gate.reap.deferred",
+		"回收任务有到了宽限期的占用、这一轮却没有回收的次数，按原因分：gate_recovered 闸门刚恢复；landing_behind 落库最近失败过或者在消化积压；unknown 读不到落库的状态")
 	gateUnclaimed = otelx.Gauge(meter, "coupon.gate.unclaimed_holds",
 		"闸门里等着落库的占用数（回收任务每轮读一次）")
 	gateClaimed = otelx.Gauge(meter, "coupon.gate.claimed_holds",
@@ -93,6 +95,10 @@ var (
 	lostUserLimit = metric.WithAttributes(attribute.String("reason", "user_limit"))
 	lostDuplicate = metric.WithAttributes(attribute.String("reason", "duplicate_key"))
 	lostHoldGone  = metric.WithAttributes(attribute.String("reason", "hold_gone"))
+
+	deferGateRecovered = metric.WithAttributes(attribute.String("reason", "gate_recovered"))
+	deferLandingBehind = metric.WithAttributes(attribute.String("reason", "landing_behind"))
+	deferUnknown       = metric.WithAttributes(attribute.String("reason", "unknown"))
 
 	unknownSent    = metric.WithAttributes(attribute.String("outcome", "sent"))
 	unknownAbsent  = metric.WithAttributes(attribute.String("outcome", "absent"))

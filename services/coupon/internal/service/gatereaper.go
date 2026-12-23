@@ -95,6 +95,9 @@ func (r *GateReaper) Stop(ctx context.Context) error { return r.loop.Stop(ctx) }
 //
 // 闸门恢复之后的半个宽限期内不回收（理由同 order 的 Reaper.RunOnce）：闸门不可用期间落库认领不了，
 // 排队的占用的“年龄”却一直在涨；一恢复就回收会和刚恢复的落库抢，抢赢了用户得到过 200 的券就没了。
+//
+// 落库跟不上的时候也不回收（landingBehind，ADR-0082）：落库最近失败过，或者刚落的消息排了很久，
+// 这时“没人认领”说明不了“没人要”。等落库连续一段时间没有再报，才把还没人认领的当成孤儿。
 func (r *GateReaper) RunOnce(ctx context.Context) (returned int) {
 	now := r.svc.now()
 	var ids []int64
@@ -117,8 +120,23 @@ func (r *GateReaper) RunOnce(ctx context.Context) (returned int) {
 	if now.Before(r.holdUntil) || r.svc.gateRecoveredWithin(holdOff) {
 		if len(ids) > 0 {
 			r.logger.InfoContext(ctx, "coupon gate just recovered, not reaping unclaimed holds yet", "candidates", len(ids))
+			reapDeferred.Add(ctx, 1, deferGateRecovered)
 		}
 		ids = nil
+	}
+	if len(ids) > 0 {
+		behind, err := r.landingBehind(ctx, now)
+		switch {
+		case err != nil:
+			// 读不到就当它跟不上：多留一轮的代价是孤儿晚 10 秒还，回收错了的代价是一个得到过 200 的人没有券。
+			r.logger.WarnContext(ctx, "cannot tell whether the coupon landing is behind, not reaping this round", "candidates", len(ids), "error", err)
+			reapDeferred.Add(ctx, 1, deferUnknown)
+			ids = nil
+		case behind:
+			r.logger.WarnContext(ctx, "coupon landing is failing or working through a backlog, not reaping unclaimed holds yet", "candidates", len(ids))
+			reapDeferred.Add(ctx, 1, deferLandingBehind)
+			ids = nil
+		}
 	}
 	for _, id := range ids {
 		var res stockgate.ReapResult
@@ -213,6 +231,21 @@ func (r *GateReaper) UnloadEnded(ctx context.Context) (unloaded int) {
 		batchesUnloaded.Add(ctx, int64(unloaded))
 	}
 	return unloaded
+}
+
+// landingBehind 报告落库最近是不是跟不上（Service.noteLandingBehind 在闸门里记的）。
+//
+// “最近”取宽限期和两个落库事务的时限里长的那个。要比一个停住的落库相邻两次报告的间隔长：它一次尝试最长是
+// 一个事务的时限（landTxTimeout，30 秒），加上消费者重试的等待（最多 5 秒），不到 40 秒。比这个短的话，
+// 落库明明还停着，回收任务却会在两次报告之间以为它好了。
+// 落库恢复之后也要等这么久：积压的消息一条条认领，最后一条“排了很久”的落完之后再过这一段，剩下没人认领的才是孤儿。
+func (r *GateReaper) landingBehind(ctx context.Context, now time.Time) (behind bool, err error) {
+	window := max(r.cfg.Grace, 2*landTxTimeout)
+	err = r.call(ctx, func(ctx context.Context) (err error) {
+		behind, err = r.svc.gate.LandingBehindWithin(ctx, now, window)
+		return err
+	})
+	return behind, err
 }
 
 func (r *GateReaper) call(ctx context.Context, fn func(context.Context) error) error {

@@ -818,6 +818,53 @@ func (g *Gate) HoldsOlderThan(ctx context.Context, now time.Time, age time.Durat
 	return parseIDs("gate:holds", members)
 }
 
+// behindMarkTTL 是“落库跟不上”的记号在 Redis 里留多久。只是为了不留垃圾；LandingBehindWithin 的窗口不能比它长。
+const behindMarkTTL = time.Hour
+
+// ARGV: 前缀, 闸门的现在毫秒（空串表示取 Redis 的时钟）, 记号留多久（毫秒）。
+var markBehindScript = redis.NewScript(serverNowLua + `
+redis.call('SET', ARGV[1] .. 'gate:behind_at', gate_now(ARGV[2]), 'PX', ARGV[3])
+return 1
+`)
+
+// ARGV: 前缀, 闸门的现在毫秒（空串表示取 Redis 的时钟）, 窗口毫秒。
+var behindWithinScript = redis.NewScript(serverNowLua + `
+local at = redis.call('GET', ARGV[1] .. 'gate:behind_at')
+if at and tonumber(gate_now(ARGV[2])) - tonumber(at) < tonumber(ARGV[3]) then
+  return 1
+end
+return 0
+`)
+
+// MarkLandingBehind 记下“落库这会儿跟不上”的时刻：落库的一方在一次落库失败（库不通、事务超时）、
+// 或者发现手里的消息已经排了很久时调用。回收任务用 LandingBehindWithin 读它。
+//
+// 为什么需要它：回收任务认孤儿只看“占用多久没被认领”。落库停住的时候，排在队列里的占用同样没人认领，
+// 年龄一过宽限期就会被当成孤儿还掉，而它们的用户已经得到过成功的答复。心跳（gate:claim_at）分不出这种情况：
+// 落库每重试一次都会重新认领手里那一批，心跳一直是新的，队列后面的却一条都没动。
+//
+// 时刻用的是和占用登记同一个时钟（默认是 Redis 的），和各个副本的时钟无关。now 只在 WithRequestTime 时用。
+func (g *Gate) MarkLandingBehind(ctx context.Context, now time.Time) error {
+	err := markBehindScript.Run(ctx, g.rdb, nil, g.prefix, g.gateNowArg(now), behindMarkTTL.Milliseconds()).Err()
+	if err != nil {
+		return fmt.Errorf("stockgate: mark landing behind: %w", err)
+	}
+	return nil
+}
+
+// LandingBehindWithin 报告最近 d 之内有没有人调过 MarkLandingBehind。d 不能超过一小时（记号只留这么久）。
+// now 只在 WithRequestTime 时用。
+func (g *Gate) LandingBehindWithin(ctx context.Context, now time.Time, d time.Duration) (bool, error) {
+	if d <= 0 || d > behindMarkTTL {
+		return false, fmt.Errorf("stockgate: landing behind window %s out of range (0, %s]", d, behindMarkTTL)
+	}
+	n, err := behindWithinScript.Run(ctx, g.rdb, nil, g.prefix, g.gateNowArg(now), d.Milliseconds()).Int64()
+	if err != nil {
+		return false, fmt.Errorf("stockgate: read landing behind mark: %w", err)
+	}
+	return n == 1, nil
+}
+
 // ClaimedBefore 返回受理时间早于 before、已被认领而仍未结束的占用的订单号，最多 limit 个，最早的在前。
 // 正常情况下已认领的占用在订单进入终态时结束；长期不结束说明认领之后流程卡住了，需要人看。
 func (g *Gate) ClaimedBefore(ctx context.Context, before time.Time, limit int) ([]int64, error) {

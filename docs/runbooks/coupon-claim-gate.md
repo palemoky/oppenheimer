@@ -11,7 +11,7 @@
 1. 请求在 Redis 闸门（redis-gate，键前缀 `coupon:`）上放行，占住一个名额。
 2. 发一条消息到 Kafka 的 `coupon.claims`（8 个分区，等于券的 slot 数），同步答 200。
 3. coupon 自己用消费者组 `coupon.claims` 按批消费，一个事务写一批券，提交之后结清占用。
-4. 回收任务（日志里的 `gate-reaper`，10 秒一轮）还掉放行后超过宽限期（1 分钟）仍没被认领的占用。
+4. 回收任务（日志里的 `gate-reaper`，10 秒一轮）还掉放行后超过宽限期（1 分钟）仍没被认领的占用。落库最近 60 秒里失败过、或者刚落的消息排了超过 `CLAIM_MAX_WAIT` 时它这一轮不回收（ADR-0082；日志 `coupon landing is failing or working through a backlog`，指标 `coupon_gate_reap_deferred_total`）：断库期间放行的人的占用留着，等库恢复再落。
 
 用户在第 2 步已经拿到 200。所以第 3 步没写出券，就是“用户得到过 200、最后没有券”。
 
@@ -55,9 +55,14 @@
 
 ## 常见的原因和各自的处理
 
+**过载时领券大量 503（`COUPON_UNAVAILABLE`），coupon 日志里是调闸门超时**
+
+- 先看 redis-gate 主库所在节点的 CPU（`node_cpu_seconds_total`）。节点 95% 以上时 `redis-gate` 的容器抢不到 CPU（它的 requests 只有 100m）：在主库的容器里 `redis-cli --latency-history -i 5` 对本机的往返到十几毫秒就是这个（空闲时 0.1 毫秒）。Redis 自己的 CPU 用量这时并不高，慢查询日志也是空的。
+- 改大 coupon 的连接池（`REDIS_POOL_SIZE`）没有用，2026-12-22 试过。能做的只有降负载；`redis-gate` 的 requests 提不上去的原因见阶段 8 计划“按建议做的四件”的第 2 条。
+
 **`CouponClaimLost`**
 
-- **`hold_gone`，同时 `coupon_gate_reaped_total` 在涨。** 消息排队超过了宽限期，被回收任务还掉。落库太慢，按下面“落库慢”处理；已经丢的券无法补（用户拿到的 200 里有券号，可以用券号去库里核对是否真的没有）。要降低再发生的概率，先降背压的上限（`CLAIM_MAX_QUEUE`、`CLAIM_MAX_WAIT`），这两个值压测之后再定。
+- **`hold_gone`，同时 `coupon_gate_reaped_total` 在涨。** 消息排队超过了宽限期，被回收任务还掉。带 ADR-0082 的版本里，这只在落库整整 60 秒没有报过失败、也没有落过排了很久的消息之后才会发生（消费者进程整个不在，或者恢复之后积压消化得太慢）；`coupon_gate_reap_deferred_total{reason="landing_behind"}` 在涨说明回收任务正在等落库。落库太慢，按下面“落库慢”处理；已经丢的券无法补（用户拿到的 200 里有券号，可以用券号去库里核对是否真的没有）。要降低再发生的概率，先降背压的上限（`CLAIM_MAX_QUEUE`、`CLAIM_MAX_WAIT`），这两个值压测之后再定。
 - **`hold_gone`，`coupon_gate_reaped_total` 没涨。** 多半是 redis-gate 丢了数据：第 6 步确认有没有换主，或者实例重启过。丢的人数不超过当时还在路上的消息数。闸门重新装载之后会把这些名额放给后来的人，不超发。不需要补救，记下发生的时间和数量。
 - **`no_stock`、`user_limit`、`duplicate_key`。** Redis 丢过数据，闸门多放了人，库拒掉了。这是设计内的结果，**会自己收敛**：每拒一笔，闸门的偏差就小一份，丢的人数不会超过偏差本身。**不要手工改 Redis 里的数。**
 - **不是 Redis 的事而一直在涨。** 查日志里这几条拒绝的细节（批次、用户），可能是代码或数据的问题，交给开发者。

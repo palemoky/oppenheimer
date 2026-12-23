@@ -66,9 +66,45 @@ type landing struct {
 //
 // 返回错误时这一批会被重试、再退回逐条。每一步都可以重做：认领已认领的占用没有关系；库里已经有的券在事务里认得出来；
 // 结清、拒绝对不存在的占用什么都不做。数据本身不对的（解不出来、批次不存在）标成 Permanent 进死信。
+//
+// 这一批没有做成（不是数据本身不对，也不是自己被取消）时，在闸门里记一笔“落库跟不上”，回收任务看到就先不回收
+// （noteLandingBehind）。
 func (s *Service) HandleClaims(ctx context.Context, msgs []kafkax.Message) error {
 	_, err := s.handleClaims(ctx, msgs)
+	if err != nil && ctx.Err() == nil && !kafkax.IsPermanent(err) {
+		s.noteLandingBehind(ctx)
+	}
 	return err
+}
+
+// behindMarkEvery 是这个进程往闸门里写“落库跟不上”的最小间隔。记号的精度只要远小于回收任务等的那一分钟。
+const behindMarkEvery = time.Second
+
+// noteLandingBehind 在闸门里记一笔“落库这会儿跟不上”。两种时候调：一批没有落成（库不通、事务超时），
+// 或者手里的消息已经排了超过背压许诺的等待（MaxWait）。
+//
+// 为什么要记：回收任务认孤儿只看“占用多久没被认领”。落库停住的时候，排在后面的消息的占用同样没人认领，
+// 过了宽限期就被还掉，而这些用户已经得到过 200。2026-12-22 断库 3 分钟的实验里这样丢了 10921 个人：
+// 落库的消费者一直在重试手里那一批（那一批已经认领，回收任务不会动），后面排着的一万多条全被当成了孤儿。
+// 记号写在闸门里而不是进程里：回收任务只在一个副本上跑，落库停住的可能是另一个副本。
+//
+// 写不进去只记日志：闸门自己不可用时回收任务也回收不了，恢复之后它另有一段不回收的时间（GateReaper.RunOnce）。
+func (s *Service) noteLandingBehind(ctx context.Context) {
+	if s.gate == nil {
+		return // 没有闸门的服务不该在消费 coupon.claims（handleClaims 已经报错了），也没有地方可记
+	}
+	now := s.now()
+	if last := s.behindMarkedAt.Load(); last != 0 {
+		if d := now.Sub(time.Unix(0, last)); d >= 0 && d < behindMarkEvery {
+			return
+		}
+	}
+	err := s.gateCallWithin(ctx, landGateTimeout, func(ctx context.Context) error { return s.gate.MarkLandingBehind(ctx, now) })
+	if err != nil {
+		s.logger.WarnContext(ctx, "could not mark the coupon landing as behind, the reaper may return queued holds", "error", err)
+		return
+	}
+	s.behindMarkedAt.Store(now.UnixNano())
 }
 
 // landStats 是一次落库的结果，给测试核对用；指标是另外记的。
@@ -160,6 +196,19 @@ func (s *Service) landSlot(ctx context.Context, slot int, ls []*landing) (stats 
 	})
 	if err != nil {
 		return stats, fmt.Errorf("claim %d holds in slot %d: %w", len(ls), slot, err)
+	}
+	// 手里的消息已经排了超过背压许诺的等待：落库在消化积压，排在后面的只会更久。告诉回收任务先别回收。
+	// 在认领之后、写库之前记：这一批要是在库上卡住，记号已经在了。
+	if wait := s.gateCfg.Backlog.MaxWait; wait > 0 {
+		oldest := ls[0].coupon.ClaimedAt
+		for _, l := range ls[1:] {
+			if l.coupon.ClaimedAt.Before(oldest) {
+				oldest = l.coupon.ClaimedAt
+			}
+		}
+		if now.Sub(oldest) >= wait {
+			s.noteLandingBehind(ctx)
+		}
 	}
 	var live, gone []*landing
 	for i, l := range ls {

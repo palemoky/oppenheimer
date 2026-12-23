@@ -4,7 +4,8 @@ package e2e
 // 规则集和名单改了之后不重启就生效，拒绝的决定落进留痕，风控不响应时按场景的预案放行或拒绝。
 //
 // 依赖：E2E_RISK_BIN（risk 可执行文件，用它的 rules、list 子命令）、E2E_RISK_DSN（风控的库），由 scripts/e2e.sh 设；
-// 没有设时（集群上的 e2e，风控还没有部署）这些用例跳过。暂停风控的用例另外要 E2E_RISK_PID（scripts/run-local.sh 设）。
+// 集群上的 e2e 也设（deploy/cluster/e2e/test-job.yaml）；没有设时这些用例跳过。暂停风控的用例另外要 E2E_RISK_PID
+// （scripts/run-local.sh 设）：集群上测试进程对别的 Pod 发不了信号，只有它（TestRiskUnavailableFallsBackByScene）跳过。
 //
 // 隔离：这些用例发布的规则集对整个 gateway 生效，所以它们都不调用 t.Parallel()。go test 先依次跑完不并行的顶层用例，
 // 才放开并行的那些，所以发布规则集的时候没有别的用例在跑。即便如此，每条测试规则的条件都只认这个用例自己的

@@ -12,14 +12,15 @@
 # 同一个发压 Pod、同一条入口路径来量。
 #
 # 做的事，按顺序：
-#   1. 镜像：1b 的六个服务和 chaos 镜像（load、recon 加 busybox，发压用）照 images.sh 构建推送；1a 的四个镜像
+#   1. 镜像：1b 的九个服务、chaos 镜像（load、recon 加 busybox，发压用）和 e2e 镜像（灌基线数据的 Job 用它里面的 risk）
+#      照 images.sh 构建推送；1a 的四个镜像
 #      从 BENCH_1A_REF（默认 732f9ab，main 上合并 PR #2 的提交）的临时 worktree 构建（deploy/docker/bench1a.Dockerfile），
 #      名字 $REGISTRY_ADDR/oppenheimer/<服务>-1a:<短提交号>；仓库里已经有同名镜像就不重建（BENCH_1A_REBUILD=1 强制）。
-#      E2E_SKIP_IMAGES=1 跳过 1b 和 chaos 的构建，这时必须给 IMAGE_TAG
+#      E2E_SKIP_IMAGES=1 跳过 1b、chaos 和 e2e 的构建，这时必须给 IMAGE_TAG
 #   2. 占用命名空间 oppenheimer-e2e（和 e2e、chaos 共用，规则见 e2e-lib.sh 的“命名空间的占用”），suite 标成 bench
 #   3. services.sh e2e-prepare（Secret），建发压 Job：钉在 BENCH_LOAD_NODE 上，CPU requests BENCH_LOAD_CPU
 #   4. 每种架构（BENCH_ARCH=both 时先 1a 后 1b，不同时部署）：
-#        建库、部署、灌 SKU（5001 起 BENCH_SKU_COUNT 个，每个库存 BENCH_STOCK，不会卖完）、（1b）load warmup 装闸门、
+#        建库、（1b）灌基线数据（风控的规则集、门店和骑手，同 e2e.sh）、部署、灌 SKU（5001 起 BENCH_SKU_COUNT 个，每个库存 BENCH_STOCK，不会卖完）、（1b）load warmup 装闸门、
 #        等网关经入口就绪、预热一轮（BENCH_WARMUP，不计入结果），然后按档位各跑 BENCH_REPEAT 轮。每一轮：
 #        load run → 等落库停下（落库数连续 5 次不变）→ 从库里按这一轮的幂等键前缀统计落库数和时间 → 汇总一行。
 #        每一轮期间：kubectl top nodes 和 kubectl top pods -A --containers 每 BENCH_SAMPLE_INTERVAL 秒采样一次（看时间序列、峰值），
@@ -34,7 +35,8 @@
 #
 # ---------- 两边不对等的地方（输出的 conditions.txt 和对比表的表头都写了） ----------
 #   - 副本数：1a 每个服务 1 个副本（1a 的服务间直连 ClusterIP、节点号来自固定的 WORKER_ID，多副本会撞号，
-#     见 deploy/cluster/bench/1a.yaml）；1b 用设计值（gateway、order、inventory、payment、orderindex 各 2，cdc 1，不开 HPA）。
+#     见 deploy/cluster/bench/1a.yaml）；1b 用设计值（gateway、order、inventory、payment、orderindex 各 2，cdc 1，不开 HPA）；
+#     coupon、location、risk 各 1（用 e2e 那一层的副本数）。
 #     BENCH_1B_REPLICAS=1 把 1b 也压成每个服务 1 个副本（再叠一层 deploy/cluster/services/bench-single/）。
 #   - 数据库：1a 的三个库默认都在 mysql-main 一个实例上（同本机 bench 只有一个 MySQL），1b 的订单在两个分片实例上，
 #     库存和支付在 mysql-main。BENCH_1A_ORDER_MYSQL=order-0 把 1a 的订单库放到 mysql-order-0 上（库存仍在 mysql-main），
@@ -69,7 +71,7 @@
 # 或 http://bench1a.oppenheimer.test（1a），hostAliases 指到入口的 LoadBalancer 地址 192.168.50.51。Pod 访问
 # LoadBalancer 地址时，kube-proxy 在 Pod 所在的节点上就把它 DNAT 到入口 Envoy 的某个 Pod（集群内的地址，
 # 节点之间走 flannel 的 VXLAN，经宿主机的网桥），包不经过宿主机的有线网卡，更不经过 MacBook 和宿主机之间的百兆网线。
-# 百兆只影响从 MacBook 推镜像（1a 四个镜像加 1b 七个，每个十几 MB）和 kubectl 本身的流量。
+# 百兆只影响从 MacBook 推镜像（1a 四个镜像加 1b 的十一个，服务的镜像每个十几 MB，e2e 的更大）和 kubectl 本身的流量。
 # 每一轮记下的宿主机网卡字节数（nic_mb）用来核实：压测流量走了网卡的话，每轮会是几十到几百 MB；
 # 只剩 kubectl 的流量时是零点几 MB。
 #
@@ -134,7 +136,7 @@ MANIFEST_1A="$BENCH_DIR/1a.yaml"
 PHASE_SCRIPT="$ROOT/deploy/cluster/chaos/phase.sh"
 JOB="bench"
 CONTAINER="bench"
-IMAGES_1B="gateway order inventory payment orderindex cdc chaos"
+IMAGES_1B="gateway order inventory payment orderindex cdc coupon location risk chaos e2e"
 SERVICES_1A="inventory order payment gateway"
 PART_OF_1A="oppenheimer-bench1a"
 HOST_1A="bench1a.oppenheimer.test"
@@ -838,6 +840,8 @@ setup_1b() {
   e2e_start_replicas
   e2e_create_dbs
   e2e_wait_replicated
+  echo "==> 1b: seed data (risk baseline rules, location stores and riders)"
+  e2e_seed_data "$NS" "$IMAGE_TAG" "$RUN_ID" || die 1 "seeding the baseline data failed"
   # values：e2e 那两层之上叠 bench/，BENCH_1B_REPLICAS=1 时再叠 bench-single/，设了 BENCH_1B_ADMIT_MAX_QUEUE 再叠一层临时生成的。
   local overlay="$ROOT/deploy/cluster/services/bench"
   if [[ "$REPLICAS_1B" == 1 ]]; then overlay="$overlay:$ROOT/deploy/cluster/services/bench-single"; fi
@@ -889,7 +893,7 @@ finish() {
 
 # ---------- 1. 镜像 ----------
 if [[ "${E2E_SKIP_IMAGES:-}" == 1 ]]; then
-  [[ -n "${IMAGE_TAG:-}" ]] || die 2 "E2E_SKIP_IMAGES=1 needs IMAGE_TAG (the tag of the chaos and 1b images already in the registry)"
+  [[ -n "${IMAGE_TAG:-}" ]] || die 2 "E2E_SKIP_IMAGES=1 needs IMAGE_TAG (the tag of the chaos, e2e and 1b images already in the registry)"
 else
   IMAGE_TAG="${IMAGE_TAG:-$("$HERE/images.sh" tag)}"
   export IMAGE_TAG
@@ -941,7 +945,7 @@ kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.ca
   echo "skus $SKU_COUNT (from 5001), stock $STOCK each, users $USERS, qty $QTY, -pay 0 -cancel 0"
   echo "via $VIA (1a $HOST_1A, 1b $HOST_1B -> ingress $LB_GATEWAY_IP; service = gateway ClusterIP)"
   echo "load pod on $LOAD_NODE, cpu requests $LOAD_CPU, memory requests $LOAD_MEMORY, no cpu limit"
-  echo "replicas: 1a 1 per service (inventory, order, payment, gateway); 1b $REPLICAS_1B per service (gateway, order, inventory, payment, orderindex), cdc 1, no HPA"
+  echo "replicas: 1a 1 per service (inventory, order, payment, gateway); 1b $REPLICAS_1B per service (gateway, order, inventory, payment, orderindex), cdc, coupon, location, risk 1, no HPA"
   echo "1a databases: inventory and payment on mysql-main, order on $(order_1a_release); 1b: order on mysql-order-0/1 (2 shards), inventory and payment on mysql-main"
   echo "1b admission backlog limit: ${ADMIT_MAX_QUEUE:-service default (10000)}; rate limit off; PAYMENT_TIMEOUT 1h; HOLD_REAP_GRACE 1h; tracing off"
   echo "1b has an Istio sidecar per pod (except cdc) with mTLS between services, Kafka and Redis; 1a calls services directly over ClusterIP"

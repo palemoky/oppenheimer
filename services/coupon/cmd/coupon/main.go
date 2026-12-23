@@ -73,6 +73,10 @@ type config struct {
 	// gated 的批次答“暂时不可用”，direct 的批次和其他接口不受影响。
 	redisAddr   string
 	redisPrefix string
+	// redisPoolSize 是闸门 Redis 的连接池大小（REDIS_POOL_SIZE），不设时用 redisx.DefaultPoolSize。
+	// 受理、落库、回收、内存采样、结果不明的受理的核对共用这个池子。2026-12-21 的 C2 那一轮过载时两个副本各 32 条全部在用，
+	// 每次调用平均在池子上等 0.2 秒（阶段计划 8“阶段 8 留下的三个问题”）；这个变量是为了在集群上换一个数再量，默认值没有动。
+	redisPoolSize int
 	// backlog 是受理的背压，按 slot 计数；reaper 是回收任务的配置；landMaxBatch 是落库一个事务最多多少条消息。
 	backlog      stockgate.BacklogLimit
 	reaper       service.GateReaperConfig
@@ -193,6 +197,14 @@ func loadGateConfig(cfg *config) (err error) {
 		return errors.New("CLAIM_LAND_MAX_BATCH must not exceed 5000")
 	}
 	cfg.landMaxBatch = int(n)
+	pool, err := envInt("REDIS_POOL_SIZE", redisx.DefaultPoolSize)
+	if err != nil {
+		return err
+	}
+	if pool > 1024 {
+		return errors.New("REDIS_POOL_SIZE must not exceed 1024")
+	}
+	cfg.redisPoolSize = int(pool)
 	return nil
 }
 
@@ -310,7 +322,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 
 	// 领券第二版的闸门（设计文档 8b（五））。Redis 此刻连不上也照样起来（redisx.OpenLazy）。
 	rctx, cancelRedis := context.WithTimeout(ctx, 5*time.Second)
-	rdb, err := redisx.OpenLazy(rctx, redisx.Config{Addr: cfg.redisAddr}, logger)
+	rdb, err := redisx.OpenLazy(rctx, redisx.Config{Addr: cfg.redisAddr, PoolSize: cfg.redisPoolSize}, logger)
 	cancelRedis()
 	if err != nil {
 		return fmt.Errorf("open redis: %w", err)

@@ -1,6 +1,6 @@
 // 带配送的订单：门店查询、配送范围判断、下单时的范围检查、付款后派单、骑手接单和送达、拒绝后改派。
 //
-// 门店、配送范围和骑手由 scripts/e2e.sh 在 location 启动前用 location-e2e-seed 灌好；
+// 门店、配送范围和骑手在 location 启动前用 location-e2e-seed 灌好（本机是 scripts/e2e.sh，集群上是 e2e-seed 这个 Job）；
 // 下面的常数和 services/location/cmd/location-e2e-seed 里的一致，改的时候两边一起改。
 // 每个用例用自己的片区（门店、商家、两名骑手），片区之间隔 11 公里，比派单找骑手的最大半径（4 公里）远，
 // 所以用例可以并行，互不抢骑手。派单是异步的，全部用轮询加时限等状态，不 sleep 固定的时间。
