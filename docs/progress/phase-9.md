@@ -4,6 +4,25 @@
 
 ## 按时间的断点
 
+### 2026-12-22 约 16:25 UTC 写的（阶段 8 留下的三个问题和小项做完，没有提交）
+
+**写于 2026-12-22 约 16:25 UTC。**主人这次说的三件事（“可以做阶段 8 留下的三个问题”“做下小项”“同步下文档”）都做了，**什么都没有提交**。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后两项（“阶段 8 留下的三个问题”“收尾的小项”），小结在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md) 第 8 节。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
+
+- **一、过载时 coupon 调闸门慢在哪：`redis-gate` 的容器在满载的节点上抢不到 CPU**（requests 100m，节点 96%）。发压时在它自己的容器里对本机 `PING` 都要 10 到 25 毫秒（空闲 0.1 毫秒）；coupon 的连接池把它放大成每次调用再等 0.2 秒。**把连接池从 32 改成 128 没有用**（C3）。没有改集群上的任何配置。
+  - 顺带量到的：**风控接进领券之后，领券的容量从每秒 2000 出头降到了 2000 以下**（2000 那一档每秒 133 个 503）。C3 因此不是干净的对照，计划里照实写了。
+- **二、gated 的批次遇到断库 3 分钟（每秒 400 人次）：10921 个人得到 200、最后没有券。**断库后二三十秒照常放行，之后节点号的租约过期、全部答 503；放进来的人的占用满 60 秒被回收任务还掉。零超发，账平。恢复时落库比受理晚 45 秒（重试的退避），又排起 1.2 万人，差一二十秒没有再丢一批。coupon 没有被网格摘除（R1 之后的修改生效）。
+- **三、强杀闸门主库（每秒 1000 人次）：零丢失**，7.4 秒切换，被杀的 Pod 自己起来做从库，AOF 没坏。杀进程丢不了复制流的尾巴（已经写进套接字的内核照样发完），要丢得是断电或者断网。**闸门主库现在在 `redis-gate-0`。**
+- **小项**：`recon-changes` 换成了 `51ffeb9-p4`；**集群上的 e2e 带着 coupon、location、risk 跑过了**（59 过、1 跳过、0 失败）；领券第一版的 Redis 预筛不单独做（设计 8b（五）第 8 节，计划里勾了并写了原因）。
+- **文档**：ROADMAP 阶段 8 标了 ✅、阶段 9 补了 #57；阶段 8 计划补勾了“用户券表的分片方案”，加了八条面试考点；`plan-changes.md` 记了一笔。
+- **集群恢复成平常的样子了**（16:02 UTC）：见“集群现在”。`recon -since 60m` 四对差异 0，手工的 `recon-daily`（16:03 到 16:12 UTC）各对差异 0，四个批次（51、53、55、57）的九条核对都成立。
+- **没有提交的改动**（都在主检出）：
+  - 代码：`services/coupon/cmd/coupon/main.go`（新变量 `REDIS_POOL_SIZE`，默认 32、行为不变；`make lint`、`make test` 只对 coupon 这一个模块跑过）；`scripts/cluster/services.sh` 加 `LOADTEST_POOL128=1` 和 `deploy/cluster/services/loadtest-pool128/coupon.yaml`。
+  - 集群 e2e：`scripts/cluster/e2e.sh`、`images.sh`、`deploy/cluster/e2e/test-job.yaml`、`seed-job.yaml`（新）、`deploy/docker/e2e.Dockerfile`、`deploy/cluster/services/e2e/` 下三个文件、`Makefile`（帮助文字）。
+  - 文档：本文件、`ROADMAP.md`、阶段 8 计划、两篇小结、`progress/phase-9.md`、`plan-changes.md`。
+  - **全仓库的 `make lint test`、`make test-faults`、`make e2e` 没有跑**；集群上线上的 coupon 仍是 `ddbf7b1-p4`，不带这个新变量。
+- **本机**：compose 停着（12-22 约 15:23 UTC `make down`）。子 Agent 的 worktree 和分支删了。
+- 知道的小毛病：`chaos.sh`、`fault.sh`、`bench.sh` 的镜像清单还缺 coupon、location、risk，也不灌基线数据（没有改）；`e2e_clean_redis` 不清 `redis-geo`、`redis-risk` 里 `e2e-*` 的键。`BreakerOpen` 在断库那一轮没有响，没有查原因。恢复时几个 slot 锁批次行超时，没有查原因。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-22 约 13:45 UTC 写的（阶段 9 做完，PR #57 合并，集群恢复成平常的样子）
 
 **写于 2026-12-22 约 13:45 UTC。阶段 9 做完了**，小结在 [notes/9-risk.md](notes/9-risk.md)。12-22 的四个 PR（#54、#55、#56、#57）都合并了，最后一个是 [#57](https://github.com/palemoky/oppenheimer/pull/57)（快的告警、risk 最后的 requests、小结；13:44 UTC，merge commit `3556722`，CI 41 个检查全过）。都是主人说的合并，分支没有删。本地在 `phase-9-done`（从 `main` 的 `3556722` 起），工作区只有本文件这一处合并之后的改动，没有提交。**集群上的配置和 `main` 一致。**上一条断点在 [progress/phase-9.md](progress/phase-9.md)。主人 12-22 10:04 UTC 定的三件事都做了，之后又加了一件（风控的 CPU）：
