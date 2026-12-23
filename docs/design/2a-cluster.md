@@ -56,7 +56,7 @@ kubelet-arg:
   - eviction-hard=memory.available<200Mi,nodefs.available<5%,imagefs.available<5%
 ```
 
-agent：`server: https://192.168.50.40:6443`、`token`、`node-ip`，以及同样三行 `kubelet-arg`（`kube-reserved` 的内存改成 300Mi，agent 上没有控制面）。
+agent：`server: https://192.168.50.40:6443`、`token`、`node-ip`，以及同样三行 `kubelet-arg`（`kube-reserved` 的内存改成 300Mi，agent 上没有控制面）。后来加的：驱逐线（ADR-0051）、`allowed-unsafe-sysctls`（放行 MySQL 的 Pod 要的 `net.ipv4.tcp_retries2`，ADR-0083）；以 `deploy/cluster/k3s/agent.yaml` 为准。
 
 几个要理解的点：
 

@@ -14,3 +14,7 @@ kubelet-arg:
   - eviction-soft=memory.available<2500Mi
   - eviction-soft-grace-period=memory.available=30s
   - eviction-max-pod-grace-period=30
+  # 放行 net.ipv4.tcp_retries2，MySQL 的 Pod 要设它（ADR-0083）。它按网络命名空间隔离，但不在 Kubernetes 的安全名单里。
+  # 前两项是 k3s 自己默认放行的（自带的 servicelb 要用），这个参数是整体覆盖，所以一起写上。
+  # server 节点没有加：MySQL 不调度到控制面节点上（chart 的 nodeAffinity）。
+  - allowed-unsafe-sysctls=net.ipv4.ip_forward,net.ipv6.conf.all.forwarding,net.ipv4.tcp_retries2
