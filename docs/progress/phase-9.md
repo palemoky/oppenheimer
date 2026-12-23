@@ -4,6 +4,19 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 01:55 UTC 写的（PR #60 合并，order 上集群，kubelet 和 MySQL 的 `tcp_retries2`，第三次断库实验）
+
+**写于 2026-12-23 约 01:55 UTC。**主人 12-23 第三次说“都按建议”（合并 PR #60、order 上集群、改 kubelet 并重启三组 MySQL、再做一次断库实验）。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“PR #60 之后的四件”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **这一轮的改动在 PR [#61](https://github.com/palemoky/oppenheimer/pull/61) 里**（分支 `phase-8-tcp-retries2`）：`deploy/cluster/k3s/agent.yaml`、MySQL 的 chart、ADR-0083 和文档。没有 Go 代码。
+- **PR [#60](https://github.com/palemoky/oppenheimer/pull/60) 合并了**（01:32 UTC，`3dd027c`）：背压的索引保留一小时；order 的回收任务照 ADR-0082 改。
+- **order 上了集群**（`3dd027c-p4`，01:34；原来是 12-20 的 `27a2035-p4`，所以镜像里还带着这三天进 `main` 的 `pkg` 改动）。两个 Pod 就绪，探针下单没有失败。
+- **两个工作节点的 kubelet 放行了 `net.ipv4.tcp_retries2`**（01:36，[ADR-0083](adr/0083-mysql-tcp-retries2.md)）：只重启了两个 `k3s-agent`，没有 Pod 重建。k3s 默认放行的两项一起写在了参数里。
+- **三组 MySQL 滚动重启，带上了 `tcp_retries2=6`**（01:37 到 01:40）：六个实例都生效，主从角色没变，复制正常。重启的三分钟里探针失败 5 单，之后恢复。
+- **第三次断库实验（批次 61）：一个没丢，三处改动都验到了。**得到 200 的 67155 人，库里 67155 张。拿着批次行锁的旧连接在断库后 26 到 28 秒消失（原来约 210 秒）；库一通落库 2 秒内就动（原来 30 到 45 秒）；恢复后背压马上拒绝，未认领的占用停在断库时的 9153 往下掉（上次涨到 22227）。**一条预期说错了**：以为 429 会比上次多，实际更少（2701 对 4678），因为积压 30 秒就消化完了。
+- **集群恢复成平常的样子了**（01:51）：gateway 去掉 `LOADTEST=1`、副本数放开、两个对账 CronJob 恢复，没有残留的 Chaos Mesh 对象和注解；`recon -since 30m` 六组比较差异 0（包含 MySQL 重启的那几分钟）。本机 compose 停着。
+- 知道的小毛病：`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错（没有查，锁的两条是好的）。`BreakerOpen` 在断库的几轮里都没有响，没有查原因。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 01:25 UTC 写的（重做实验留下的四件做了三件，PR #60 开着，coupon 上了集群）
 
 **写于 2026-12-23 约 01:25 UTC。**主人 12-23 第二次说“都按建议”（重做实验之后留的四件）。过程在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“重做实验留下的四件”，上一项是重做实验本身。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
