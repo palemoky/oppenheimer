@@ -55,6 +55,12 @@
 
 ## 常见的原因和各自的处理
 
+**库断过之后又通了，落库却迟迟不动，日志里是 `lock coupon batch <批次>: context deadline exceeded`**
+
+- 断库那一刻正在要配额的连接还在 MySQL 那头活着、拿着 `coupon_db.coupon_batch` 那一行的锁（2026-12-23 抓到的；原理见阶段 8 计划“ADR-0082 上集群”一项）。它会在断库后约 205 秒、325 秒……的某一次 TCP 重传时自己消失，最多再等两分钟。
+- 确认：在 `mysql-main-0` 里查 `performance_schema.data_lock_waits` 连 `data_locks`，持锁的线程号明显比等锁的那几个小；不想等就 `KILL` 它对应的连接（`performance_schema.threads` 里查 `PROCESSLIST_ID`）。
+- 这段时间占用不会被回收（ADR-0082），不用抢救；看 `coupon_gate_reap_deferred_total{reason="landing_behind"}` 在涨就是回收任务在等。
+
 **过载时领券大量 503（`COUPON_UNAVAILABLE`），coupon 日志里是调闸门超时**
 
 - 先看 redis-gate 主库所在节点的 CPU（`node_cpu_seconds_total`）。节点 95% 以上时 `redis-gate` 的容器抢不到 CPU（它的 requests 只有 100m）：在主库的容器里 `redis-cli --latency-history -i 5` 对本机的往返到十几毫秒就是这个（空闲时 0.1 毫秒）。Redis 自己的 CPU 用量这时并不高，慢查询日志也是空的。

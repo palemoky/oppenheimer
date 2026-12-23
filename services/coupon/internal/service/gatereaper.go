@@ -37,6 +37,12 @@ const (
 	DefaultGateReapBatchSize = 1000
 	DefaultGateUnloadEvery   = time.Minute
 	DefaultGateUnloadAfter   = idempotencyGrace
+	// DefaultGateIndexHorizon 是背压的索引里一个条目最多留多久（stockgate.BacklogLimit.IndexHorizon）：比这更老的当成残留丢掉。
+	// 原来取的是“两倍宽限期加一轮”（130 秒），前提是没人认领的占用活不过宽限期。ADR-0082 之后这个前提不成立：
+	// 落库跟不上时占用会一直留着，它们从索引里被丢掉，背压就数不到它们，库一恢复就照常放人
+	// （2026-12-23 的实验：还有一万个老占用没落，30 秒里又放进一万多人）。所以取一个比“能容忍的断库时长”长的数。
+	// 它原本要防的残留（不认识索引的旧版本认领了占用）在领券上不存在：领券第二版从第一个版本起就带索引。
+	DefaultGateIndexHorizon = time.Hour
 	// stuckAfter 是已认领的占用多久没有结束就报出来。落库的一批最多做几十秒。
 	stuckAfter = 10 * time.Minute
 )
@@ -69,6 +75,10 @@ func NewGateReaper(svc *Service, cfg GateReaperConfig) (*GateReaper, error) {
 	cfg.BatchSize = cmp.Or(cfg.BatchSize, DefaultGateReapBatchSize)
 	cfg.UnloadEvery = cmp.Or(cfg.UnloadEvery, DefaultGateUnloadEvery)
 	cfg.UnloadAfter = cmp.Or(cfg.UnloadAfter, DefaultGateUnloadAfter)
+	if cfg.Grace > stockgate.MaxLandingBehindWindow {
+		return nil, fmt.Errorf("new gate reaper: grace %s is longer than %s, the reaper could not tell whether the landing is behind",
+			cfg.Grace, stockgate.MaxLandingBehindWindow)
+	}
 	r := &GateReaper{svc: svc, cfg: cfg, logger: svc.logger.With("component", "gate-reaper")}
 	loop, err := worker.New(worker.Config{Name: "gate-reaper", Interval: cfg.Interval, Logger: r.logger, Guard: cfg.Guard},
 		func(ctx context.Context) error {

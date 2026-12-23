@@ -8,6 +8,9 @@ import (
 	"time"
 
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
+	"github.com/palemoky/oppenheimer/pkg/idgen"
+	"github.com/palemoky/oppenheimer/pkg/kafkax"
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
 )
 
 // 未认领的旧占用被归还（并删除幂等键），宽限期内的和已认领的不动。
@@ -279,5 +282,129 @@ func TestReaperQueueCountWithGateUnavailable(t *testing.T) {
 	r.refreshQueued(t.Context())
 	if after, ok := r.queuedNow(); !ok || after != before {
 		t.Fatalf("queued = %+v (ok %v) after failed reads, want unchanged %+v", after, ok, before)
+	}
+}
+
+// 落库停住的时候（这里是库存服务调不通），排在后面的订单的占用同样没人认领。它们不是孤儿：
+// 用户拿到过 202，依赖恢复之后这些订单要照常落库。回收任务在落库报过“跟不上”的这段时间里不回收（ADR-0082）。
+// 改之前：停满一个宽限期，排着的订单全被还掉。
+func TestReaperWaitsWhileLandingFails(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	head := e.submit(t, 1, "head", items(skuA, 1))
+	var queued []*orderv1.Order
+	for i := range 3 {
+		queued = append(queued, e.submit(t, int64(2+i), "queued", items(skuA, 1)))
+	}
+
+	// 停 3 分钟。消费者一直在重试手里的那一条，每次都失败；回收任务每 10 秒一轮。
+	for elapsed := time.Duration(0); elapsed < 3*time.Minute; elapsed += DefaultReapInterval {
+		e.inv.inject("Reserve", fault{err: errTimeout})
+		if err := e.land(t, head.GetOrderId()); err == nil || kafkax.IsPermanent(err) {
+			t.Fatalf("landing with inventory down = %v, want a retryable error", err)
+		}
+		if st := e.reaper.RunOnce(t.Context()); st.Returned != 0 {
+			t.Fatalf("%s into the outage the reaper returned %d holds, want 0", elapsed, st.Returned)
+		}
+		e.clock.Advance(DefaultReapInterval)
+	}
+	if d := counterDelta(t, "order.gate.reap.deferred", map[string]string{"reason": "landing_behind"}, func() {
+		e.reaper.RunOnce(t.Context())
+	}); d != 1 {
+		t.Fatalf("reap.deferred{reason=landing_behind} grew by %d, want 1", d)
+	}
+
+	// 恢复：手里的那一条和排着的都落进去。
+	e.mustLand(t, head.GetOrderId())
+	for _, o := range queued {
+		e.mustLand(t, o.GetOrderId())
+		if h, ok := e.hold(t, o.GetOrderId()); !ok || !h.Claimed {
+			t.Fatalf("order %d: hold = %+v, %v, want claimed", o.GetOrderId(), h, ok)
+		}
+	}
+	if n := e.orderRows(t); n != 4 {
+		t.Fatalf("orders = %d, want 4", n)
+	}
+
+	// 落库不再报了之后，真正的孤儿照常回收：记号过了窗口才算数。
+	orphan := e.submit(t, 9, "orphan", items(skuA, 1))
+	e.clock.Advance(DefaultReapGrace + time.Second)
+	if st := e.reaper.RunOnce(t.Context()); st.Returned != 1 {
+		t.Fatalf("stats once the landing is healthy again = %+v, want 1 returned", st)
+	}
+	if _, ok := e.hold(t, orphan.GetOrderId()); ok {
+		t.Error("orphan hold still exists")
+	}
+}
+
+// 依赖恢复之后落库在消化积压：每一条都落成了，没有失败可报，但落的是排了很久的消息，
+// 排在更后面的占用一样老。回收任务照样不回收，直到落库追上来。
+func TestReaperWaitsWhileLandingDrainsBacklog(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ids, err := idgen.New(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := mustNew(t, Deps{Store: e.store, Gate: e.gate, Sender: e.sender, Inventory: e.inv, IDs: ids, Logger: e.svc.logger},
+		Config{
+			Clock: e.clock.Now, OrderEventsTopic: testEventsTopic, SubmitTopic: testSubmitTopic, CloseDelayTopic: testCloseTopic,
+			Backlog: stockgate.BacklogLimit{MaxWait: DefaultReapGrace / 2, MaxStale: 100},
+		})
+	reaper, err := NewReaper(svc, ReaperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queued []*orderv1.Order
+	for i := range 4 {
+		o, err := submitWith(t, svc, int64(1+i), "queued")
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued = append(queued, o)
+	}
+	// 这几单排了两分钟才开始落，一条一条地落，每条之间回收任务跑一轮。
+	e.clock.Advance(2 * time.Minute)
+	for _, o := range queued {
+		if err := landWith(t, e, svc, o.GetOrderId()); err != nil {
+			t.Fatal(err)
+		}
+		if st := reaper.RunOnce(t.Context()); st.Returned != 0 {
+			t.Fatalf("reaper returned %d holds while the landing was draining the backlog, want 0", st.Returned)
+		}
+		e.clock.Advance(DefaultReapInterval)
+	}
+	for _, o := range queued {
+		if h, ok := e.hold(t, o.GetOrderId()); !ok || !h.Claimed {
+			t.Fatalf("order %d: hold = %+v, %v, want claimed", o.GetOrderId(), h, ok)
+		}
+	}
+}
+
+// 只有“重试可能成功”的失败才记：消息本身不对的进死信，落库并没有停住，不该因此不回收。
+func TestSubmitHandlerMarksBehindOnlyForRetryableFailures(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	behind := func() bool {
+		t.Helper()
+		b, err := e.gate.LandingBehindWithin(t.Context(), e.clock.Now(), time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if err := e.svc.SubmitHandler(0)(t.Context(), kafkax.Message{Topic: testSubmitTopic, Value: []byte("not a message")}); !kafkax.IsPermanent(err) {
+		t.Fatalf("undecodable message: %v, want a permanent error", err)
+	}
+	if behind() {
+		t.Fatal("a poison message marked the landing as behind")
+	}
+	o := e.submit(t, 1, "k", items(skuA, 1))
+	e.inv.inject("Reserve", fault{err: errTimeout})
+	if err := e.land(t, o.GetOrderId()); err == nil {
+		t.Fatal("landing with inventory down succeeded")
+	}
+	if !behind() {
+		t.Fatal("a failed landing did not mark the landing as behind")
 	}
 }

@@ -36,6 +36,7 @@ var (
 	transitionsCounter = otelx.Counter(meter, "order.transitions", "Order status transitions completed by this process")
 	paymentDelayHist   = otelx.Histogram(meter, "order.payment.delay", "Time from a payment result to the order becoming paid")
 	reclaimedCounter   = otelx.Counter(meter, "order.sweeper.reclaimed", "Orders and holds reclaimed by background tasks, by kind")
+	reapDeferred       = otelx.Counter(meter, "order.gate.reap.deferred", "Reaper rounds that left overdue unclaimed holds alone, by reason")
 	readsCounter       = otelx.Counter(meter, "order.reads", "Display reads by the source of the result and read mode")
 )
 
@@ -273,6 +274,13 @@ var (
 	reclaimCloseExpired  = metric.WithAttributes(attribute.String("kind", "close_expired"))
 	reclaimCreateTimeout = metric.WithAttributes(attribute.String("kind", "create_timeout"))
 	reclaimOrphanHold    = metric.WithAttributes(attribute.String("kind", "orphan_hold"))
+)
+
+// 回收任务这一轮没有回收的原因（order.gate.reap.deferred 的 reason）。
+var (
+	deferGateRecovered = metric.WithAttributes(attribute.String("reason", "gate_recovered"))
+	deferLandingBehind = metric.WithAttributes(attribute.String("reason", "landing_behind"))
+	deferUnknown       = metric.WithAttributes(attribute.String("reason", "unknown"))
 )
 
 func reclaimed(ctx context.Context, kind metric.MeasurementOption) {

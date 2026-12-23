@@ -821,6 +821,10 @@ func (g *Gate) HoldsOlderThan(ctx context.Context, now time.Time, age time.Durat
 // behindMarkTTL 是“落库跟不上”的记号在 Redis 里留多久。只是为了不留垃圾；LandingBehindWithin 的窗口不能比它长。
 const behindMarkTTL = time.Hour
 
+// MaxLandingBehindWindow 是 LandingBehindWithin 能问的最长窗口。回收任务的窗口不短于它的宽限期，
+// 所以宽限期不能比这个长（装配回收任务时检查），否则每一轮都问不出结果、永远不回收。
+const MaxLandingBehindWindow = behindMarkTTL
+
 // ARGV: 前缀, 闸门的现在毫秒（空串表示取 Redis 的时钟）, 记号留多久（毫秒）。
 var markBehindScript = redis.NewScript(serverNowLua + `
 redis.call('SET', ARGV[1] .. 'gate:behind_at', gate_now(ARGV[2]), 'PX', ARGV[3])

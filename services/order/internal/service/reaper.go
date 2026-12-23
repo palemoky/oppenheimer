@@ -35,6 +35,43 @@ const (
 // reapCallTimeout 是回收任务每次访问 Redis 的时限。
 const reapCallTimeout = time.Second
 
+// DefaultBacklogIndexHorizon 是背压的每条队列的索引里一个条目最多留多久（stockgate.BacklogLimit.IndexHorizon），
+// 比这更老的当成残留丢掉。原来取“两倍宽限期加一轮”（130 秒），前提是没人认领的占用活不过宽限期。
+// 落库跟不上时回收任务不回收（ADR-0082）之后这个前提不成立：占用会一直留着，从索引里被丢掉之后背压就数不到它们，
+// 依赖一恢复就照常放人，而队列里还压着断开期间的那些（2026-12-23 在领券上看到的）。所以取一个比能容忍的中断长的数。
+// 它原本防的残留只来自不认识这份索引的旧版本（2026-11-23 之前的），现在没有这样的实例了。
+const DefaultBacklogIndexHorizon = time.Hour
+
+// behindMarkEvery 是这个进程往闸门里记“落库跟不上”的最小间隔。记号的精度只要远小于回收任务等的那一分钟。
+const behindMarkEvery = time.Second
+
+// noteLandingBehind 在闸门里记一笔“落库这会儿跟不上”（stockgate.MarkLandingBehind）。两种时候调：
+// 一条消息没有落成（订单库写不进去、库存服务调不通、处理超时），或者落的消息已经排了超过背压许诺的等待。
+//
+// 为什么要记：回收任务认孤儿只看“占用多久没被认领”。落库停住的时候，消费者手里的那几条已经认领、一直在重试，
+// 排在它们后面的消息的占用同样没人认领，过了宽限期就被还掉，而这些用户拿到过 202。领券上同一个形状的回收任务
+// 在 2026-12-22 断库 3 分钟的实验里这样丢了 10921 个人（ADR-0082）。
+// 记号写在闸门里而不是进程里：回收任务只在一个副本上跑，落库停住的可能是另一个副本。
+//
+// 落库按 key 并发，依赖一坏每条 lane 都在失败，所以先抢到这一个间隔的才去写；写不进去也等下一个间隔。
+// 闸门自己不可用时写不进去没有关系：那时回收任务也回收不了，恢复之后它另有一段不回收的时间（Reaper.RunOnce）。
+func (s *Service) noteLandingBehind(ctx context.Context) {
+	now := s.now()
+	last := s.behindMarkedAt.Load()
+	if last != 0 {
+		if d := now.Sub(time.Unix(0, last)); d >= 0 && d < behindMarkEvery {
+			return
+		}
+	}
+	if !s.behindMarkedAt.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	err := s.gateCallWithin(ctx, reapCallTimeout, func(ctx context.Context) error { return s.gate.MarkLandingBehind(ctx, now) })
+	if err != nil && !isBreakerOpen(err) {
+		s.logger.WarnContext(ctx, "could not mark the order landing as behind, the reaper may return queued holds", "error", err)
+	}
+}
+
 // Reaper 回收孤儿占用（设计文档 6.4），实现 app.Component：
 // 受理时 Hold 成功、消息却没发出去（进程在两步之间崩溃），占用就没人认领，数量永远少一块。
 //
@@ -76,6 +113,10 @@ func NewReaper(svc *Service, cfg ReaperConfig) (*Reaper, error) {
 	cfg.Interval = cmp.Or(cfg.Interval, DefaultReapInterval)
 	cfg.Grace = cmp.Or(cfg.Grace, DefaultReapGrace)
 	cfg.BatchSize = cmp.Or(cfg.BatchSize, DefaultReapBatchSize)
+	if cfg.Grace > stockgate.MaxLandingBehindWindow {
+		return nil, fmt.Errorf("new reaper: grace %s is longer than %s, the reaper could not tell whether the landing is behind",
+			cfg.Grace, stockgate.MaxLandingBehindWindow)
+	}
 	r := &Reaper{svc: svc, cfg: cfg, logger: svc.logger.With("component", "reaper")}
 	loop, err := worker.New(worker.Config{
 		Name:     "hold-reaper",
@@ -121,6 +162,10 @@ type ReapStats struct {
 // 或者回收任务自己上一轮列占用失败（这个实例可能只跑周期任务，没有别的调用去喂熔断器）。
 // 两个都是本进程的见闻：消费者在别的实例上、而只有那个实例连不上 Redis 时，这里看不到，不会等。
 //
+// 落库跟不上的时候也不回收（landingBehind，ADR-0082）：落库最近失败过，或者刚落的消息排了很久，
+// 这时“没人认领”说明不了“没人要”。等落库连续一段时间没有再报，才把还没人认领的当成孤儿。
+// 这个记号在闸门里，别的实例上的消费者停住了这里也看得到。读不到记号时同样不回收。
+//
 // 每轮最后还顺带读一次闸门的队列长度给指标用（refreshQueued），它不影响这一轮的结果。
 func (r *Reaper) RunOnce(ctx context.Context) ReapStats {
 	defer r.refreshQueued(ctx)
@@ -143,8 +188,23 @@ func (r *Reaper) RunOnce(ctx context.Context) ReapStats {
 	if now.Before(r.holdUntil) || r.svc.gateRecoveredWithin(holdOff) {
 		if len(ids) > 0 {
 			r.logger.InfoContext(ctx, "stock gate just recovered, not reaping unclaimed holds yet", "candidates", len(ids))
+			reapDeferred.Add(ctx, 1, deferGateRecovered)
 		}
 		ids = nil
+	}
+	if len(ids) > 0 {
+		behind, err := r.landingBehind(ctx, now)
+		switch {
+		case err != nil:
+			// 读不到就当它跟不上：多留一轮的代价是孤儿晚 10 秒还，回收错了的代价是一个拿到过 202 的订单没了。
+			r.logger.WarnContext(ctx, "cannot tell whether the order landing is behind, not reaping this round", "candidates", len(ids), "error", err)
+			reapDeferred.Add(ctx, 1, deferUnknown)
+			ids = nil
+		case behind:
+			r.logger.WarnContext(ctx, "order landing is failing or working through a backlog, not reaping unclaimed holds yet", "candidates", len(ids))
+			reapDeferred.Add(ctx, 1, deferLandingBehind)
+			ids = nil
+		}
 	}
 	for _, id := range ids {
 		res, err := r.returnIfUnclaimed(ctx, id)
@@ -195,6 +255,20 @@ func (r *Reaper) holdsOlderThan(ctx context.Context, now time.Time, age time.Dur
 		return err
 	})
 	return ids, err
+}
+
+// landingBehind 报告落库最近是不是报过“跟不上”（Service.noteLandingBehind）。
+//
+// “最近”取宽限期和两倍的消息处理时限里长的那个：落库停住时消费者每次重试都会再记一笔，两笔之间最长是
+// 一次处理的时限加一次退避；取宽限期是让记号消失之后，留下来的占用确实又等了一个宽限期没人认领。
+func (r *Reaper) landingBehind(ctx context.Context, now time.Time) (behind bool, err error) {
+	window := max(r.cfg.Grace, 2*DefaultEventTimeout)
+	err = r.svc.gateCallWithin(ctx, reapCallTimeout, func(ctx context.Context) error {
+		var err error
+		behind, err = r.svc.gate.LandingBehindWithin(ctx, now, window)
+		return err
+	})
+	return behind, err
 }
 
 func (r *Reaper) returnIfUnclaimed(ctx context.Context, orderID int64) (res stockgate.ReapResult, err error) {
