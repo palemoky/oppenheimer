@@ -4,6 +4,24 @@
 
 ## 按时间的断点
 
+### 2026-12-22 约 13:45 UTC 写的（阶段 9 做完，PR #57 合并，集群恢复成平常的样子）
+
+**写于 2026-12-22 约 13:45 UTC。阶段 9 做完了**，小结在 [notes/9-risk.md](notes/9-risk.md)。12-22 的四个 PR（#54、#55、#56、#57）都合并了，最后一个是 [#57](https://github.com/palemoky/oppenheimer/pull/57)（快的告警、risk 最后的 requests、小结；13:44 UTC，merge commit `3556722`，CI 41 个检查全过）。都是主人说的合并，分支没有删。本地在 `phase-9-done`（从 `main` 的 `3556722` 起），工作区只有本文件这一处合并之后的改动，没有提交。**集群上的配置和 `main` 一致。**上一条断点在 [progress/phase-9.md](progress/phase-9.md)。主人 12-22 10:04 UTC 定的三件事都做了，之后又加了一件（风控的 CPU）：
+
+- **PR #54 合并了**（10:15 UTC，merge commit `1e20545`，分支没有删）。`8ac63d4` 的 CI 41 个检查全过（e2e 的修复生效了）。**全仓库的 `make lint test`、`make test-faults` 在本机没有跑**，靠的是 CI。
+- **故障实验 R1 到 R4 做了**（10:11 到 10:47 UTC，背景流量下单 100 单/秒加领券 20 次/秒）。过程和数在[计划文件](plan/phase-9-risk.md)“故障实验”一项最后的“做了的”。两层降级都按设计走，四个实验里下单和支付没有一笔因为风控失败；要记住的：
+  - 风控全挂（R1）和变慢 200 毫秒（R3）对调用方是一回事：下单、支付放行，领券 503；**变慢恢复得更慢**，延迟撤掉之后又关了 80 秒（摘除的时长按次数累加）。
+  - `redis-risk` 不可用（R2）调用方无感：风控照答、全部带 `degraded`，积压 1.6 万条在恢复后 15 秒内清掉。
+  - `RiskUnavailable` 对两分钟以内的故障是事后才响（注入后 3 分半）；`BreakerOpen` 是唯一在故障期间响的。
+  - 领券按预案拒绝时，k6 的重试把请求量放大到三倍；5141 人次重试用完也没领到。
+  - 回退（R4）：开关一秒生效，去掉 `RISK_ADDR` 一次滚动 28 秒，都没有丢请求。关掉风控，下单入口的中位数从 42 毫秒到 19 毫秒。
+- **`maxEjectionPercent` 改成 50 了**（10:50 UTC 下发，[ADR-0079](adr/0079-risk-ejection-cap.md)）。300 单/秒下没过风控的下单从 57% 降到 8.5%，受理速率没有变，入口 P99 多约 55 毫秒。剩下的 8.5% 是 0.1 秒的预算卡掉的（过载时这一跳的中位数 42 毫秒，风控自己 1.3 毫秒）。同一档里还有 46% 的决策带 `degraded`。见计划文件“过载时风控不被整个摘除”一项。
+- **风控的 CPU requests 提了**（[ADR-0080](adr/0080-risk-cpu-requests.md)）：risk 100m 加边车 50m，先到 400m 加 150m（11:45 UTC），重新核算节点装不装得下之后收到 **300m 加 100m（12:48 UTC，现在的数）**。同样的 300 单/秒：没过风控的下单 8.5% 到 **0.11%**，带 `degraded` 的 46% 到 **8.3%**，这一跳的中位数 42 毫秒到 14 毫秒，受理的速率没有降。各一轮。见计划文件“过载时给风控留够 CPU”和“风控这一跳的收尾”两项。
+- **集群恢复成平常的样子了**（12:58 UTC，最后一轮压测之后）：gateway 去掉 `LOADTEST=1`、gateway 和 order 放开副本数、两个对账 CronJob 恢复，没有残留的 Chaos Mesh 对象、注解和 k6。`recon -since 45m`（13:19 UTC）六组比较差异 0（订单 6.5 万行；再往前的各轮当时都对过，也是 0）。`wait-quiet` 还是等不到，剩 `order.order-close-delay` 稳定的 900 条（探针，推断）。 批次 49 的八条核对 11:20 UTC 成立（领了 48591 张；之后没有再领券）。
+- **收尾做了**（主人 12-22 说的“按建议做，再写阶段 9 的小结”）：加了 `RiskUnavailableFast`（1 分钟的比例过半、`for: 30s`；`make rules-test` 过，下发了，还没有真的响过）；0.1 秒的预算和放行标记不动；20 毫秒的目标按风控自己算（达到）；重新核算了 ADR-0061：**一个工作节点装得下另一个节点上受理路径的替身，但只余 45m**（`k3s-agent-1`；全部八个服务的替身放不全，coupon、location、risk 加进来之后就是这样）。
+- **本机**：compose 停着（08:40 UTC `make down` 的），服务没有起。
+- 知道的小毛病：Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了（`recon.cdc-orders` 设计上延后 10 秒消费），各轮带 `ROUND_SKIP_PREFLIGHT=1`。`tmp/9b-faults/risk-hang.sh` 认进程要看 `/proc/<pid>/exe`（镜像的入口是符号链接 `/app/entrypoint`，命令行里没有 `risk`），已经改了。
+
 ### 2026-12-22 约 10:05 UTC 写的（压测做完了，故障实验第一次被拦下；提交、推了，等 CI 和合并）
 
 **写于 2026-12-22 约 10:05 UTC。**分支 `phase-9b-risk`，PR #54 开着（`848a1ad`）。**主人 12-22 10:04 UTC 定了三件事：可以做 R1 到 R4；工作区的 9 个文件提交、推，然后合并 #54；“过载时风控被摘除”按建议改（先把 `maxEjectionPercent` 改成 50）。**这一条写在提交的时候，后两件和故障实验还没有做。提交的 9 个文件：`test/e2e/coupon_test.go`（e2e 的修复）、`scripts/cluster/k6.sh` 和 `test/k6/README.md`（认三个攻击场景）、`deploy/docker/chaos.Dockerfile` 和 `e2e.Dockerfile`（各补 risk 的 `go.mod` 一行）、`docs/plan/phase-9-risk.md`、`docs/progress/plan-changes.md`、`docs/progress/phase-9.md`、本文件。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。

@@ -1,6 +1,10 @@
 # risk 在 e2e 那一套里的覆盖（叠在 ../risk.yaml 和 common.yaml 之上）。
 # 列表在 Helm 里是整个替换：整条 DSN 重写，只改库名（e2e_ 前缀）。节点号照常从自己的库里租。
 # 计数的键带 REDIS_PREFIX（每次运行不同，services.sh 传入），共用 redis-risk 不会和长期运行的那一套混；键都有过期时间，不另外清理。
+# 基线规则集要在 risk 启动之前发布（scripts/cluster/e2e.sh 起的 ../../e2e/seed-job.yaml）。
+config:
+  # 规则集的指针 200ms 看一次（默认 1s），和本机 scripts/e2e.sh 一致：用例发布之后不用等太久就能看到效果。
+  RULE_REFRESH_INTERVAL: 200ms
 expandEnv:
   - name: MYSQL_DSN
     value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/e2e_risk_db"

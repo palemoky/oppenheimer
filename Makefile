@@ -407,7 +407,7 @@ recon-check: ## 阶段 4 每次故障实验收尾用的“对账差异为 0”�
 	scripts/cluster/recon-check.sh $(if $(DRY_RUN),--dry-run) $(if $(METRICS_ONLY),--metrics-only) $(if $(ROWS_ONLY),--rows-only) --from "$(FROM)" --to "$(TO)"
 
 .PHONY: cluster-e2e
-cluster-e2e: ## 在集群上跑端到端测试：构建推送镜像、建 e2e_* 库、在 oppenheimer-e2e 部署一套、以 Job 运行测试，跑完删掉；E2E_ARGS="-run TestX" 传测试参数，E2E_KEEP=1 保留现场
+cluster-e2e: ## 在集群上跑端到端测试：构建推送镜像、建 e2e_* 库并灌基线数据、在 oppenheimer-e2e 部署一套、以 Job 运行测试，跑完删掉；E2E_ARGS="-run TestX" 传测试参数，E2E_KEEP=1 保留现场
 	scripts/cluster/e2e.sh $(E2E_ARGS)
 
 .PHONY: cluster-chaos

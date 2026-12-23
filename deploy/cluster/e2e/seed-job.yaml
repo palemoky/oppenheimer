@@ -1,0 +1,81 @@
+# 端到端测试开始之前往 e2e 的库里备数据的一次性 Job。模板：__E2E_IMAGE__、__LOCATION_IMAGE__、__RUN_ID__
+# 由 scripts/cluster/e2e.sh 填入，它在部署服务之前建这个 Job 并等它做完。对应本机 scripts/e2e.sh 里启动服务之前的两步：
+#
+#   risk-baseline  发布基线规则集。risk 启动时就装上，gateway 一接流量就有规则可用：没有规则集时风控答降级，
+#                  领券按预案拒绝（503），券的用例会失败；用默认的规则集又会把从一个 IP 来的测试流量拦掉。
+#                  子命令先跑迁移，对着空库可以直接发布。
+#   location-seed  配送用例的门店、配送范围和骑手。location 启动时全量装进内存。命令顺带建表，重复执行是覆盖。
+#
+# 两步放在一个 Pod 里（先后执行，任何一步失败 Job 就失败），用服务自己的 app 账号（Secret oppenheimer-mysql），不用 root。
+# 不进网格：只连 MySQL（网格本来就排除这个端口），而且这时访问控制还没有下发。
+# 标签不能用 app.kubernetes.io/name: e2e-test：OTLP 接收端的 Service 按它选 Pod。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: e2e-seed
+  labels:
+    app.kubernetes.io/name: e2e-seed
+    app.kubernetes.io/part-of: oppenheimer
+    oppenheimer.test/run-id: "__RUN_ID__"
+spec:
+  backoffLimit: 0
+  # 含拉两个镜像的时间。
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: e2e-seed
+        app.kubernetes.io/part-of: oppenheimer
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: risk-baseline
+          image: "__E2E_IMAGE__"
+          imagePullPolicy: IfNotPresent
+          command: [/app/risk, rules, publish, -file, /app/testdata/risk_baseline.json, -note, e2e baseline]
+          # 被 $(...) 引用的变量要排在前面。
+          env:
+            - name: MYSQL_MAIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: oppenheimer-mysql, key: main-app-password}}
+            - name: MYSQL_DSN
+              value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/e2e_risk_db"
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      containers:
+        - name: location-seed
+          image: "__LOCATION_IMAGE__"
+          imagePullPolicy: IfNotPresent
+          command: [/app/location-e2e-seed]
+          env:
+            - name: MYSQL_MAIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: oppenheimer-mysql, key: main-app-password}}
+            - name: MYSQL_DSN
+              value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/e2e_location_db"
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

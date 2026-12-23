@@ -1,0 +1,6 @@
+# “过载时 coupon 调闸门慢在哪”的对照组（阶段计划 8“阶段 8 留下的三个问题”的 C3）：LOADTEST_POOL128=1 部署 coupon 时
+# 叠在 ../coupon.yaml 之上（scripts/cluster/services.sh）。闸门 Redis 的连接池从默认的 32 条改成 128 条（order 的是 128）。
+# 镜像要带 REDIS_POOL_SIZE 这个变量（2026-12-22 之后的），旧镜像不读它，等于没设。
+# 恢复：不带 LOADTEST_POOL128=1 再部署一次。
+config:
+  REDIS_POOL_SIZE: "128"

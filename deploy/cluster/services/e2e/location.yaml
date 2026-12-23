@@ -1,7 +1,7 @@
 # location 在 e2e 那一套里的覆盖（叠在 ../location.yaml 和 common.yaml 之上）。
 # 列表在 Helm 里是整个替换：整条 DSN 重写，只改库名（e2e_ 前缀）。
-# 库里的门店、配送范围和骑手要在 location 启动之前灌好（镜像里的 /app/location-e2e-seed，本机是 scripts/e2e.sh 做的）；
-# 集群上这一步还没有接进 scripts/cluster/e2e.sh。
+# 库里的门店、配送范围和骑手要在 location 启动之前灌好：本机是 scripts/e2e.sh 做的，集群上是 scripts/cluster/e2e.sh
+# 起的一次性 Job（../../e2e/seed-job.yaml，用本服务镜像里的 /app/location-e2e-seed）。
 expandEnv:
   - name: MYSQL_DSN
     value: "app:$(MYSQL_MAIN_PASSWORD)@tcp(mysql-main-primary.mysql.svc:3306)/e2e_location_db"

@@ -1,5 +1,6 @@
-# 端到端测试的镜像（设计文档 2c 的 10.1）：test/e2e 用 go test -c -race 编出来的测试二进制，加 archiver
-#（归档用例会 exec 它，见 test/e2e/archive_test.go）。用法（构建上下文必须是仓库根目录）：
+# 端到端测试的镜像（设计文档 2c 的 10.1）：test/e2e 用 go test -c -race 编出来的测试二进制，加用例会 exec 的
+# 三个可执行文件（archiver：归档用例；coupon：建券的模板和批次、跑过期任务；risk：发布规则集、加减名单，
+# 集群上灌基线规则集的 Job 也用它），以及 test/e2e/testdata。用法（构建上下文必须是仓库根目录）：
 #
 #   docker buildx build --platform linux/amd64 -f deploy/docker/e2e.Dockerfile .
 #
@@ -61,7 +62,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 COPY . .
 
 # 测试二进制：CGO_ENABLED=1 加交叉编译器。-trimpath 同服务镜像；不加 -s -w：竞态报告要符号才能给出文件和行号。
-# archiver：和 order 镜像里的是同一个 main 包，静态链接（它不需要 -race，本机的 make e2e 用的也是 make build 编的普通二进制）。
+# archiver、coupon、risk：和服务镜像里的是同一个 main 包，静态链接（它们不需要 -race，本机的 make e2e 用的也是
+# make build 编的普通二进制）。
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
@@ -69,7 +71,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC="$cc" \
       go test -c -race -trimpath -o /out/e2e.test ./test/e2e; \
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-      go build -trimpath -ldflags="-s -w" -o /out/archiver ./services/order/cmd/archiver
+      go build -trimpath -ldflags="-s -w" -o /out/ ./services/order/cmd/archiver ./services/coupon/cmd/coupon ./services/risk/cmd/risk; \
+    cp -r ./test/e2e/testdata /out/testdata
 
 # ---------- 运行阶段 ----------
 # distroless 的 base：static 加上 glibc、libssl 等，没有 shell。nonroot 的默认用户是 65532。
@@ -78,5 +81,7 @@ FROM gcr.io/distroless/base-debian13:nonroot@sha256:a08d9054afbaf1af9b90fd02cdc7
 
 COPY --from=build /out/ /app/
 USER nonroot
-# 参数（-test.v、-test.run 等）由 Job 的 args 给。测试从工作目录读不到任何文件，不用设 WORKDIR。
+# 用例按相对路径读 testdata/（go test 的工作目录是包目录），所以工作目录设成放 testdata 的地方。
+WORKDIR /app
+# 参数（-test.v、-test.run 等）由 Job 的 args 给。
 ENTRYPOINT ["/app/e2e.test"]

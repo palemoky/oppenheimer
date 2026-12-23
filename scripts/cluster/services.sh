@@ -44,6 +44,8 @@
 #                  入口放开骑手的路由；只有 gateway 有这一层）。压完不带它再部署一次。
 #   LOADTEST_GRANT1 deploy 时设为 1，再叠 deploy/cluster/services/loadtest-grant1/<服务>.yaml（8b 抢券压测的对照组：coupon 的
 #                  COUPON_GRANT_MAX=1）。恢复时不带它再 deploy 一次。
+#   LOADTEST_POOL128 deploy 时设为 1，再叠 deploy/cluster/services/loadtest-pool128/<服务>.yaml（coupon 的闸门连接池 128 条，
+#                  查“过载时调闸门慢在哪”的对照组）。恢复时不带它再 deploy 一次。
 #   LOADTEST_EMPTY deploy 时设为 1，再叠 deploy/cluster/services/loadtest-empty/（空表对照：DSN 指到 e2e_* 空库，Kafka、Redis 带前缀）。
 #                  不要手工设：库要先建好，由 scripts/cluster/loadtest.sh empty-up、empty-down 成对地做。
 # 服务之间走 Istio 的边车（设计文档 2d）：deploy、e2e-up 要求 istiod 已经装好（make mesh-up），在部署任何 release
@@ -206,6 +208,10 @@ helm_args() { # 服务 tag
   if [[ $E2E_MODE -eq 0 && "${LOADTEST_GRANT1:-0}" == 1 && -f "$VALUES/loadtest-grant1/$s.yaml" ]]; then
     HELM_ARGS+=(-f "$VALUES/loadtest-grant1/$s.yaml")
   fi
+  # LOADTEST_POOL128=1：coupon 的闸门连接池 128 条的对照组（阶段 8 留下的“调闸门慢在哪”）。
+  if [[ $E2E_MODE -eq 0 && "${LOADTEST_POOL128:-0}" == 1 && -f "$VALUES/loadtest-pool128/$s.yaml" ]]; then
+    HELM_ARGS+=(-f "$VALUES/loadtest-pool128/$s.yaml")
+  fi
   # LOADTEST_EMPTY=1：空表对照，长期运行的那一套指到 e2e_* 空库（只由 scripts/cluster/loadtest.sh empty-up 设）。
   if [[ $E2E_MODE -eq 0 && "${LOADTEST_EMPTY:-0}" == 1 ]]; then
     HELM_ARGS+=(-f "$VALUES/loadtest-empty/common.yaml")
@@ -232,7 +238,7 @@ helm_args() { # 服务 tag
         HELM_ARGS+=(-f "$d/$s.yaml")
       fi
     done
-    # 每次运行不同的前缀（本机 scripts/e2e.sh 的 KAFKA_PREFIX、REDIS_PREFIX）。六个服务都给：用不到的服务不读它。
+    # 每次运行不同的前缀（本机 scripts/e2e.sh 的 KAFKA_PREFIX、REDIS_PREFIX）。每个服务都给：用不到的服务不读它。
     # 值进 ConfigMap，变了校验和就变，重跑 e2e-up 会触发滚动。
     HELM_ARGS+=(--set-string "config.KAFKA_PREFIX=e2e-$E2E_RUN_ID."
       --set-string "config.REDIS_PREFIX=e2e-$E2E_RUN_ID:")
