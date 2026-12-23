@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 00:40 UTC 写的（按建议做的四件做完，PR #59 开着）
+
+**写于 2026-12-23 约 00:40 UTC。**主人 12-23 对上一条断点留下的四处说“都可以按建议做”，四件都做了，在 PR [#59](https://github.com/palemoky/oppenheimer/pull/59) 里（五个提交，没有合并）。过程在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“按建议做的四件”。上一条断点（三个问题和小项本身的结论）在 [progress/phase-9.md](progress/phase-9.md) 最上面，小结在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md) 第 8 节。
+
+- **回收任务在落库跟不上时不回收**（[ADR-0082](adr/0082-coupon-reaper-waits-for-landing.md)）：落库的一批没落成、或者手里的消息排了超过 `CLAIM_MAX_WAIT`，就在闸门里记一个带时刻的记号；回收任务看到最近 60 秒里有记号就不回收。改了 `pkg/stockgate`（多两个方法）和 coupon 的 `land.go`、`gatereaper.go`。本机的测试是断库实验的缩小版，拿掉改动会失败。**新镜像没有构建、没有上集群；集群上没有重做断库实验。**
+- **上一条断点里“落库的重试退避封顶”是我看错了**：退避本来就封顶 5 秒。恢复时晚的那几十秒，是八个 slot 的下一次尝试全部卡在全局库批次行的 `SELECT ... FOR UPDATE` 上、等满事务的时限 30 秒。持锁的是谁没有查出来，要查得重做实验、在恢复的那几十秒看 `performance_schema.data_lock_waits`。
+- **`redis-gate` 的 CPU requests 没有动**：提到 300m 的话 `k3s-agent-1` 在另一个节点坏掉时装不下受理路径的替身（差 155m），最多只能提 45m。结论记成“领券过载时的上限是节点的 CPU，先倒下的是闸门那一跳”，写进了小结和 runbook `coupon-claim-gate.md`。
+- **`chaos.sh`、`fault.sh`、`bench.sh` 带上了 coupon、location、risk**，灌基线数据的函数挪到 `e2e-lib.sh` 四个脚本共用；`e2e_clean_redis` 多清 `redis-geo`、`redis-risk`。子 Agent 写的，主会话读过 diff。**只做了静态检查，三个脚本没有在集群上跑过**，资源多半放不下（计划里列了它报告的三处）。
+- **提交前的检查**：`make lint` 过；`make test-faults`、`make e2e` 过；`make test` 第一遍 order 的 `TestLandConcurrentRedeliveredShuffled`、`TestLandConcurrentSameIdempotencyKey` 失败（认领闸门占用时本机 Redis 超时、熔断器打开，“阻塞项”里记过的那一类），从 order 起重跑一遍全过。CI 的结果看 PR。
+- **集群没有再动过**（最后一次操作是 12-22 16:20 UTC 的集群 e2e），见“集群现在”。本机 compose 停了。
+- 知道的小毛病：`BreakerOpen` 在断库那一轮没有响，没有查原因。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-22 约 16:25 UTC 写的（阶段 8 留下的三个问题和小项做完，没有提交）
 
 **写于 2026-12-22 约 16:25 UTC。**主人这次说的三件事（“可以做阶段 8 留下的三个问题”“做下小项”“同步下文档”）都做了，**什么都没有提交**。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后两项（“阶段 8 留下的三个问题”“收尾的小项”），小结在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md) 第 8 节。上一条断点在 [progress/phase-9.md](progress/phase-9.md)。
