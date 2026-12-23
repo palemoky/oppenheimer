@@ -102,7 +102,9 @@ type Service struct {
 	// gateBreaker 包住对闸门的每一次调用；gateRecoveredAt 是它最近一次从打开回到关闭的时刻（纳秒，0 表示没有过）。
 	gateBreaker     *breaker.Breaker
 	gateRecoveredAt atomic.Int64
-	loads           sync.Map // 批次号 -> chan struct{}（容量 1，装载时当锁用）
+	// behindMarkedAt 是这个进程最近一次在闸门里记下“落库跟不上”的时刻（纳秒），只用来不让记号写得太密（noteLandingBehind）。
+	behindMarkedAt atomic.Int64
+	loads          sync.Map // 批次号 -> chan struct{}（容量 1，装载时当锁用）
 	// unknown 是在等着核对的“结果不明的受理”（finishUnknownAdmission）；unknownSlots 限制同时在等的个数；
 	// unknownDelay 是等多久再去看（给那一次还在路上的调用留出执行的时间）。
 	// gateMem 是 GateMemoryWatcher 存下的最近一次采样；gateMemProbe 是采样用的函数（Gate.Memory，测试里换掉）。

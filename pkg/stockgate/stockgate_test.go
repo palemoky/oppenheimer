@@ -459,6 +459,55 @@ func TestHoldsOlderThanIgnoresCallerClocks(t *testing.T) {
 }
 
 // 可控时钟的那种用法（WithRequestTime）下，HoldsOlderThan 就是“now 减 age 之前登记的”。
+// “落库跟不上”的记号：没有记过时读到的是没有；记过之后在窗口之内读得到，过了窗口读不到；再记一次又读得到。
+func TestLandingBehindMark(t *testing.T) {
+	e := newEnv(t)
+	base := time.UnixMilli(1_700_000_000_000)
+	behind := func(now time.Time, d time.Duration) bool {
+		t.Helper()
+		return must[bool](t)(e.gate.LandingBehindWithin(t.Context(), now, d))
+	}
+	if behind(base, time.Minute) {
+		t.Fatal("behind before any mark")
+	}
+	if err := e.gate.MarkLandingBehind(t.Context(), base); err != nil {
+		t.Fatal(err)
+	}
+	if !behind(base.Add(59*time.Second), time.Minute) {
+		t.Error("not behind 59s after the mark with a 1m window")
+	}
+	if behind(base.Add(time.Minute), time.Minute) {
+		t.Error("still behind exactly 1m after the mark with a 1m window")
+	}
+	if err := e.gate.MarkLandingBehind(t.Context(), base.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !behind(base.Add(2*time.Minute+time.Second), time.Minute) {
+		t.Error("not behind right after the second mark")
+	}
+	// 记号有过期时间，不会永远留在 Redis 里。
+	if ttl := e.rdb.PTTL(t.Context(), e.prefix+"gate:behind_at").Val(); ttl <= 0 || ttl > time.Hour {
+		t.Errorf("mark ttl = %v, want within (0, 1h]", ttl)
+	}
+	for _, d := range []time.Duration{0, -time.Second, time.Hour + time.Second} {
+		if _, err := e.gate.LandingBehindWithin(t.Context(), base, d); err == nil {
+			t.Errorf("LandingBehindWithin(%v) accepted an out-of-range window", d)
+		}
+	}
+}
+
+// 默认（不带 WithRequestTime）记号用的是 Redis 的时钟：调用方传一个差了一小时的 now 也不影响结果。
+func TestLandingBehindMarkIgnoresCallerClocks(t *testing.T) {
+	rdb, prefix := testredis.New(t)
+	gate := stockgate.New(rdb, prefix)
+	if err := gate.MarkLandingBehind(t.Context(), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if !must[bool](t)(gate.LandingBehindWithin(t.Context(), time.Now().Add(time.Hour), time.Minute)) {
+		t.Error("mark written and read with skewed caller clocks was not seen")
+	}
+}
+
 func TestHoldsOlderThanWithRequestTime(t *testing.T) {
 	e := newEnv(t)
 	e.load(1, 10, 0)

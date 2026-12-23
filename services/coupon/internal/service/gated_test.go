@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -16,6 +19,7 @@ import (
 	"github.com/palemoky/oppenheimer/api/eventx"
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
+	"github.com/palemoky/oppenheimer/pkg/idgen"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/pkg/testredis"
@@ -632,6 +636,205 @@ func TestGatedReaperRacesLanding(t *testing.T) {
 		t.Errorf("gate has %d available and %d held, want %d and 0", stock.Avail, stock.Held, returned)
 	}
 	t.Logf("landed %d, reaped %d", st.landed, returned)
+}
+
+// downService 返回另一个“副本”：闸门、时钟、全局库和 g 的一样，分片库却连不上（地址上没有人听）。
+// 它落库的每一批都在写库那一步失败，像断库时的消费者。
+func (g *gatedEnv) downService(t *testing.T, backlog stockgate.BacklogLimit) *Service {
+	t.Helper()
+	dead := make([]*sql.DB, testShardDBs)
+	for i := range dead {
+		db, err := sql.Open("mysql", "nobody@tcp(127.0.0.1:1)/nothing?timeout=500ms")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		dead[i] = db
+	}
+	st, err := store.New(g.global, dead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, err := idgen.New(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, gen, slog.New(slog.NewTextHandler(t.Output(), nil)),
+		WithClock(func() time.Time { return *g.now.Load() }),
+		WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog}))
+	svc.txRetry.MaxAttempts = 1
+	return svc
+}
+
+// behind 报告闸门里“落库跟不上”的记号是不是在最近一分钟之内。
+func (g *gatedEnv) behind(t *testing.T) bool {
+	t.Helper()
+	b, err := g.gate.LandingBehindWithin(t.Context(), g.svc.now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// byPartition 把消息按分区分开，分区号从小到大。
+func byPartition(msgs []kafkax.Message) [][]kafkax.Message {
+	m := map[int32][]kafkax.Message{}
+	for _, msg := range msgs {
+		m[msg.Partition] = append(m[msg.Partition], msg)
+	}
+	out := make([][]kafkax.Message, 0, len(m))
+	for _, p := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, m[p])
+	}
+	return out
+}
+
+// 断库（2026-12-22 的实验的缩小版）：放行了 40 个人，落库的消费者连不上库，一直在重试手里那一批。
+// 过了宽限期，回收任务不能把排在后面的占用当成孤儿还掉：这些人都得到过 200。库恢复之后全部落进去，一个不丢。
+// 落库不再报告之后再过一段，真正的孤儿照样被回收。
+func TestGatedReaperWaitsWhileLandingFails(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	const users = 40
+	batch := g.gatedBatch(t, users+1, 1)
+	reaper, err := NewGateReaper(g.svc, GateReaperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for u := range users {
+		g.mustClaim(t, int64(u+1), batch, "k")
+	}
+	// 另有一个真正的孤儿：放行了、消息没有发出去。
+	g.q.set(nil, true)
+	g.mustClaim(t, 999, batch, "k")
+	g.q.set(nil, false)
+
+	parts := byPartition(g.q.take())
+	if len(parts) < 2 {
+		t.Fatalf("%d users landed in %d partitions, the test needs at least 2", users, len(parts))
+	}
+	down := g.downService(t, stockgate.BacklogLimit{})
+	// 消费者卡在第一个分区的那一批上，每隔一会儿重试一次；别的分区的消息排在后面，没有人认领。
+	retry := func() {
+		t.Helper()
+		if err := down.HandleClaims(t.Context(), parts[0]); err == nil {
+			t.Fatal("landing against unreachable shard databases succeeded")
+		}
+	}
+	retry()
+	for _, after := range []time.Duration{20 * time.Second, 40 * time.Second, DefaultGateReapGrace + time.Second, 3 * time.Minute} {
+		g.setNow(t0.Add(after))
+		retry()
+		if n := reaper.RunOnce(t.Context()); n != 0 {
+			t.Fatalf("%v into the outage the reaper returned %d holds of users who had been told they got a coupon", after, n)
+		}
+	}
+
+	// 库恢复：消息按原样落库，包括卡住的那一批（已经认领过，再认领一次没有关系）。
+	var st landStats
+	for _, msgs := range parts {
+		one, err := g.svc.handleClaims(t.Context(), msgs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.landed += one.landed
+		st.lost += one.lost
+	}
+	if st.landed != users || st.lost != 0 {
+		t.Fatalf("after the outage landed %d and lost %d, want %d and 0", st.landed, st.lost, users)
+	}
+	// 落库刚恢复，回收任务还在等；最后一次失败之后过了宽限期，孤儿（只有用户 999 的那一个）才被回收。
+	if n := reaper.RunOnce(t.Context()); n != 0 {
+		t.Fatalf("reaped %d holds right after the landing recovered", n)
+	}
+	g.setNow(t0.Add(3*time.Minute + DefaultGateReapGrace + time.Second))
+	if n := reaper.RunOnce(t.Context()); n != 1 {
+		t.Fatalf("reaped %d holds once the landing had been quiet for the grace period, want 1 (the orphan)", n)
+	}
+	g.checkBooks(t, batch, users)
+}
+
+// 落库没有失败，只是慢（消费者停了一阵又起来）：它刚落的消息已经排了超过背压许诺的等待，说明后面排着的只会更久。
+// 回收任务这时也不回收；积压消化完、落库安静下来之后才回收。
+func TestGatedReaperWaitsWhileLandingDrainsBacklog(t *testing.T) {
+	backlog := stockgate.BacklogLimit{MaxWait: DefaultGateReapGrace / 2, MaxStale: 1000}
+	g := newGatedEnv(t, backlog)
+	const users = 40
+	batch := g.gatedBatch(t, users, 1)
+	reaper, err := NewGateReaper(g.svc, GateReaperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for u := range users {
+		g.mustClaim(t, int64(u+1), batch, "k")
+	}
+	parts := byPartition(g.q.take())
+	if len(parts) < 2 {
+		t.Fatalf("%d users landed in %d partitions, the test needs at least 2", users, len(parts))
+	}
+
+	// 排得不久的消息不算跟不上。
+	g.setNow(t0.Add(backlog.MaxWait - time.Second))
+	if err := g.svc.HandleClaims(t.Context(), parts[0]); err != nil {
+		t.Fatal(err)
+	}
+	if g.behind(t) {
+		t.Fatal("landing messages that waited less than MaxWait marked the landing as behind")
+	}
+
+	// 过了宽限期才轮到第二个分区：它的消息排了一分多钟。落完这一批，剩下的分区还没有人认领。
+	g.setNow(t0.Add(DefaultGateReapGrace + time.Second))
+	if err := g.svc.HandleClaims(t.Context(), parts[1]); err != nil {
+		t.Fatal(err)
+	}
+	if !g.behind(t) {
+		t.Fatal("landing messages that waited longer than MaxWait did not mark the landing as behind")
+	}
+	if n := reaper.RunOnce(t.Context()); n != 0 {
+		t.Fatalf("reaped %d queued holds while the landing was working through its backlog", n)
+	}
+	for _, msgs := range parts[2:] {
+		if err := g.svc.HandleClaims(t.Context(), msgs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.setNow(t0.Add(2*DefaultGateReapGrace + 2*time.Second))
+	if n := reaper.RunOnce(t.Context()); n != 0 {
+		t.Fatalf("reaped %d holds after everything had landed", n)
+	}
+	g.checkBooks(t, batch, users)
+}
+
+// 只有“重试可能成功”的失败才记成跟不上：数据本身不对的（进死信，分区照常往下走）和自己被取消的不记。
+func TestHandleClaimsMarksBehindOnlyForRetryableFailures(t *testing.T) {
+	g := newGatedEnv(t, stockgate.BacklogLimit{})
+	batch := g.gatedBatch(t, 10, 1)
+	g.mustClaim(t, 1, batch, "k")
+	msgs := g.q.take()
+	down := g.downService(t, stockgate.BacklogLimit{})
+
+	err := g.svc.HandleClaims(t.Context(), []kafkax.Message{{Value: []byte("not a claim")}})
+	if !kafkax.IsPermanent(err) {
+		t.Fatalf("garbage message: err = %v, want a permanent error", err)
+	}
+	if g.behind(t) {
+		t.Error("a permanent error marked the landing as behind")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := down.HandleClaims(ctx, msgs); err == nil {
+		t.Fatal("landing with a cancelled context succeeded")
+	}
+	if g.behind(t) {
+		t.Error("a cancelled landing marked the landing as behind")
+	}
+
+	if err := down.HandleClaims(t.Context(), msgs); err == nil || kafkax.IsPermanent(err) {
+		t.Fatalf("landing against unreachable shard databases: err = %v, want a retryable error", err)
+	}
+	if !g.behind(t) {
+		t.Error("a failed landing did not mark the landing as behind")
+	}
 }
 
 // Redis 的数据整个没了（放行了 20 个、还没落库）：批次重新装载，又放行 20 个。
