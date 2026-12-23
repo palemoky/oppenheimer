@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 02:45 UTC 写的（order 的回收任务在集群上验了，PR #61 合并，PR #62 开着）
+
+**写于 2026-12-23 约 02:45 UTC。**主人 12-23 说“可以合并 PR61，故障实验可以做”。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“在集群上验 order 的回收任务”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **这次实验的记录在 PR [#62](https://github.com/palemoky/oppenheimer/pull/62) 里**（分支 `phase-8-order-reaper-verify`，只有文档）。
+- **PR [#61](https://github.com/palemoky/oppenheimer/pull/61) 合并了**（02:04 UTC，`9d1828f`）：kubelet 放行 `tcp_retries2`、MySQL chart、[ADR-0083](adr/0083-mysql-tcp-retries2.md)。`main` 和集群一致了。
+- **order 的回收任务在集群上验了**：order 到订单库 0 主库丢包 3 分钟，带账本的 mixed 570 请求/秒 10 分钟。和阶段 4 的 K7 同一个断法，那次 254 张受理了的订单占用被回收；**这次是 0**。回收任务 13 轮没有回收，每轮的候选是 202 张（就是改之前会被还掉的），恢复后约 20 秒全部落库。对账差异 0，`verify` 通过（受理 15531、在库 15531）。
+- **实验里看到的另一件事（没有改）**：一张订单在断库那一刻正好做到一半（已预占、状态没写进去），恢复后清扫任务按创建超时把它置为失败，比消费者的重试早了 4 秒。清扫任务不看“落库跟不上”的记号。用户看到的是订单失败，账是平的。
+- `wait-quiet` 等满 20 分钟没有报静止（退出码 1）：剩下的是探针自己每秒一单留下的关单提醒，不是这一轮的；这一轮的订单在 `verify` 里都是终态。
+- **集群恢复成平常的样子了**（02:39）：gateway 去掉 `LOADTEST=1`、副本数放开、两个对账 CronJob 恢复，没有 `NetworkChaos`，注解去掉了。本机 compose 停着。
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 01:55 UTC 写的（PR #60 合并，order 上集群，kubelet 和 MySQL 的 `tcp_retries2`，第三次断库实验）
 
 **写于 2026-12-23 约 01:55 UTC。**主人 12-23 第三次说“都按建议”（合并 PR #60、order 上集群、改 kubelet 并重启三组 MySQL、再做一次断库实验）。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“PR #60 之后的四件”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。

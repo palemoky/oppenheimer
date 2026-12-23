@@ -1,6 +1,6 @@
 # 计划内整机停机（搬家、长时间断电）
 
-不对应告警。宿主机要关机超过几个小时的时候照这个做，全部是手工步骤。2026-12-06 写的。**关机之前的第 1 到 4 步 2026-12-07 照着做过一遍**（改了一处：KEDA 会把 gateway、order 拉回来）；“开机之后”2026-12-15 第一次照着做（停机 8 天 5 小时），补了两处：半同步要有写入才翻回 ON，停机超过 7 天 Kafka 的消费位点会过期。
+不对应告警。宿主机要关机超过几个小时的时候照这个做，全部是手工步骤。2026-12-06 写的。**关机之前的第 1 到 4 步 2026-12-07 照着做过一遍**（改了一处：KEDA 会把 gateway、order 拉回来）；“开机之后”2026-12-15 第一次照着做（停机 8 天 5 小时），补了两处：半同步要有写入才翻回 ON，停机超过 7 天 Kafka 的消费位点会过期。**2026-12-23 又照着做了关机之前的第 1 到 3 步**，补了一处：12-06 之后加的 coupon、location、risk 也要缩到 0。
 
 ## 为什么要有这一页
 
@@ -17,16 +17,18 @@ MySQL 的 binlog 只保留 1 天（`deploy/charts/mysql/values.yaml` 的 `binlog
 
 操作端先 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。确认没有压测和故障实验在跑。
 
-1. **停写入。** 先停探针，再把五个服务缩到 0（它们自己还有延时关单、outbox 这些后台写入，只停探针不够）：
+1. **停写入。** 先停探针，再把八个服务缩到 0（它们自己还有延时关单、outbox、发号器的租约这些后台写入，只停探针不够）：
 
    ```sh
    scripts/cluster/services.sh probe-stop
    kubectl -n oppenheimer annotate scaledobject gateway order autoscaling.keda.sh/paused-replicas=0 --overwrite
-   kubectl -n oppenheimer scale deploy inventory payment orderindex --replicas=0
+   kubectl -n oppenheimer scale deploy inventory payment orderindex coupon location risk --replicas=0
    kubectl -n oppenheimer get deploy
    ```
 
-   gateway 和 order 有 KEDA 的 ScaledObject（最少 2 个副本），直接 `kubectl scale` 到 0 会在一分钟内被拉回去（2026-12-07 就是这样，第 2 步看到订单库还在变才发现）；要用暂停的注解，KEDA 自己把它们缩到 0。过一分钟再看一遍，五个都应该是 0/0。
+   gateway 和 order 有 KEDA 的 ScaledObject（最少 2 个副本），直接 `kubectl scale` 到 0 会在一分钟内被拉回去（2026-12-07 就是这样，第 2 步看到订单库还在变才发现）；要用暂停的注解，KEDA 自己把它们缩到 0。过一分钟再看一遍，八个都应该是 0/0。
+
+   coupon、location、risk 是后来加的服务，库都在 `mysql-main` 上。没有流量时它们也在写（coupon 续发号器的租约、location 清本地消息表），2026-12-23 只停了前五个时 `mysql-main` 每 30 秒还多十几个事务。**以后加了写库的服务，这里和“开机之后”第 3 步要跟着加。**
 
    cdc、三个 recon 的 Deployment 不用停，它们不写业务库。
 
@@ -72,7 +74,7 @@ MySQL 的 binlog 只保留 1 天（`deploy/charts/mysql/values.yaml` 的 `binlog
 
    ```sh
    kubectl -n oppenheimer annotate scaledobject gateway order autoscaling.keda.sh/paused-replicas-
-   kubectl -n oppenheimer scale deploy inventory payment orderindex --replicas=2
+   kubectl -n oppenheimer scale deploy inventory payment orderindex coupon location risk --replicas=2
    scripts/cluster/services.sh probe-start
    scripts/cluster/loadtest.sh preflight
    ```
