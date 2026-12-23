@@ -55,8 +55,6 @@ export E2E_NAMESPACE="$NS"
 export E2E_RUN_ID="${E2E_RUN_ID:-$(date +%s)}"
 JOB_TEMPLATE="$ROOT/deploy/cluster/e2e/test-job.yaml"
 JOB="e2e"
-SEED_TEMPLATE="$ROOT/deploy/cluster/e2e/seed-job.yaml"
-SEED_JOB="e2e-seed"
 LOG_DIR="$ROOT/tmp/cluster-e2e-logs"
 # 服务的镜像都要；recon 不参与端到端测试。
 IMAGES="gateway order inventory payment orderindex cdc coupon location risk e2e"
@@ -107,36 +105,7 @@ job_pod() {
   kubectl -n "$NS" get pods -l "job-name=$JOB" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
 }
 
-# Job 的结果：succeeded、failed 或空（还在跑）。
-job_result() { # [Job 名]
-  local st
-  st="$(kubectl -n "$NS" get job "${1:-$JOB}" -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)" || st=""
-  case "$st" in
-  1/*) echo succeeded ;;
-  */[1-9]*) echo failed ;;
-  esac
-}
-
-# 服务启动之前要在库里备好的数据（对应本机 scripts/e2e.sh 里启动服务之前的那两步，内容见模板的注释）。
-# 等它做完再往下走；失败就停在这里，不带着缺数据的库跑测试。
-seed_data() {
-  local result=""
-  sed -e "s|__E2E_IMAGE__|$REGISTRY_ADDR/oppenheimer/e2e:$IMAGE_TAG|g" \
-    -e "s|__LOCATION_IMAGE__|$REGISTRY_ADDR/oppenheimer/location:$IMAGE_TAG|g" \
-    -e "s|__RUN_ID__|$E2E_RUN_ID|g" "$SEED_TEMPLATE" | kubectl -n "$NS" apply -f - >/dev/null
-  # Job 的 activeDeadlineSeconds 是 10 分钟，这里多等一点。
-  for _ in $(seq 1 130); do
-    result="$(job_result "$SEED_JOB")"
-    if [[ -n "$result" ]]; then break; fi
-    sleep 5
-  done
-  kubectl -n "$NS" logs "job/$SEED_JOB" --all-containers --prefix || true
-  if [[ "$result" != succeeded ]]; then
-    echo "job $NS/$SEED_JOB: ${result:-no result}" >&2
-    kubectl -n "$NS" describe job "$SEED_JOB" | tail -n 20 >&2 || true
-    return 1
-  fi
-}
+job_result() { e2e_job_result "$NS" "$JOB"; }
 
 # 失败时把现场收下来（e2e-lib.sh）。
 collect_logs() { e2e_collect_logs "$NS" "$LOG_DIR"; }
@@ -208,7 +177,7 @@ e2e_wait_replicated
 "$HERE/services.sh" e2e-prepare
 # 放在建测试 Job 之前：测试 Job 的时限从建出来就开始算。
 echo "==> seed data (risk baseline rules, location stores and riders)"
-seed_data
+e2e_seed_data "$NS" "$IMAGE_TAG" "$E2E_RUN_ID"
 echo "==> test job"
 render_job "$REGISTRY_ADDR/oppenheimer/e2e:$IMAGE_TAG" "$@" | kubectl -n "$NS" apply -f - >/dev/null
 echo "    job $NS/$JOB created; it waits for the gateway before running the tests"

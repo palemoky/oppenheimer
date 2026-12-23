@@ -5,12 +5,13 @@
 # 对账查的是账本、库存、订单状态、支付单、商家索引对不对得上。完整的故障实验是后面阶段的事，这里只是最小版本。
 #
 # 做的事，按顺序：
-#   1. 构建并推送六个服务和 chaos 镜像（deploy/docker/chaos.Dockerfile：load、recon）。E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG
+#   1. 构建并推送九个服务、chaos 镜像（deploy/docker/chaos.Dockerfile：load、recon）和 e2e 镜像（灌基线数据的 Job 用它里面的 risk）。
+#      E2E_SKIP_IMAGES=1 跳过，这时必须给 IMAGE_TAG
 #   2. 占用命名空间 oppenheimer-e2e（和 e2e 共用，见下面的说明）：正有一次 e2e 或 chaos 在跑就拒绝（退出码 3），
 #      上一次 E2E_KEEP=1 留下的现场先清掉
 #   3. 建 e2e_* 库并授权（和 e2e 同一套，scripts/cluster/e2e-lib.sh）
-#   4. services.sh e2e-prepare，建 ConfigMap chaos-phase（deploy/cluster/chaos/phase.sh）和发压 Job（deploy/cluster/chaos/load-job.yaml）
-#   5. services.sh e2e-up 部署六个服务，values 在 e2e 那两层上再叠 deploy/cluster/services/chaos/（关限流、调短时限、副本数）
+#   4. services.sh e2e-prepare，起一次性的灌数据 Job（发布风控的基线规则集、灌门店和骑手，同 e2e.sh），建 ConfigMap chaos-phase（deploy/cluster/chaos/phase.sh）和发压 Job（deploy/cluster/chaos/load-job.yaml）
+#   5. services.sh e2e-up 部署九个服务，values 在 e2e 那两层上再叠 deploy/cluster/services/chaos/（关限流、调短时限、副本数）
 #   6. 灌 SKU（3001、3002、3003，3003 每人限购），load warmup 装进闸门，等网关经入口就绪
 #   7. load run 发压；同时每隔 CHAOS_INTERVAL 秒随机删一个名单里服务的一个就绪 Pod，直到 CHAOS_DURATION 结束
 #      （头几次按随机排列把名单里每个服务各删一次，之后完全随机，同本机）
@@ -77,7 +78,7 @@ export E2E_OVERLAY_DIR="$ROOT/deploy/cluster/services/chaos${CHAOS_EXTRA_OVERLAY
 JOB_TEMPLATE="$ROOT/deploy/cluster/chaos/load-job.yaml"
 PHASE_SCRIPT="$ROOT/deploy/cluster/chaos/phase.sh"
 JOB="chaos"
-IMAGES="gateway order inventory payment orderindex cdc chaos"
+IMAGES="gateway order inventory payment orderindex cdc coupon location risk chaos e2e"
 DEPLOYS="inventory order payment orderindex cdc gateway"
 
 DURATION="${CHAOS_DURATION:-120s}"
@@ -377,6 +378,8 @@ e2e_wait_replicated
 
 # ---------- 4. 命名空间里的准备、发压 Job ----------
 "$HERE/services.sh" e2e-prepare
+echo "==> seed data (risk baseline rules, location stores and riders)"
+e2e_seed_data "$NS" "$IMAGE_TAG" "$E2E_RUN_ID" || die 2 "seeding the baseline data failed"
 kubectl -n "$NS" create configmap chaos-phase --from-file=phase.sh="$PHASE_SCRIPT" \
   --dry-run=client -o yaml | kubectl -n "$NS" apply -f - >/dev/null
 render_job "$REGISTRY_ADDR/oppenheimer/chaos:$IMAGE_TAG" | kubectl -n "$NS" apply -f - >/dev/null

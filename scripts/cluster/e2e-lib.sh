@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # 集群上端到端测试（设计文档 2c 的 10.1）对共用中间件的操作：建库授权、恢复从库复制、清理 e2e 留下的东西。
-# 被 scripts/cluster/e2e.sh、chaos.sh、bench.sh 和 services.sh 引用，不单独运行（source 时只定义变量和函数）。
-# 调用方已经 source 过 cluster.env、设好了 KUBECONFIG。
+# 被 scripts/cluster/e2e.sh、chaos.sh、fault.sh、bench.sh 和 services.sh 引用，不单独运行（source 时只定义变量和函数）。
+# 调用方已经 source 过 cluster.env、设好了 KUBECONFIG 和 ROOT（仓库根目录）。
 #
 # e2e 那一套和长期运行的那一套共用 MySQL、Kafka、Redis，靠名字隔离（和本机的做法一样）：
 #   MySQL  e2e_ 前缀的库，建在三个实例的主库上（从库靠复制）
@@ -184,10 +184,11 @@ e2e_clean_kafka() {
 }
 
 # Redis：在每个主节点上扫 e2e- 开头的键并 UNLINK。闸门实例是一主一从，缓存是 Cluster（每个主节点只有自己那部分槽的键）；
-# 两者都是“在主节点上执行、从节点跳过”。每个键一条 UNLINK，经一个连接流水线发出：Cluster 下多个键的 DEL 跨槽会报错。
+# 两者都是“在主节点上执行、从节点跳过”。redis-geo（location 的 rider:*）和 redis-risk（risk 的计数、名单、凭证去重）
+# 是单实例的 Deployment。每个键一条 UNLINK，经一个连接流水线发出：Cluster 下多个键的 DEL 跨槽会报错。
 # 在 Redis 的 Pod 里用 sh 执行（官方镜像有 sh），不把键列表拉回 MacBook。键名是服务自己生成的，不含空白和引号。
 e2e_clean_redis() {
-  local sts n i
+  local sts n i name
   for sts in redis-gate redis-cache; do
     n="$(kubectl -n redis get statefulset "$sts" -o jsonpath='{.spec.replicas}' 2>/dev/null)" || n=""
     if [[ -z "$n" ]]; then
@@ -195,14 +196,61 @@ e2e_clean_redis() {
       continue
     fi
     for ((i = 0; i < n; i++)); do
-      # shellcheck disable=SC2016 # 整段在容器里执行
-      kubectl -n redis exec "$sts-$i" -c redis -- sh -c '
-        [ "$(redis-cli role | head -n 1)" = master ] || exit 0
-        c="$(redis-cli --scan --pattern "e2e-*" | wc -l)"
-        redis-cli --scan --pattern "e2e-*" | while IFS= read -r k; do printf "UNLINK \"%s\"\n" "$k"; done | redis-cli >/dev/null
-        echo "    $HOSTNAME: unlinked $c keys e2e-*"' || echo "    WARNING: cleaning e2e keys on redis/$sts-$i failed" >&2
+      e2e_unlink_keys "$sts-$i"
     done
   done
+  for name in redis-geo redis-risk; do
+    if ! kubectl -n redis get deployment "$name" >/dev/null 2>&1; then
+      echo "    WARNING: deployment redis/$name not found; its e2e keys not deleted" >&2
+      continue
+    fi
+    e2e_unlink_keys "deployment/$name"
+  done
+}
+
+# 在一个 Redis 的 Pod 里删 e2e- 开头的键；它不是主节点就什么都不做。
+e2e_unlink_keys() { # Pod 名或 deployment/<名字>
+  # shellcheck disable=SC2016 # 整段在容器里执行
+  kubectl -n redis exec "$1" -c redis -- sh -c '
+    [ "$(redis-cli role | head -n 1)" = master ] || exit 0
+    c="$(redis-cli --scan --pattern "e2e-*" | wc -l)"
+    redis-cli --scan --pattern "e2e-*" | while IFS= read -r k; do printf "UNLINK \"%s\"\n" "$k"; done | redis-cli >/dev/null
+    echo "    $HOSTNAME: unlinked $c keys e2e-*"' || echo "    WARNING: cleaning e2e keys on redis/$1 failed" >&2
+}
+
+# ---------- 基线数据 ----------
+
+# Job 的结果：succeeded、failed 或空（还在跑）。
+e2e_job_result() { # 命名空间 Job
+  local st
+  st="$(kubectl -n "$1" get job "$2" -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null)" || st=""
+  case "$st" in
+  1/*) echo succeeded ;;
+  */[1-9]*) echo failed ;;
+  esac
+}
+
+# 服务启动之前要在库里备好的数据（对应本机 scripts/e2e.sh 里启动服务之前的那两步，内容见模板 seed-job.yaml 的注释）。
+# 调用时机：e2e_create_dbs 和 services.sh e2e-prepare 之后、services.sh e2e-up 之前。要用到 location 和 e2e 两个镜像。
+# 等它做完再返回；失败返回 1，不带着缺数据的库往下走。
+# 调用方可能写成 e2e_seed_data ... || die：|| 左边的函数里 set -e 不起作用，所以失败要显式 return。
+e2e_seed_data() { # 命名空间 镜像tag 运行号
+  local ns="$1" tag="$2" result=""
+  sed -e "s|__E2E_IMAGE__|$REGISTRY_ADDR/oppenheimer/e2e:$tag|g" \
+    -e "s|__LOCATION_IMAGE__|$REGISTRY_ADDR/oppenheimer/location:$tag|g" \
+    -e "s|__RUN_ID__|$3|g" "$ROOT/deploy/cluster/e2e/seed-job.yaml" | kubectl -n "$ns" apply -f - >/dev/null || return 1
+  # Job 的 activeDeadlineSeconds 是 10 分钟，这里多等一点。
+  for _ in $(seq 1 130); do
+    result="$(e2e_job_result "$ns" e2e-seed)"
+    if [[ -n "$result" ]]; then break; fi
+    sleep 5
+  done
+  kubectl -n "$ns" logs job/e2e-seed --all-containers --prefix || true
+  if [[ "$result" != succeeded ]]; then
+    echo "job $ns/e2e-seed: ${result:-no result}" >&2
+    kubectl -n "$ns" describe job e2e-seed | tail -n 20 >&2 || true
+    return 1
+  fi
 }
 
 # ---------- 命名空间的占用 ----------

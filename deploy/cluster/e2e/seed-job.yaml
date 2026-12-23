@@ -1,5 +1,5 @@
 # 端到端测试开始之前往 e2e 的库里备数据的一次性 Job。模板：__E2E_IMAGE__、__LOCATION_IMAGE__、__RUN_ID__
-# 由 scripts/cluster/e2e.sh 填入，它在部署服务之前建这个 Job 并等它做完。对应本机 scripts/e2e.sh 里启动服务之前的两步：
+# 由 scripts/cluster/e2e-lib.sh 的 e2e_seed_data 填入（e2e.sh、chaos.sh、fault.sh、bench.sh 调用），在部署服务之前建这个 Job 并等它做完。对应本机 scripts/e2e.sh 里启动服务之前的两步：
 #
 #   risk-baseline  发布基线规则集。risk 启动时就装上，gateway 一接流量就有规则可用：没有规则集时风控答降级，
 #                  领券按预案拒绝（503），券的用例会失败；用默认的规则集又会把从一个 IP 来的测试流量拦掉。
