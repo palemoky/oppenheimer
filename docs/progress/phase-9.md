@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 01:25 UTC 写的（重做实验留下的四件做了三件，PR #60 开着，coupon 上了集群）
+
+**写于 2026-12-23 约 01:25 UTC。**主人 12-23 第二次说“都按建议”（重做实验之后留的四件）。过程在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“重做实验留下的四件”，上一项是重做实验本身。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **重做断库实验的记录提交了**（`24bc1a6`）：带 ADR-0082 的 coupon（`fd7ba26-p4`）在集群上，同样的断库 3 分钟，得到 200 的 66788 人，库里 66788 张，一个没丢（12-22 差 10921）。
+- **背压数不到活过 130 秒的老占用，改了**（`8f28f94`）：coupon 和 order 的 `IndexHorizon` 从“两倍宽限期加一轮”改成一小时。原来的前提“没人认领的占用活不过宽限期”被 ADR-0082 打破了。
+- **order 的库存闸门的回收任务照 ADR-0082 改了**（同一个提交，主会话写的）：`SubmitHandler` 在落库没落成、或者落的订单排了超过 `ADMIT_MAX_WAIT` 时往闸门里记一笔，`Reaper` 看到就先不回收；新指标 `order.gate.reap.deferred{reason}`。三个新测试，去掉回收任务里的检查其中两个失败。理由和 coupon 不一样的地方在 [ADR-0082](adr/0082-coupon-reaper-waits-for-landing.md) 最后一节。
+- **MySQL 的 Pod 加 `net.ipv4.tcp_retries2`：没有做，卡在 kubelet 上。**用一次性的 Pod 试过，kubelet 拒绝（`SysctlForbidden`，它不在安全名单里）。要先给两个工作节点的 kubelet 加 `allowed-unsafe-sysctls` 并重启 `k3s-agent`，这是节点一级的改动，没有擅自做。
+- **检查**：`make lint`、`make test`（pkg、coupon、order）通过；`make e2e` 通过；`make test-faults` 第一次在 `pkg/stockgate` 的 `TestReturnIsIdempotent` 上失败（本机 Redis `i/o timeout`，当时 `make up` 刚起完全套容器），重跑全部通过。PR #60 的 CI 43 个检查全过（`203bb57`，约 9.8 分钟）。
+- **coupon 的改动上了集群**（`203bb57-p4`，01:19 UTC，PR 分支上的提交；主人同意的是“改完要再上一次集群”）：清单和原来只差镜像，两个 Pod 就绪、没有重启、启动后没有 WARN 和 ERROR，探针没有失败。**没有领券的流量走过新镜像，也没有重做断库实验。**order 没有重新部署。另外只起过一个试 sysctl 的一次性 Pod，已经删了。本机 compose 跑完检查后停了。
+- 知道的小毛病：`tmp/p8-left/lock-probe.sh` 里读 `innodb_trx` 的那一条语句没有出结果（没有查）。`BreakerOpen` 在断库的两轮里都没有响，没有查原因。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 00:50 UTC 写的（PR #59 合并，带 ADR-0082 的 coupon 上集群，重做断库实验）
 
 **写于 2026-12-23 约 00:50 UTC。**主人 12-23 说“都按建议，可以合并 PR59”，两件都做了。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“ADR-0082 上集群，重做一次断库实验”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。

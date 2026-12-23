@@ -57,7 +57,7 @@
 
 **库断过之后又通了，落库却迟迟不动，日志里是 `lock coupon batch <批次>: context deadline exceeded`**
 
-- 断库那一刻正在要配额的连接还在 MySQL 那头活着、拿着 `coupon_db.coupon_batch` 那一行的锁（2026-12-23 抓到的；原理见阶段 8 计划“ADR-0082 上集群”一项）。它会在断库后约 205 秒、325 秒……的某一次 TCP 重传时自己消失，最多再等两分钟。
+- 断库那一刻正在要配额的连接还在 MySQL 那头活着、拿着 `coupon_db.coupon_batch` 那一行的锁（2026-12-23 抓到的）。**ADR-0083 之后它在断库后约 25 秒自己消失**（MySQL 的 Pod 设了 `tcp_retries2=6`，同一天验过）；还碰到这个现象的话先看那个 sysctl 还在不在（`kubectl -n mysql exec mysql-main-0 -c mysql -- cat /proc/sys/net/ipv4/tcp_retries2`，应当是 6）。改之前它要等到断库后约 205 秒、325 秒……的某一次 TCP 重传。
 - 确认：在 `mysql-main-0` 里查 `performance_schema.data_lock_waits` 连 `data_locks`，持锁的线程号明显比等锁的那几个小；不想等就 `KILL` 它对应的连接（`performance_schema.threads` 里查 `PROCESSLIST_ID`）。
 - 这段时间占用不会被回收（ADR-0082），不用抢救；看 `coupon_gate_reap_deferred_total{reason="landing_behind"}` 在涨就是回收任务在等。
 

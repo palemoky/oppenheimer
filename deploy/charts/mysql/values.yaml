@@ -90,6 +90,13 @@ tcpKeepalive:
   intvl: 3
   probes: 3
 
+# 服务端发出去的数据一直没人确认时重传几次就放弃（ADR-0083）。上面的 keepalive 只在连接两头都没有在途数据时才探测；
+# 断网那一刻服务端刚好给客户端发过东西（比如一条 SELECT ... FOR UPDATE 的结果）的连接归重传管：内核默认重传 15 次，
+# 十几分钟才放弃，这期间那个会话的事务和行锁一直留着。6 次约 25 秒（0.2 秒起、每次翻倍）。
+# 这个 sysctl 不在 Kubernetes 的安全名单里，节点的 kubelet 要放行（deploy/cluster/k3s/agent.yaml），否则 Pod 起不来。
+# 空着（null）不设。它对这个 Pod 的所有 TCP 连接生效，包括从库连主库的复制连接（断了会自己重连）。
+tcpRetries2: 6
+
 storage:
   storageClass: local-path
   size: 20Gi

@@ -717,11 +717,46 @@
       - 这段时间里落库一条都落不了（每次尝试等满 `landTxTimeout` 30 秒），占用继续变老。没有 ADR-0082 的话这就是第二批丢的人。
       - **能做的（没有做，等主人定）**：① 给三组 MySQL 的 Pod 加 sysctl `net.ipv4.tcp_retries2`（比如 6，约 25 秒放弃；要先确认 kubelet 的允许清单里有它，现在放行的是 keepalive 那三个），这是对着原因的；② 把 `innodb_lock_wait_timeout`（50 秒）调短帮不上，等锁的人早点失败，拿锁的幽灵还在；③ 不动，写进 runbook。建议 ①，它对所有服务的“断网之后行锁被幽灵连接拿着”都有效，不只是 coupon。
     - **收尾**（00:48 UTC）：gateway 去掉 `LOADTEST=1`、gateway 和 order 放开副本数、两个对账 CronJob 恢复；`recon -since 20m` 六组比较差异 0；在响的告警只有 `CouponLandingSlow`（恢复时落库延迟的 p99，会自己消）和 Watchdog。**coupon 留在 `fd7ba26-p4`**（和 `main` 一致）。留下的数据：批次 59（6.7 万张）。
-- [ ] 重做实验留下的四件（主人 2026-12-23 第二次说的“都按建议”）
+- [x] 重做实验留下的四件（主人 2026-12-23 第二次说的“都按建议”）
   - [x] **实验的记录提交、开 PR**：提交 `24bc1a6`，和下面两项的代码在同一个 PR 里。
   - [x] **背压数不到活过 130 秒的老占用**：`IndexHorizon` 改成一小时（coupon 的 `DefaultGateIndexHorizon`、order 的 `DefaultBacklogIndexHorizon`，原来的“两倍宽限期加一轮”留作下限）。测试 `TestGatedBacklogCountsHoldsKeptPastTheGrace`：同一个场景，旧值放人、新值拒绝。理由和代价在 ADR-0082 最后一节。**coupon 的上了集群**（`203bb57-p4`，12-23 01:19 UTC；CI 43 个检查全过之后从 PR 分支的提交构建，清单只差镜像，两个 Pod 就绪、没有 WARN 和 ERROR）；没有领券的流量走过新镜像，改了之后的断库实验没有重做（要主人另外同意）。order 的没有上。
-  - [x] **order 的库存闸门的回收任务照 ADR-0082 改**：`SubmitHandler` 在落库没落成（重试可能成功的）和落的订单排了超过 `ADMIT_MAX_WAIT` 时往闸门里记一笔，`Reaper` 看到就先不回收；新指标 `order.gate.reap.deferred{reason}`。三个新测试；把回收任务里的检查去掉，其中两个失败（“1m10s into the outage the reaper returned 3 holds”）。顺带：两个回收任务的宽限期不能超过一小时（记号在 Redis 里留的时间），装配时检查。`make lint`、`make test`（pkg、coupon、order）通过。**还没有上集群。**
-  - [ ] **给 MySQL 的 Pod 加 `net.ipv4.tcp_retries2`**：**卡在 kubelet 上，等主人定。**用一个一次性的 Pod 试过（`default` 命名空间，试完删了）：`SysctlForbidden: forbidden sysctl: "net.ipv4.tcp_retries2" not allowlisted`。它按网络命名空间隔离，但不在 Kubernetes 的安全名单里（keepalive 那三个在，ADR-0060）。要放行得给两个工作节点的 kubelet 加 `allowed-unsafe-sysctls=net.ipv4.tcp_retries2`（`deploy` 里 k3s 的 `agent.yaml` 加一行 `kubelet-arg`，`scripts/cluster/k3s.sh` 同步之后会重启两个节点的 `k3s-agent`），然后才是 chart 加一项、三组 MySQL 滚动重启。重启 `k3s-agent` 不重建 Pod，但这是节点一级的改动，主人同意的那句话里没有它。另一条路是给 MySQL 的 Pod 加一个特权的 init 容器去写这个值，不用动节点，代价是 chart 里多一个特权容器；不建议。
+  - [x] **order 的库存闸门的回收任务照 ADR-0082 改**：`SubmitHandler` 在落库没落成（重试可能成功的）和落的订单排了超过 `ADMIT_MAX_WAIT` 时往闸门里记一笔，`Reaper` 看到就先不回收；新指标 `order.gate.reap.deferred{reason}`。三个新测试；把回收任务里的检查去掉，其中两个失败（“1m10s into the outage the reaper returned 3 holds”）。顺带：两个回收任务的宽限期不能超过一小时（记号在 Redis 里留的时间），装配时检查。`make lint`、`make test`（pkg、coupon、order）通过。order 的 12-23 01:34 上了集群（下一项）。
+  - [x] **给 MySQL 的 Pod 加 `net.ipv4.tcp_retries2`**（主人后来同意了改 kubelet，做了，见下一项和 ADR-0083）。当时的记录：卡在 kubelet 上，等主人定。用一个一次性的 Pod 试过（`default` 命名空间，试完删了）：`SysctlForbidden: forbidden sysctl: "net.ipv4.tcp_retries2" not allowlisted`。它按网络命名空间隔离，但不在 Kubernetes 的安全名单里（keepalive 那三个在，ADR-0060）。要放行得给两个工作节点的 kubelet 加 `allowed-unsafe-sysctls=net.ipv4.tcp_retries2`（`deploy` 里 k3s 的 `agent.yaml` 加一行 `kubelet-arg`，`scripts/cluster/k3s.sh` 同步之后会重启两个节点的 `k3s-agent`），然后才是 chart 加一项、三组 MySQL 滚动重启。重启 `k3s-agent` 不重建 Pod，但这是节点一级的改动，主人同意的那句话里没有它。另一条路是给 MySQL 的 Pod 加一个特权的 init 容器去写这个值，不用动节点，代价是 chart 里多一个特权容器；不建议。
+- [x] PR #60 之后的四件（主人 2026-12-23 第三次说的“都按建议”，问的是“合并 PR #60、把 order 的新镜像部署到集群、重做一次 coupon 到 `mysql-main` 丢包 3 分钟（每秒 400 人次领券）的断库实验，并修改两个工作节点的 kubelet 参数、重启它们的 `k3s-agent`、再滚动重启三组 MySQL”）
+  - **登记**（动手之前写的）。顺序：合并 → order 上集群 → kubelet → MySQL → 断库实验。把 MySQL 的改动放在实验前面，是让一次实验同时验两件事。
+    1. 合并 PR #60。
+    2. order 从 `main` 的合并提交构建（`-p4`，`GO_TAGS=faults`），清单和线上比过再部署。影响：order 滚动更新一次。回退：部署回原来的镜像，没有迁移。
+    3. **kubelet 放行 `net.ipv4.tcp_retries2`**：`deploy/cluster/k3s/agent.yaml` 加一行 `allowed-unsafe-sysctls`（k3s 默认放行的两项要一起写，这个参数是整体覆盖），`scripts/cluster/k3s.sh install` 同步后重启两个工作节点的 `k3s-agent`。影响：kubelet、kube-proxy、容器运行时的守护进程重启，Pod 不重建。回退：去掉那一行再同步一次。做完看每个节点的 `configz` 和节点、Pod 的状态。
+    4. **MySQL 的 Pod 加 `tcp_retries2=6`**（chart 的 `tcpRetries2`，ADR-0083）：`middleware.sh mysql`，三组六个实例滚动重启。影响：每组的主库重启的那几十秒里这组库不可写，order、coupon 的落库会重试，探针可能有失败；做之前暂停两个对账 CronJob，做完恢复。回退：values 里设成 `null` 再部署一次。
+    5. **断库实验**（故障注入）：和 12-23 那次同一套做法（见上面“ADR-0082 上集群”一项的“做法”），新批次，`NetworkChaos` 名 `c-8b-gated-dbcut-3`，同一个锁探针。影响和回退同那一项。
+  - **预期**（做之前写的）：
+    1. 丢的人数仍然是 0，九条核对成立。
+    2. 断库后约 25 到 30 秒，MySQL 那头拿着批次行锁的连接消失（原来约 210 秒）。所以恢复时落库不再卡在那把锁上，库一通就落。
+    3. 恢复之后背压的第二条（`stale`）马上开始拒绝：断库期间留下的约一万个占用都排了超过 30 秒，每个 slot 上远多于 16 个。未认领的占用**不再涨到两万**，而是从一万往下掉；429 的次数比上次（4678）多得多，持续到积压消化完。
+    4. 回收任务照旧不回收（`landing_behind`），`coupon.claim.lost` 为 0。
+  - **做了的**（2026-12-23 UTC，都按登记的顺序）：
+    1. **PR #60 合并**（01:32，merge commit `3dd027c`；CI 两次都是 43 个检查全过）。
+    2. **order 上集群**（`3dd027c-p4`，01:34；原来是 `27a2035-p4`，12-20 的）。清单只差镜像。镜像里除了这次的改动，还带着 12-20 之后进 `main` 的 `pkg` 的改动和 `shard_meta` 检查挪进 `pkg/sharding/shardmeta` 的重构（都过了 CI 和 12-22 的集群 e2e）。两个 Pod 就绪、没有重启，探针下单没有失败。
+    3. **kubelet 放行**（01:35:53 到 01:36:07）。动手前核对过：server 节点上的配置和仓库一致（同步不会重启它），两个 agent 上的和改之前的模板一致。`k3s.sh install` 只重启了两个 `k3s-agent`。之后两个节点的 `configz` 里 `allowedUnsafeSysctls` 是三项（k3s 默认的两项加 `net.ipv4.tcp_retries2`），驱逐线没有变；没有 Pod 重建，没有容器重启；带着这个 sysctl 的一次性 Pod 起得来，里面读到 6（试完删了）。
+    4. **MySQL 滚动重启**（01:37:36 到 01:39:53，`middleware.sh mysql`，先暂停了两个对账 CronJob）。三组的清单和线上只差这一项。六个实例里 `tcp_retries2` 都是 6、keepalive 仍是 10，主从角色没有变，从库的复制线程都在跑。**影响**：三分钟里探针失败 5 单、16 单没有在时限内完成（01:38 到 01:40），01:41 起恢复；order 因为落库健康拒绝了约 15 次受理；没有订单的占用被回收（`hold_missing` 0），order 的回收任务没有触发过“先不回收”（每组主库不可写不到一分钟，没有过了宽限期的占用）。
+    5. **断库实验**（批次 61，压测 01:43:36 到 01:49:06，丢包 01:44:36 到 01:47:36；`tmp/k6/8b-gated-dbcut-3`、`tmp/p8-left/a3-networkchaos.yaml`、`a3-locks.txt`，不入库）。做完删了 `NetworkChaos`、去掉了注解；coupon 的 Pod 没有重启；探针全程没有失败。
+
+      | | 12-22（改之前） | 12-23 第一次（ADR-0082） | 12-23 第二次（加上索引一小时、`tcp_retries2=6`） |
+      |---|---|---|---|
+      | 得到 200 的人 | 67170 | 66788 | 67155 |
+      | 库里的券 | 56249 | 66788 | 67155 |
+      | 得到 200 却没有券 | 10921 | 0 | 0 |
+      | 拿着批次行锁的旧连接在断库后多久消失 | 约 210 秒 | 约 210 秒 | **26 到 28 秒** |
+      | 库通了之后落库多久开始动 | 30 到 45 秒 | 30 到 45 秒 | **2 秒以内** |
+      | 恢复之后未认领的占用最高到 | （已经被还掉了） | 22227（断库时是 10380） | **9153（就是断库时的数，没有再涨）** |
+      | 恢复之后积压多久消化完 | （占用已经被还掉，认领不到） | 约 60 秒 | 约 30 秒 |
+      | 背压拒绝（429） | 5364 | 4678 | 2701 |
+
+    - **预期 1、4 成立**：一个没丢，九条核对成立（1932845 + 0 + 67155 = 2000000）；回收任务 27 轮没有回收，还掉的占用 0，`coupon.claim.lost` 0。
+    - **预期 2 成立**：锁探针每 2 秒一次。断库那一刻（01:44:36）批次行上一个会话拿着锁、五个在等，一直到 01:45:02 都是这六个；01:45:04 起一个都没有了，直到恢复。恢复后 2 秒（01:47:38）就是新的会话在轮流拿锁，没有再出现“一个旧会话拿着、新的全在等”。（等锁的那五个是一起消失的：它们的连接早被 keepalive 判了死，但线程卡在等锁上不知道；拿锁的那个一断，它们依次拿到锁、往已经没了的连接上写结果、失败、回滚。这一句是推断。）
+    - **预期 3 对了一半**：背压的第二条在恢复的那一刻就开始拒绝，未认领的占用从 9153 一路往下掉，没有再涨（上次涨到 22227）。**“429 比上次多得多”说错了**，反而少（2701 对 4678）：落库不再卡 30 秒，积压 30 秒就消化完了，背压只需要挡这么久。
+    - 探针的小毛病：新探针里读 `innodb_trx` 的那一条在有流量时大多数采样都报错（没有查），锁的两条是好的。
+    - **收尾**（01:51）：gateway 去掉 `LOADTEST=1`、副本数放开、两个对账 CronJob 恢复；`recon -since 30m` 六组比较差异 0（这 30 分钟包含 MySQL 重启的那几分钟）；在响的告警只有 `CouponLandingSlow`（恢复时的落库延迟，会自己消）和 Watchdog。留下的数据：批次 61（6.7 万张）。
 
 ## 验收标准
 
@@ -786,6 +821,7 @@
 
 阶段 8 留下的三个问题做下来的几条（2026-12-22）：
 
+- **Pod 里能设哪些 sysctl**：按命名空间隔离的才能在 Pod 上设（`securityContext.sysctls`），其中 Kubernetes 认为不会影响邻居的一小部分是“安全的”，直接能用（keepalive 三项、`ip_local_port_range` 这些）；其余按命名空间隔离的是“不安全的”，要节点的 kubelet 用 `allowed-unsafe-sysctls` 逐个放行，否则 Pod 被拒绝（`SysctlForbidden`）；不按命名空间隔离的只能在节点上设。这次的 `tcp_retries2` 是第二类。k3s 自己默认放行了两项，这个参数是整体覆盖，漏写会把它们顶掉。
 - **TCP keepalive 管不了“我发的数据对方没确认”的连接**（2026-12-23 重做断库实验抓到的）：断网那一刻服务端刚好发过数据、ACK 没回来，这条连接就归重传定时器管，按指数退避重传十几分钟（`tcp_retries2`），keepalive 根本不探测。MySQL 上它是一个开着事务、拿着行锁的会话。能讲清三样的分工：keepalive（两边都空闲时探测对端还在不在）、重传超时（有在途数据时）、`TCP_USER_TIMEOUT`（给后者设一个上限，gRPC 的 keepalive 就是靠它）；以及为什么“网络恢复了”和“这条连接知道网络恢复了”之间能差出两分钟（下一次重传的时刻是断网那一刻定的，和恢复的时刻无关）。
 - **给一个机制加了例外，要回头查谁依赖着原来的规律**：回收任务从“过了宽限期一定还”改成“落库跟不上时不还”，本机的测试全过，上集群才发现背压在清理索引时写死了“没人认领的占用活不过宽限期”。同一类：改超时、改重试次数、改 TTL 之前，先搜一遍谁的注释里写着“因为那边最多多久”。
 

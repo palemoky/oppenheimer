@@ -50,16 +50,23 @@ spec:
         runAsUser: 999
         runAsGroup: 999
         fsGroup: 999
-        {{- with .Values.tcpKeepalive }}
-        # 这个 Pod 的网络命名空间里的 TCP keepalive（values.yaml 的 tcpKeepalive，ADR-0060）：
-        # mysqld 对客户端连接开着 SO_KEEPALIVE，参数用内核的。三项都在 Kubernetes 的安全 sysctl 名单里，不用在 kubelet 上放行。
+        {{- if or .Values.tcpKeepalive .Values.tcpRetries2 }}
         sysctls:
+          {{- with .Values.tcpKeepalive }}
+          # 这个 Pod 的网络命名空间里的 TCP keepalive（values.yaml 的 tcpKeepalive，ADR-0060）：
+          # mysqld 对客户端连接开着 SO_KEEPALIVE，参数用内核的。三项都在 Kubernetes 的安全 sysctl 名单里，不用在 kubelet 上放行。
           - name: net.ipv4.tcp_keepalive_time
             value: {{ .time | quote }}
           - name: net.ipv4.tcp_keepalive_intvl
             value: {{ .intvl | quote }}
           - name: net.ipv4.tcp_keepalive_probes
             value: {{ .probes | quote }}
+          {{- end }}
+          {{- with .Values.tcpRetries2 }}
+          # 没被确认的数据重传几次就放弃（values.yaml 的 tcpRetries2，ADR-0083）。不在安全名单里，要 kubelet 放行。
+          - name: net.ipv4.tcp_retries2
+            value: {{ . | quote }}
+          {{- end }}
         {{- end }}
       affinity:
         nodeAffinity:
