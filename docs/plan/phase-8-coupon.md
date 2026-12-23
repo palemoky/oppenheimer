@@ -717,6 +717,11 @@
       - 这段时间里落库一条都落不了（每次尝试等满 `landTxTimeout` 30 秒），占用继续变老。没有 ADR-0082 的话这就是第二批丢的人。
       - **能做的（没有做，等主人定）**：① 给三组 MySQL 的 Pod 加 sysctl `net.ipv4.tcp_retries2`（比如 6，约 25 秒放弃；要先确认 kubelet 的允许清单里有它，现在放行的是 keepalive 那三个），这是对着原因的；② 把 `innodb_lock_wait_timeout`（50 秒）调短帮不上，等锁的人早点失败，拿锁的幽灵还在；③ 不动，写进 runbook。建议 ①，它对所有服务的“断网之后行锁被幽灵连接拿着”都有效，不只是 coupon。
     - **收尾**（00:48 UTC）：gateway 去掉 `LOADTEST=1`、gateway 和 order 放开副本数、两个对账 CronJob 恢复；`recon -since 20m` 六组比较差异 0；在响的告警只有 `CouponLandingSlow`（恢复时落库延迟的 p99，会自己消）和 Watchdog。**coupon 留在 `fd7ba26-p4`**（和 `main` 一致）。留下的数据：批次 59（6.7 万张）。
+- [ ] 重做实验留下的四件（主人 2026-12-23 第二次说的“都按建议”）
+  - [x] **实验的记录提交、开 PR**：提交 `24bc1a6`，和下面两项的代码在同一个 PR 里。
+  - [x] **背压数不到活过 130 秒的老占用**：`IndexHorizon` 改成一小时（coupon 的 `DefaultGateIndexHorizon`、order 的 `DefaultBacklogIndexHorizon`，原来的“两倍宽限期加一轮”留作下限）。测试 `TestGatedBacklogCountsHoldsKeptPastTheGrace`：同一个场景，旧值放人、新值拒绝。理由和代价在 ADR-0082 最后一节。**还没有上集群。**
+  - [x] **order 的库存闸门的回收任务照 ADR-0082 改**：`SubmitHandler` 在落库没落成（重试可能成功的）和落的订单排了超过 `ADMIT_MAX_WAIT` 时往闸门里记一笔，`Reaper` 看到就先不回收；新指标 `order.gate.reap.deferred{reason}`。三个新测试；把回收任务里的检查去掉，其中两个失败（“1m10s into the outage the reaper returned 3 holds”）。顺带：两个回收任务的宽限期不能超过一小时（记号在 Redis 里留的时间），装配时检查。`make lint`、`make test`（pkg、coupon、order）通过。**还没有上集群。**
+  - [ ] **给 MySQL 的 Pod 加 `net.ipv4.tcp_retries2`**：**卡在 kubelet 上，等主人定。**用一个一次性的 Pod 试过（`default` 命名空间，试完删了）：`SysctlForbidden: forbidden sysctl: "net.ipv4.tcp_retries2" not allowlisted`。它按网络命名空间隔离，但不在 Kubernetes 的安全名单里（keepalive 那三个在，ADR-0060）。要放行得给两个工作节点的 kubelet 加 `allowed-unsafe-sysctls=net.ipv4.tcp_retries2`（`deploy` 里 k3s 的 `agent.yaml` 加一行 `kubelet-arg`，`scripts/cluster/k3s.sh` 同步之后会重启两个节点的 `k3s-agent`），然后才是 chart 加一项、三组 MySQL 滚动重启。重启 `k3s-agent` 不重建 Pod，但这是节点一级的改动，主人同意的那句话里没有它。另一条路是给 MySQL 的 Pod 加一个特权的 init 容器去写这个值，不用动节点，代价是 chart 里多一个特权容器；不建议。
 
 ## 验收标准
 
