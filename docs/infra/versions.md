@@ -157,6 +157,6 @@ CDC 的 MySQL 账号 `cdc` 由复制脚本在两个主库上创建（从库只�
 | Strimzi、MySQL Operator | 2 | 无 |
 | OpenTelemetry Collector 与 Go SDK | 1d / 3 | 无 |
 | Grafana、Loki、Alertmanager | 3 | 无 |
-| Rust | 8 | 无，选最新 stable |
+| Rust | 11 | 无，选最新 stable |
 
 「是否有 LTS」一栏是初步判断，引入时一并核实。

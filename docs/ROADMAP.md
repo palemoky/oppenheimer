@@ -15,7 +15,7 @@
 | 8 | 优惠券 | 集群 | [phase-8-coupon.md](plan/phase-8-coupon.md) | ✅ 2026-12-21 做完（最后一个 PR 是 #51）。8a：单券的整条链路和对账（12-19）；8b：多券叠加与最优券（ADR-0067）、部分退款的分摊（ADR-0068）、过期任务和到期提醒（ADR-0069）、用户券表的分片（ADR-0070）、领券第二版（Redis 闸门加批量落库，ADR-0072）、抢券压测和故障实验。领券三版的小结见 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md)。2026-12-22 补做了留下的三个问题（小结第 8 节）：过载时调闸门慢在 `redis-gate` 抢不到 CPU、gated 的批次遇到断库 3 分钟丢约一万人（之后改了回收任务，ADR-0082；12-23 上集群重做实验，一个没丢）、强杀闸门主库零丢失。PR #59 |
 | 9 | 风控 | 集群 | [phase-9-risk.md](plan/phase-9-risk.md) | ✅ 2026-12-22 做完（PR #53 到 #57）。小结和对着验收标准的三条见 [notes/9-risk.md](notes/9-risk.md)；设计 [9a](design/9a-risk.md)、[9b](design/9b-risk.md)，ADR-0074 到 0080。留下的：两条事件喂的规则还在观察；一个工作节点装得下另一个节点上受理路径的替身但只余 45m（ADR-0080）；集群上的 e2e 带风控没有跑 |
 | 10 | LBS（可选）：附近的门店、位置上报、派单 | 集群 | [phase-10-lbs.md](plan/phase-10-lbs.md) | ✅ 必做项 2026-12-20 做完（上集群、压测、两个故障实验；1.2 万名骑手下稳定的是每秒 20 单，ADR-0071，小结在 `notes/10-load-and-faults.md`）；可选的批量匹配定了不做（PR #45） |
-| 11 | Rust 优化（可选） | 集群 | [phase-11-rust.md](plan/phase-11-rust.md) | ⬜ |
+| 11 | Rust 优化（可选） | 集群 | [phase-11-rust.md](plan/phase-11-rust.md) | ⬜ 2026-12-23 查了选目标的依据（业务代码里没有热点，预期收益不大），主人定了先不做；依据和提议留在 [ADR-0084](adr/0084-rust-targets-and-comparison.md) |
 
 ## 顺序说明
 
