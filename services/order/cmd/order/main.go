@@ -539,8 +539,9 @@ func loadConfig() (config, error) {
 	}
 	cfg.backlog.MaxStale = stale
 	// 每条落库队列的索引里比这更老的条目当成残留丢掉（stockgate.BacklogLimit.IndexHorizon）。
-	// 未认领的占用最晚在“宽限期 + 回收任务的一个间隔”时被回收，取两倍宽限期再加一个间隔，还在排队的不会被漏数。
-	cfg.backlog.IndexHorizon = 2*cfg.reaper.Grace + cfg.reaper.Interval
+	// 落库跟不上时占用会留过宽限期（ADR-0082），所以取 service.DefaultBacklogIndexHorizon（那里写了为什么）；
+	// 下限是“两倍宽限期加回收任务的一个间隔”，宽限期配得特别长时跟着它走，还在排队的不会被漏数。
+	cfg.backlog.IndexHorizon = max(service.DefaultBacklogIndexHorizon, 2*cfg.reaper.Grace+cfg.reaper.Interval)
 	// 闸门内存的水位（ADR-0034）：已用内存占 maxmemory 的百分比到这个数就停止受理，0 表示不检查。
 	// 闸门没有设 maxmemory（本机）时这项检查不起作用。
 	percent, err := envInt("GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent)

@@ -498,6 +498,12 @@ func (s *Service) HandleOrderSubmitted(ctx context.Context, m *eventv1.OrderSubm
 		return fmt.Errorf("insert order %d: %w", o.OrderID, err)
 	}
 
+	// 这条消息排了超过背压许诺的等待（MaxWait）才轮到：落库在消化积压，排在它后面的占用一样老、一样没人认领。
+	// 告诉回收任务先别把它们当成孤儿（noteLandingBehind）。只看还要推进的订单，重复投递的旧消息不算。
+	if o.Status == orderv1.OrderStatus_ORDER_STATUS_CREATING && s.backlog.MaxWait > 0 && s.now().Sub(acceptedAt) >= s.backlog.MaxWait {
+		s.noteLandingBehind(ctx)
+	}
+
 	// 落库时支付时限已经过了（消费积压超过了支付时限）：不再预占，直接置为失败。
 	// 继续推进的话订单会进入 PENDING_PAYMENT 然后立刻被关闭，用户没有任何时间支付，
 	// 库存却白白被占用一轮、再释放一轮。failed 事件让库存服务留下“已释放”标记并归还闸门里的占用。
@@ -696,8 +702,19 @@ func (s *Service) HandleOrderCloseDue(ctx context.Context, m *eventv1.OrderClose
 // ---------- Kafka 适配 ----------
 
 // SubmitHandler 把 HandleOrderSubmitted 接到 Kafka 消费者上。timeout <= 0 时取 DefaultEventTimeout。
+//
+// 一条消息没有落成（不是消息本身不对，也不是消费者在退出）时，在闸门里记一笔“落库跟不上”，
+// 回收任务看到就先不回收（noteLandingBehind，ADR-0082）。
 func (s *Service) SubmitHandler(timeout time.Duration) kafkax.Handler {
-	return adapt(s, "order submitted", timeout, eventx.UnmarshalOrderSubmitted, s.HandleOrderSubmitted)
+	h := adapt(s, "order submitted", timeout, eventx.UnmarshalOrderSubmitted, s.HandleOrderSubmitted)
+	return func(ctx context.Context, msg kafkax.Message) error {
+		err := h(ctx, msg)
+		// 看的是消费者给的 ctx：处理这一条用完了自己的时限也算没落成。
+		if err != nil && ctx.Err() == nil && !kafkax.IsPermanent(err) {
+			s.noteLandingBehind(ctx)
+		}
+		return err
+	}
 }
 
 // CloseDueHandler 把 HandleOrderCloseDue 接到延迟消费者上。timeout <= 0 时取 DefaultEventTimeout。

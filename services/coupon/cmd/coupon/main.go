@@ -179,7 +179,9 @@ func loadGateConfig(cfg *config) (err error) {
 	if cfg.backlog.MaxWait >= cfg.reaper.Grace {
 		return fmt.Errorf("CLAIM_MAX_WAIT (%s) must be shorter than CLAIM_REAP_GRACE (%s)", cfg.backlog.MaxWait, cfg.reaper.Grace)
 	}
-	cfg.backlog.IndexHorizon = 2*cfg.reaper.Grace + cfg.reaper.Interval
+	// 索引里的条目留多久：见 service.DefaultGateIndexHorizon。不能短于“宽限期加回收任务的一轮”的两倍上下，
+	// 否则还在排队的占用会被漏数；宽限期配得特别长时跟着它走。
+	cfg.backlog.IndexHorizon = max(service.DefaultGateIndexHorizon, 2*cfg.reaper.Grace+cfg.reaper.Interval)
 	// 闸门内存的水位（service 包的 gatememory.go），1 到 99。
 	percent, err := envInt("CLAIM_GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent)
 	if err != nil {

@@ -937,6 +937,47 @@ func TestGatedReplayAfterClaimWindow(t *testing.T) {
 	g.checkBooks(t, batch, 1)
 }
 
+// 落库跟不上时回收任务不回收（ADR-0082），占用会活过宽限期。背压要照样数得到它们：还有一堆排了五分钟的占用没落，
+// 就不该再往这个 slot 里放人。索引的保留时间取原来的“两倍宽限期加一轮”时数不到（2026-12-23 实验里的洞），
+// 取 DefaultGateIndexHorizon 时数得到。
+func TestGatedBacklogCountsHoldsKeptPastTheGrace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		horizon  time.Duration
+		admitted bool
+	}{
+		{"old horizon forgets them", 2*DefaultGateReapGrace + DefaultGateReapInterval, true},
+		{"default horizon counts them", DefaultGateIndexHorizon, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGatedEnv(t, stockgate.BacklogLimit{MaxWait: DefaultGateReapGrace / 2, MaxStale: 1, IndexHorizon: tc.horizon})
+			batch := g.gatedBatch(t, 100, 1)
+			// 先落一张，让落库有心跳：没有心跳时拒绝人的是背压的第三条，这里要看的是第二条。
+			g.mustClaim(t, 9, batch, "k")
+			if st := g.land(t); st.landed != 1 {
+				t.Fatalf("land = %+v", st)
+			}
+			// 用户号低三位相同的在同一个 slot：8、16、24 排在一条队列里。
+			for _, u := range []int64{8, 16, 24} {
+				g.mustClaim(t, u, batch, "k")
+			}
+			g.setNow(t0.Add(5 * time.Minute))
+			// 落库是活的，只是慢：五分钟后才落了这条队列里的第一张，还有两张排着。
+			if st := g.landMsgs(t, g.q.take()[:1]); st.landed != 1 {
+				t.Fatalf("land = %+v", st)
+			}
+			_, err := g.claim(t.Context(), 32, batch, "k")
+			if tc.admitted {
+				if err != nil {
+					t.Fatalf("claim into a slot whose old holds fell out of the index: %v", err)
+				}
+				return
+			}
+			wantErr(t, err, codes.ResourceExhausted, errx.ReasonBacklogged)
+		})
+	}
+}
+
 // 背压按 slot 计数：一个 slot 的队列满了只拒绝会排进它的人。
 func TestGatedBacklog(t *testing.T) {
 	g := newGatedEnv(t, stockgate.BacklogLimit{MaxQueue: 2})

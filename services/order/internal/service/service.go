@@ -286,6 +286,8 @@ type Service struct {
 	gateBreaker *breaker.Breaker
 	// gateRecoveredAt 是 gateBreaker 最近一次回到关闭的时刻（UnixNano），0 表示没有打开过。
 	gateRecoveredAt atomic.Int64
+	// behindMarkedAt 是这个进程上一次去闸门里记“落库跟不上”的时刻（UnixNano），0 表示没有记过，见 noteLandingBehind。
+	behindMarkedAt atomic.Int64
 	// 闸门内存的检查，见 gatememory.go。gateMem 是最近一次采样（从没采到过时为 nil），
 	// gateMemProbe 是采样用的函数（Gate.Memory，测试里换掉）。
 	gateMem        atomic.Pointer[gateMemorySample]
