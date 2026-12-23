@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 00:50 UTC 写的（PR #59 合并，带 ADR-0082 的 coupon 上集群，重做断库实验）
+
+**写于 2026-12-23 约 00:50 UTC。**主人 12-23 说“都按建议，可以合并 PR59”，两件都做了。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“ADR-0082 上集群，重做一次断库实验”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **PR [#59](https://github.com/palemoky/oppenheimer/pull/59) 合并了**（00:38 UTC，merge commit `fd7ba26`，CI 43 个检查全过，分支没有删）。
+- **带 ADR-0082 的 coupon 上了集群**（`fd7ba26-p4`，00:39 UTC；清单和原来只差镜像；没有迁移）。
+- **重做了断库实验，一个人都没有丢**：同样的每秒 400 人次、coupon 到 `mysql-main` 丢包 3 分钟。得到 200 的 66788 人，库里 66788 张（12-22 差 10921）；回收任务 33 轮没有回收，还掉的占用 0；九条核对成立。响的告警从 `CouponClaimLost` 变成了 `CouponLandingSlow`。
+- **恢复时卡住落库的那把锁抓到了**：断库那一刻正在要配额的一条连接，在 MySQL 那头活过了整个断库，一直拿着 `coupon_batch` 那一行的锁，八个 slot 都在等它。MySQL 的 keepalive 没有清掉它，因为服务端手里有没被确认的数据，这时归重传定时器管；它在断库后约 210 秒的那一次重传时才消失（两次实验都是这个数）。断 3 分钟多等 30 秒，断 110 秒要多等 95 秒。**没有改任何东西。**
+- **重做时查出背压的一个洞**：`stockgate.Hold` 会把每条队列的索引里早于 130 秒的条目当成残留删掉，前提是“没人认领的占用活不过宽限期”，ADR-0082 打破了它。恢复后 30 秒里多放进 1.18 万人（当时还有 1.04 万个老占用没落）。这次没有丢人；写进了 ADR-0082 的“后果”。**没有改。**
+- **集群恢复成平常的样子了**（00:48 UTC）：gateway 去掉 `LOADTEST=1`、副本数放开、两个对账 CronJob 恢复，没有残留的 Chaos Mesh 对象和注解；`recon -since 20m` 六组比较差异 0；探针全程没有失败。本机 compose 停着。
+- 知道的小毛病：`tmp/p8-left/lock-probe.sh` 里读 `innodb_trx` 的那一条语句没有出结果（没有查，锁的等待关系那一条是好的）。`BreakerOpen` 在断库的两轮里都没有响，没有查原因。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上（没有开端口转发），没有用到。`scripts/cluster/loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 00:40 UTC 写的（按建议做的四件做完，PR #59 开着）
 
 **写于 2026-12-23 约 00:40 UTC。**主人 12-23 对上一条断点留下的四处说“都可以按建议做”，四件都做了，在 PR [#59](https://github.com/palemoky/oppenheimer/pull/59) 里（五个提交，没有合并）。过程在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“按建议做的四件”。上一条断点（三个问题和小项本身的结论）在 [progress/phase-9.md](progress/phase-9.md) 最上面，小结在 [notes/8b-coupon-claim.md](notes/8b-coupon-claim.md) 第 8 节。
