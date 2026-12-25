@@ -79,7 +79,7 @@ MySQL 的 binlog 只保留 1 天（`deploy/charts/mysql/values.yaml` 的 `binlog
    scripts/cluster/loadtest.sh preflight
    ```
 
-   服务起来的头一分钟探针会有失败（503），之后应当每分钟 60 次全部成功。探针在跑的时候 preflight 的 lag 一项会差几十条过不去：是 `recon.cdc-orders` 成批提交位点，位点在往前走就没事（2026-12-15 是 32 到 40 条）。
+   服务起来的头一分钟探针会有失败（503），之后应当每分钟 60 次全部成功。停机超过 24 小时的话，`order.order-close-delay` 的 lag 会比平时（900 上下）多出关机时没到期的那些条，位点头 15 分钟不动：那些提醒已经被保留期删了，等新订单的第一条提醒到期它自己回去（2026-12-25 多 895 条，经过在 node-reboot.md 的“历史”）。探针在跑的时候 preflight 的 lag 一项会差几十条过不去：是 `recon.cdc-orders` 成批提交位点，位点在往前走就没事（2026-12-15 是 32 到 40 条）。
 
 4. **停机超过 7 天时，看 Kafka 的消费位点有没有过期。** broker 的 `offsets.retention.minutes` 是默认的 10080（7 天），空的消费组超过这个时间位点就被清掉，按墙上时间算；消费者的重置策略是从最早处开始（`pkg/kafkax/consumer.go`）。表现是 preflight 的 `kafka consumer lag` 报出几千万。看是哪个组：
 
