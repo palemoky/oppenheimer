@@ -1,6 +1,6 @@
 # ADR-0085：运维看的骑手地图挂在 location 的管理端口上，按 GEO 的分数区间数格子，底图用 OpenStreetMap
 
-- 状态：已采纳（2026-12-25；主人问“可以用 OpenStreetMap 显示骑手位置吗”，在“运维看的全局图”和“用户看的订单追踪”里选了“先做运维的全局”。本机验证过，没有上集群）
+- 状态：已采纳（2026-12-25；主人问“可以用 OpenStreetMap 显示骑手位置吗”，在“运维看的全局图”和“用户看的订单追踪”里选了“先做运维的全局”。本机验证过；同一天 14:14 UTC 上了集群，页面和接口是通的，但那时位置索引是空的，集群上有骑手时的样子和耗时还没有看）
 - 日期：2026-12-25
 
 ## 背景
@@ -67,5 +67,5 @@
 ## 怎么看
 
 - 本机：`make run` 之后开 `http://127.0.0.1:8087/ops/map`。位置索引里要有人在上报才有东西看（`test/k6/rider.js`，见 `test/k6/README.md`）。
-- 集群（**location 的镜像要先带上这个改动重新部署，还没有做**）：`kubectl -n oppenheimer port-forward deploy/location 8087:8087`，再开同一个地址。
+- 集群（location 从镜像 `1fea6bc-p4` 起带着它）：`kubectl -n oppenheimer port-forward deploy/location 8087:8087`，再开同一个地址；要从别的机器上看就加 `--address 0.0.0.0`，开 `http://<操作端的地址>:8087/ops/map`（这等于把管理端口放到局域网上，看完就关）。集群上只有压测在跑骑手场景时位置索引里才有人。
 - 换底图：location 的环境变量 `OPS_MAP_TILE_URL`（Leaflet 的地址模板，带 `{z}`、`{x}`、`{y}`）和 `OPS_MAP_TILE_ATTRIBUTION`。

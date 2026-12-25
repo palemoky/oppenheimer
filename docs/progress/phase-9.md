@@ -4,6 +4,21 @@
 
 ## 按时间的断点
 
+### 2026-12-23 约 03:40 UTC 写的，12-25 补过（阶段 11 搁置；宿主机关机修网卡，12-25 开机、升级、恢复服务）
+
+**写于 2026-12-23 约 03:40 UTC。**主人 12-23 说“接下来可以做下 Rust 优化”，问对比是不是单开一个分支好。过程在[阶段 11 计划](plan/phase-11-rust.md)第一项。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **PR [#62](https://github.com/palemoky/oppenheimer/pull/62) 主人合并了**（`d6d3a9b`）。本地 `main` 已经快进，新分支 `phase-11-rust-targets` 从它起。
+- **对比的做法定了**（主人说的“可以”）：不给 Rust 开长期分支，两种实现都留在 `main` 上用开关切；差分测试、微基准、集群上只切开关三层。
+- **选目标的依据查完了**：翻了阶段 3、8、9、10 的剖析记录，Go 的业务代码里没有热点（CPU 在系统调用、调度、OTel、Redis 往返上，GC 约 2%；表达式求值 8 条 113 纳秒）。计划里“按热点选”的前提不成立，改成按“语言和运行时可能量得出差别的地方”选（`plan-changes.md` 记了）。
+- **[ADR-0084](adr/0084-rust-targets-and-comparison.md) 写了，主人看了之后定了先不做**（原话“看起来阶段 11 收益不大，先不用做了”），ADR 的状态是搁置，`ROADMAP.md` 标回未开始。提议的是：目标一风控的表达式求值器（Rust 写成库，量微基准和 cgo 的开销），目标二只接骑手位置上报一条路由的 Rust 网关。预期都没有量过。
+- **主人说要关宿主机修无线网卡（Wi-Fi 是 PCIe 卡，在 `PCI_E3`），关机之前的第 1 到 3 步做完了（03:40 到 03:44 UTC，主人同意的）**，照 [planned-shutdown.md](runbooks/planned-shutdown.md)：探针停了；gateway、order 用 KEDA 的暂停注解缩到 0；inventory、payment、orderindex、**coupon、location、risk** 缩到 0（后三个 runbook 原来没有写：只停前五个时 `mysql-main` 还在变，是 coupon 续发号器的租约、location 清本地消息表；runbook 已经补上）。之后隔 30 秒看两遍，三组主从的 `gtid_executed` 两遍一样、主从一样；cdc 两条管道的位点和订单库一样。Kafka 的消费延迟除了 `order.order-close-delay` 的 895 条（应该是探针的订单还没到期的关单提醒，没有核实）都是 0。**宿主机主人自己关了（约 03:55 UTC 告诉主会话的，关的具体时刻没有记；主会话没有核对是不是正常关完）。**关机时八个业务服务和探针是 0，cdc、三个 recon、中间件、监控是起着的。**12-24 约 02:37 UTC 主人开过一次机（在宿主机上处理 OpenWrt 固件编译，没有动集群），三台虚拟机自启，集群跟着起来了；04:42 UTC 主会话只读核对过**：三个节点 Ready，八个服务和探针还是 0/0，gateway、order 的暂停注解还在；三组主从的 `gtid_executed` 隔 30 秒两遍一样、主从一样，cdc 两条管道的位点和它读的从库一样；三个主库的半同步都是 ON、`clients=1`（没有跑 `middleware.sh mysql`，和 runbook 写的“整机重启后不会自己回来”不一样，没有查原因）；`registry` 命名空间的 Pod 状态是 `Unknown`（在 `k3s-server`，容器是 Terminated、开机后没有被拉起来，没有处理；下次恢复服务前先看它，节点上没有缓存的镜像会拉不下来）。核对完主人又关了机（宿主机日志：12-24 04:47 UTC 正常关完；12-23 那次是 03:55 UTC，也是正常关完）。**12-25 11:57 UTC 主人修完开机了；主人让升级宿主机的包：12:13 到 12:16 UTC 装完（110 个升级，含内核 7.0.0-56、glibc、libvirt、qemu、Docker），清掉旧内核 7.0.0-44，12:21 UTC 重启宿主机（主人同意的，重启前主从和 cdc 是追平的）。重启后核对过（约 12:26 UTC）**：宿主机和三台虚拟机都是正常关机，宿主机内核 7.0.0-56（回退用的 7.0.0-48 留着），三个节点 Ready，70 个 Pod 全部就绪（`registry` 也起来了），`Kafka` Ready，三组主从的 `gtid_executed` 和重启前一样、主从一样、半同步都是 ON，cdc 两条管道的位点和从库一样，缓存 Redis 的三个主库分在三个节点；在响的只有 `MySQLBackupStale`（三个）、`ReconNotRunning`（停机错过的定时任务，等下一次成功或手工跑）和 Watchdog。**12:29 UTC 主人同意后把服务和探针起回来了**（去掉 gateway、order 的暂停注解，另外六个回到 2 个副本，`probe-start`）：八个服务 2/2，探针第一分钟 17 成功 43 个 503，之后每分钟 60 次全成功；`preflight` 只有消费延迟一项不过（三四十条，都在 `recon.cdc-orders`，runbook 写的正常现象）；闸门主库在 `redis-gate-0`；**12:33 UTC 手工跑 `recon-daily`，差异 0**。`order.close.delay` 里关机时没到期的 895 条关单提醒被 24 小时的保留期删了（超时关单有清扫任务兜底），消费组的 lag 因此虚高到 12:45 UTC 才回到 900 上下。`middleware.sh mysql`、手工备份没有跑（半同步本来就是 ON；备份等 19:00 UTC 的定时任务）。经过记在 [node-reboot.md](runbooks/node-reboot.md) 的“历史”。
+- 这次只改了文档：ADR-0084 和索引、阶段 11 计划、`ROADMAP.md`、`plan-changes.md`、`versions.md`（待引入表里 Rust 的阶段号 8 改成 11）、`planned-shutdown.md`、本文件；分两个提交，在分支上，没有推送。没有跑 `make lint test`（没有代码改动）。
+- **没有写 Rust 代码**。本机有 rustc 1.100.0（2026-11-09 的），是不是最新的稳定版没有去官方发布页查，`versions.md` 没有登记。
+- 本机 compose 没有动。
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 02:45 UTC 写的（order 的回收任务在集群上验了，PR #61 合并，PR #62 开着）
 
 **写于 2026-12-23 约 02:45 UTC。**主人 12-23 说“可以合并 PR61，故障实验可以做”。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“在集群上验 order 的回收任务”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。

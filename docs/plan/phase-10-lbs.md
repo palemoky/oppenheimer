@@ -267,7 +267,8 @@
 - [x] 管理端口上的页面和接口（`services/location/internal/opsmap`，路径 `/ops/map`）；Leaflet 1.9.4 内嵌，底图的地址可配。
 - [x] 测试：编码和 Redis 对拍、格子计数和逐个列出都和暴力算的一致、并发读写、熔断隔离、接口的应答。`make test MODULES=$PWD/services/location` 和 `make lint MODULES=$PWD/services/location` 通过（2026-12-25）；**全仓库的 `make lint test` 没有跑**（只动了 location 一个模块）。
 - [x] 本机在浏览器里看过（2026-12-25）：单独起一个 location（演示用的库 `opsmap_demo_location_db`，Redis 和 Kafka 带前缀 `opsmapdemo`），`location-seed` 灌 2 万名骑手，一个一次性的脚本按键的格式直接往 `redis-geo` 写位置。看到的：全城是格子和计数，放大到约 2000 人以内变成逐个的点（空闲蓝、有单橙，悬停有骑手号和多久前上报的），切城市自动定位，关掉降级开关页面上显示降级。数字在 ADR-0085 的“后果”。**上报的那条真实路径（经 gateway 的 `rider.js`）没有配着地图跑过。**
-- [ ] 上集群：location 重新构建镜像、部署，`kubectl -n oppenheimer port-forward deploy/location 8087:8087` 打开看 5 万名骑手时的样子，量一次 `redis-geo` 上 `ZCOUNT`、`ZMSCORE` 的耗时。**等主人说**（要动集群）。
+- [x] 提交、开 PR、上集群（2026-12-25，主人说的“可以”）：全仓库的 `make lint`、`make test` 通过后提交 `1fea6bc`，PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（分支 `phase-10c-rider-map` 从 `phase-11-rust-targets` 起，所以带着它的三个文档提交）。`IMAGE_TAG=1fea6bc-p4 GO_TAGS=faults scripts/cluster/images.sh all location`，`services.sh render location` 和 `helm get manifest location` 只差镜像的 tag，14:14:29 UTC `services.sh deploy location`，14:14:57 UTC 两个副本就绪（release 的 revision 3；退回用 `0a657dd-p4`，没有迁移）。经 `port-forward` 核对：页面 200，`/ops/map/config` 给出城市 1、2、3，`/ops/map/extent` 三个城市都是 `found:false`，`/ops/map/riders` 是 0 人。**集群的位置索引是空的**（`redis-geo` 的 `dbsize` 是 0：没有压测在跑，没有人上报），所以没有看到骑手。
+- [ ] 在集群上看有骑手时的样子，量一次 `redis-geo` 上 `ZCOUNT`、`ZMSCORE` 的耗时：要先跑骑手场景的压测（`LOADTEST_RIDER=1` 重新部署 gateway、本机 `make down`、`scripts/cluster/k6.sh rider`，做完恢复）。**发压的具体做法等主人同意。**
 - [ ] 可选：在同一张图上叠门店、配送范围、在途派单的连线。没有排。
 
 ## 验收标准
