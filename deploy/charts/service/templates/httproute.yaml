@@ -15,8 +15,21 @@ spec:
   hostnames:
     {{- toYaml (required "route.hostnames is required when route.enabled" .Values.route.hostnames) | nindent 4 }}
   rules:
+    # 通往服务的这一条必须排第一。Envoy Gateway 按“规则在这张表里的序号”给上游集群起名
+    # （httproute/<命名空间>/<名字>/rule/<序号>）；它前面多一条或少一条规则，序号就变，入口的 Envoy 看到的是
+    # 一个全新的集群：没有走过流量的集群，健康检查失败之后要等 60 秒才重试（no_traffic_interval），滚动中的
+    # 新副本第一次检查都落在进程开始监听之前，旧副本一走，这个 Envoy 上就约 41 秒没有健康的上游（503 UH）。
+    # 2026-12-20 开关 blockedPrefixes 时每次都撞到，12-26 查清（ADR-0054 的第二个补充）。
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "service.name" . }}
+          port: {{ .Values.ports.http }}
     {{- if .Values.route.blockedPrefixes }}
-    # 不对外的路径：前缀更长的规则优先于下面的 “/”（Gateway API 按最长前缀取，和书写的先后无关），入口直接答 404。
+    # 不对外的路径：前缀更长的规则优先于上面的 “/”（Gateway API 按最长前缀取，和书写的先后无关），入口直接答 404。
+    # 排在后面，开关它不改上面那条规则的序号。
     - matches:
         {{- range .Values.route.blockedPrefixes }}
         - path:
@@ -30,13 +43,6 @@ spec:
             kind: HTTPRouteFilter
             name: {{ include "service.name" . }}-blocked
     {{- end }}
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /
-      backendRefs:
-        - name: {{ include "service.name" . }}
-          port: {{ .Values.ports.http }}
 {{- if .Values.route.blockedPrefixes }}
 ---
 # 上面那条规则引用的固定应答（Envoy Gateway 的扩展，Gateway API 本身没有“直接应答”）。
