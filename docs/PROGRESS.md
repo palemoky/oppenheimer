@@ -66,7 +66,7 @@
 3. 20:52、20:54、20:55 UTC：risk、coupon、order 换成 `54a41b4-p4`（见“上次做到哪”）。
 
 - 2026-12-25 21:01 UTC 看的：三个节点 Ready，命名空间里没有不在 Running 的 Pod。镜像：risk、coupon、order `54a41b4-p4`，gateway `e50dbfc-p4`，payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`，location `1fea6bc-p4`。
-- 告警（同一时刻）：在响的只有 Watchdog。`PrometheusErrorSendingAlertsToSomeAlertmanagers`、`…ToAnyAlertmanager` 两条在 pending：20:56:39 UTC Prometheus 往 Alertmanager 发告警时连接被重置了一次（10 分钟里只有这 1 次，两个都在 `k3s-server` 上，Pod 没有重启），**没有再往下查；新会话开始时看一眼它消了没有**，没消再查。
+- 告警（21:02 UTC 看的）：在响的只有 Watchdog，没有 pending 的。20:57 到 21:02 之间 `PrometheusErrorSendingAlertsToSomeAlertmanagers`、`…ToAnyAlertmanager` 两条 pending 过：20:56:39 UTC Prometheus 往 Alertmanager 发告警时连接被重置了一次（只有这 1 次，两个都在 `k3s-server` 上，Pod 没有重启），自己消了，原因没有查。
 - 延迟关单的消费组 `order.order-close-delay` 的积压一直是 901（现在、30 分钟前、2 小时前都是），不是这次引起的，没有查它为什么是个不动的数。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。
 
