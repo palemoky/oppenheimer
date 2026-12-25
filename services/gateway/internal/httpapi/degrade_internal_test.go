@@ -37,7 +37,7 @@ func TestFeaturesMatchSpec(t *testing.T) {
 // 别的没有标。漏标的话，没配 location 时它的请求要走过限流才在 handler 里被拒，/degrade 里也显示是开着的。
 func TestLocationSwitches(t *testing.T) {
 	want := map[string]bool{
-		"listNearbyStores": true, "checkDelivery": true, "getDelivery": true,
+		"listNearbyStores": true, "checkDelivery": true, "getDelivery": true, "streamDelivery": true,
 		"reportRiderLocation": true, "setRiderOffline": true, "getRiderDispatch": true,
 		"acceptDispatch": true, "rejectDispatch": true, "completeDispatch": true,
 	}

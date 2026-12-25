@@ -7,6 +7,7 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json/v2"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,6 +38,7 @@ const (
 	areaFlow     = 2
 	areaReject   = 3
 	areaNoDeliv  = 4
+	areaStream   = 5
 	deliveryWait = 20 * time.Second
 )
 
@@ -504,5 +507,171 @@ func TestOrderWithoutDeliveryHasNoDispatch(t *testing.T) {
 	}
 	if cur := getRiderDispatch(t, a.riders[0]); cur != nil {
 		t.Errorf("rider got dispatch %+v for an order without delivery", cur)
+	}
+}
+
+// sseEvent 是推送里的一个事件。
+type sseEvent struct{ kind, data string }
+
+// openDeliveryStream 订阅一单的配送进展（SSE，ADR-0087）。连上了返回事件的通道（流结束时关闭）；
+// 没连上返回应答的状态码和错误码。
+func openDeliveryStream(t *testing.T, user int64, orderID string) (events <-chan sseEvent, status int, code string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/streams/orders/"+orderID+"/delivery", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-User-Id", strconv.FormatInt(user, 10))
+	// 不用共用的 client：它有 15 秒的总超时，会把流掐断。
+	resp, err := (&http.Client{}).Do(req) //nolint:bodyclose // 两条路各自关：没连上的在下面读完就关，连上的由读事件的协程在流结束时关
+	if err != nil {
+		t.Fatalf("open delivery stream of order %s: %v", orderID, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return nil, resp.StatusCode, response{status: resp.StatusCode, body: b}.errorCode()
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Errorf("stream Content-Type = %q, want text/event-stream", ct)
+	}
+	ch := make(chan sseEvent, 256)
+	go func() {
+		defer close(ch)
+		defer resp.Body.Close()
+		var ev sseEvent
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if kind, ok := strings.CutPrefix(line, "event: "); ok {
+				ev.kind = kind
+			} else if data, ok := strings.CutPrefix(line, "data: "); ok {
+				ev.data = data
+			} else if line == "" && ev.kind != "" {
+				ch <- ev
+				ev = sseEvent{}
+			}
+		}
+	}()
+	return ch, resp.StatusCode, ""
+}
+
+// nextDelivery 等推送里下一份满足 cond 的配送进展。中间不满足的那几份跳过（位置每次上报都会来一份）。
+func nextDelivery(t *testing.T, events <-chan sseEvent, what string, cond func(delivery) bool) delivery {
+	t.Helper()
+	timeout := time.After(deliveryWait)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("stream ended while waiting for %s", what)
+			}
+			if ev.kind != "delivery" {
+				t.Fatalf("got event %+v while waiting for %s", ev, what)
+			}
+			var d delivery
+			if err := json.Unmarshal([]byte(ev.data), &d); err != nil {
+				t.Fatalf("delivery event is not JSON: %v: %s", err, ev.data)
+			}
+			if cond(d) {
+				return d
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for %s on the stream", what)
+		}
+	}
+}
+
+// 推送（SSE）：和轮询的接口是同一份数据。连上先收到当前的状态，之后骑手接单、移动、送达各推一份，
+// 送达之后收到 end，连接结束。经过的是和别的接口一样的整条路：gateway、它的边车、location、MySQL 和 Redis。
+func TestDeliveryStream(t *testing.T) {
+	t.Parallel()
+	a := newArea(areaStream)
+	rider := a.riders[0]
+	sku, user := newMerchantSKU(t, a.merchant, 5), newUser()
+
+	reportLocation(t, rider, a.inside(0.001))
+	orderID := mustCreateDeliveryOrder(t, a, user, sku, a.inside(0.004))
+
+	// 还没有派单：订阅和轮询一样答 404，不开出一条什么都收不到的连接。
+	if _, status, code := openDeliveryStream(t, user, orderID); status != http.StatusNotFound || code != "DISPATCH_NOT_FOUND" {
+		t.Fatalf("stream of an unpaid order: status %d code %q, want 404 DISPATCH_NOT_FOUND", status, code)
+	}
+	payAndWait(t, user, orderID)
+	waitDelivery(t, user, orderID, "delivery to be offered", func(d delivery) bool { return d.Status == "offered" })
+
+	// 别人订阅不了这一单。
+	if _, status, code := openDeliveryStream(t, newUser(), orderID); status != http.StatusNotFound || code != "DISPATCH_NOT_FOUND" {
+		t.Fatalf("stream opened by another user: status %d code %q, want 404 DISPATCH_NOT_FOUND", status, code)
+	}
+
+	events, status, code := openDeliveryStream(t, user, orderID)
+	if status != http.StatusOK {
+		t.Fatalf("open stream: status %d code %q", status, code)
+	}
+	// 连上的第一份是当前的状态：已派出，没有骑手号，没有骑手的位置。
+	first := nextDelivery(t, events, "the current state", func(delivery) bool { return true })
+	if first.Status != "offered" || first.RiderID != "" || first.RiderLocation != nil {
+		t.Fatalf("first event = %+v, want offered without a rider", first)
+	}
+
+	// 接单：推过来 accepted、骑手号和他的位置。
+	rd := waitRiderDispatch(t, rider, orderID)
+	if r := dispatchAction(t, rider, orderID, "accept", rd.Attempt); r.status != http.StatusNoContent {
+		t.Fatalf("accept: status %d: %s", r.status, r.body)
+	}
+	d := nextDelivery(t, events, "accepted with the rider's location", func(d delivery) bool {
+		return d.Status == "accepted" && d.RiderLocation != nil
+	})
+	if d.RiderID != strconv.FormatInt(rider, 10) || !near(d.RiderLocation.Position, a.inside(0.001)) {
+		t.Errorf("accepted event = %+v, want rider %d at %+v", d, rider, a.inside(0.001))
+	}
+
+	// 骑手动了：不用再查，新的位置自己来。
+	reportLocation(t, rider, a.inside(0.003))
+	nextDelivery(t, events, "the rider's new location", func(d delivery) bool {
+		return d.RiderLocation != nil && near(d.RiderLocation.Position, a.inside(0.003))
+	})
+
+	// 送达：最后一份状态不带位置，然后是 end，然后连接结束。
+	if r := dispatchAction(t, rider, orderID, "complete", rd.Attempt); r.status != http.StatusNoContent {
+		t.Fatalf("complete: status %d: %s", r.status, r.body)
+	}
+	last := nextDelivery(t, events, "delivered", func(d delivery) bool { return d.Status == "delivered" })
+	if last.RiderLocation != nil {
+		t.Errorf("delivered event still shows where the rider is: %+v", last.RiderLocation)
+	}
+	select {
+	case ev, ok := <-events:
+		if !ok || ev.kind != "end" || ev.data != `{"reason":"done"}` {
+			t.Fatalf("after the final state got %+v (open=%v), want end with reason done", ev, ok)
+		}
+	case <-time.After(deliveryWait):
+		t.Fatal("no end event after the order was delivered")
+	}
+	select {
+	case ev, ok := <-events:
+		if ok {
+			t.Fatalf("got %+v after end, want the stream closed", ev)
+		}
+	case <-time.After(deliveryWait):
+		t.Fatal("the stream stayed open after end")
+	}
+
+	// 送完之后再订阅：一份状态加 end，马上结束。
+	again, status, code := openDeliveryStream(t, user, orderID)
+	if status != http.StatusOK {
+		t.Fatalf("stream of a delivered order: status %d code %q", status, code)
+	}
+	if d := nextDelivery(t, again, "the delivered state", func(delivery) bool { return true }); d.Status != "delivered" {
+		t.Errorf("state of a delivered order = %+v", d)
+	}
+	if ev, ok := <-again; !ok || ev.kind != "end" {
+		t.Errorf("after the delivered state got %+v (open=%v), want end", ev, ok)
+	}
+	if r := riderCall(t, http.MethodPost, "/api/v1/rider/offline", rider, nil); r.status != http.StatusNoContent {
+		t.Errorf("offline: status %d: %s", r.status, r.body)
 	}
 }

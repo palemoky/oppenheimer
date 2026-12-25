@@ -202,7 +202,7 @@ func (s *server) GetDelivery(c *gin.Context, rawOrderID oas.OrderId) {
 		s.writeEmptyResponse(c, "GetDispatch")
 		return
 	}
-	writeJSON(c, http.StatusOK, toDelivery(resp))
+	writeJSON(c, http.StatusOK, toDelivery(resp.GetDispatch(), resp.GetRiderLocation()))
 }
 
 // writeNoContent 写出没有响应体的 204。
@@ -216,8 +216,7 @@ func writeNoContent(c *gin.Context) {
 //
 // 骑手的位置只在 accepted 时发出去。location 本来就只在这个状态带它；这里再守一道，
 // 万一下游在别的状态带上了也不会发给用户（还没接单的、已经送完的骑手在哪，都不该让用户知道）。
-func toDelivery(resp *locationv1.GetDispatchResponse) oas.Delivery {
-	d := resp.GetDispatch()
+func toDelivery(d *locationv1.Dispatch, loc *locationv1.RiderLocation) oas.Delivery {
 	out := oas.Delivery{
 		OrderId:       oas.ID(d.GetOrderId()),
 		StoreId:       oas.ID(d.GetStoreId()),
@@ -233,7 +232,7 @@ func toDelivery(resp *locationv1.GetDispatchResponse) oas.Delivery {
 		if d.GetRiderId() != 0 {
 			out.RiderId = new(oas.ID(d.GetRiderId()))
 		}
-		if loc := resp.GetRiderLocation(); loc.GetPosition() != nil {
+		if loc.GetPosition() != nil {
 			out.RiderLocation = &oas.RiderLocation{Position: toPoint(loc.GetPosition()), ReportTime: msTime(loc.GetReportedAtMs())}
 		}
 	case locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED:

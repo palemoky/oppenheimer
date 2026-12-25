@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -70,6 +71,8 @@ type Config struct {
 	Degrade *degrade.Set
 	// RiskFailPolicy 是风控答不出来时每个场景放行还是拒绝。为 nil 时用 DefaultRiskFailPolicy。
 	RiskFailPolicy *RiskFailPolicy
+	// Stream 是推送（SSE）的配置。Stream.Hub 为 nil 时推送的接口答 503 FEATURE_DISABLED。
+	Stream StreamConfig
 }
 
 // server 必须实现规范生成的接口。规范新增或修改了接口而这里没跟上时，编译失败。
@@ -92,6 +95,8 @@ type server struct {
 	trusted []netip.Prefix
 	// tracer 建 HTTP 入口的 span，在 New 时从全局的 TracerProvider 取。
 	tracer trace.Tracer
+	// stream 是推送的配置，时长已经补上默认值。
+	stream StreamConfig
 }
 
 // New 构造路由。返回 http.Handler 而不是 *gin.Engine，不让 gin 泄漏到装配层。
@@ -114,6 +119,10 @@ func New(deps Deps, cfg Config) http.Handler {
 	if cfg.RateLimit != nil {
 		s.trusted = slices.Clone(cfg.RateLimit.TrustedProxies)
 	}
+	s.stream = cfg.Stream
+	s.stream.Heartbeat = cmp.Or(s.stream.Heartbeat, DefaultStreamHeartbeat)
+	s.stream.MaxAge = cmp.Or(s.stream.MaxAge, DefaultStreamMaxAge)
+	s.stream.WriteTimeout = cmp.Or(s.stream.WriteTimeout, DefaultStreamWriteTimeout)
 	s.riskFailOpen = DefaultRiskFailPolicy()
 	if cfg.RiskFailPolicy != nil {
 		s.riskFailOpen = *cfg.RiskFailPolicy
@@ -146,6 +155,13 @@ func New(deps Deps, cfg Config) http.Handler {
 		s.features = registerFeatures(cfg.Degrade)
 		s.riskOff = registerRiskSwitch(cfg.Degrade)
 		mw = append(mw, s.checkFeature)
+		// 推送的开关关掉之后，新的连接被 checkFeature 挡住，已经连着的由 hub 在下一轮请走（ADR-0087 第 7 节）。
+		if s.stream.Hub != nil {
+			for route := range streamRoutes {
+				sw := s.features[route]
+				s.stream.Hub.SetEnabled(func() bool { return !sw.Off() })
+			}
+		}
 	}
 	if limitIP {
 		mw = append(mw, s.limitIP)
@@ -195,6 +211,11 @@ func (s *server) recoverPanic(c *gin.Context) {
 }
 
 func (s *server) withDeadline(c *gin.Context) {
+	// 长连接不设总时限：它会在 5 秒时把流掐断。建立时的那一次下游调用自己带时限，见 StreamDelivery。
+	if streamRoutes[routeKey{c.Request.Method, c.FullPath()}] {
+		c.Next()
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), s.callTimeout)
 	defer cancel()
 	c.Request = c.Request.WithContext(ctx)

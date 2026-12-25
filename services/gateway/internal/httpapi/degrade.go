@@ -36,7 +36,9 @@ const (
 	SwitchNearbyStores   = "nearby_stores"
 	SwitchDeliveryCheck  = "delivery_check_query"
 	// 配送（location 的派单和骑手位置，设计文档 10b）。每条路由一个开关，和上面一样。
-	SwitchDeliveryQuery       = "delivery_query"
+	SwitchDeliveryQuery = "delivery_query"
+	// 配送进展的推送（SSE，ADR-0087）。关掉之后新的订阅答 503，已经连着的收到 end（disabled），客户端退回轮询。
+	SwitchDeliveryStream      = "delivery_stream"
 	SwitchRiderLocationReport = "rider_location_report"
 	SwitchRiderOffline        = "rider_offline"
 	SwitchRiderDispatchQuery  = "rider_dispatch_query"
@@ -78,6 +80,7 @@ var features = map[string]feature{
 	"listNearbyStores":    {SwitchNearbyStores, "nearby store query returns 503 FEATURE_DISABLED", depLocation},
 	"checkDelivery":       {SwitchDeliveryCheck, "delivery range check returns 503 FEATURE_DISABLED", depLocation},
 	"getDelivery":         {SwitchDeliveryQuery, "order delivery progress returns 503 FEATURE_DISABLED", depLocation},
+	"streamDelivery":      {SwitchDeliveryStream, "delivery push (SSE) returns 503 FEATURE_DISABLED and open streams end; clients fall back to polling", depLocation},
 	"reportRiderLocation": {SwitchRiderLocationReport, "rider location report returns 503 FEATURE_DISABLED", depLocation},
 	"setRiderOffline":     {SwitchRiderOffline, "rider going offline returns 503 FEATURE_DISABLED", depLocation},
 	"getRiderDispatch":    {SwitchRiderDispatchQuery, "rider's current dispatch returns 503 FEATURE_DISABLED", depLocation},
