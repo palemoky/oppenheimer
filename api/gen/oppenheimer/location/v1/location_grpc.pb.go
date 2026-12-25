@@ -370,6 +370,9 @@ const (
 type DispatchServiceClient interface {
 	// GetDispatch 返回一笔订单的配送进展。user_id 不是下单的人时和没有这一单是同一个答案。
 	//
+	// 状态是 ACCEPTED 时带上骑手最新的位置（rider_location，ADR-0086）。位置是尽力而为的：位置索引降级、
+	// 骑手超过在线的时限没有上报时不带，其余照常返回，不算错误。
+	//
 	// 错误：
 	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
 	GetDispatch(ctx context.Context, in *GetDispatchRequest, opts ...grpc.CallOption) (*GetDispatchResponse, error)
@@ -464,6 +467,9 @@ func (c *dispatchServiceClient) CompleteDispatch(ctx context.Context, in *Comple
 //	                                                   骑手端应当丢掉手里的这一单，重新调 GetRiderDispatch。
 type DispatchServiceServer interface {
 	// GetDispatch 返回一笔订单的配送进展。user_id 不是下单的人时和没有这一单是同一个答案。
+	//
+	// 状态是 ACCEPTED 时带上骑手最新的位置（rider_location，ADR-0086）。位置是尽力而为的：位置索引降级、
+	// 骑手超过在线的时限没有上报时不带，其余照常返回，不算错误。
 	//
 	// 错误：
 	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到

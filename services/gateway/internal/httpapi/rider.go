@@ -202,7 +202,7 @@ func (s *server) GetDelivery(c *gin.Context, rawOrderID oas.OrderId) {
 		s.writeEmptyResponse(c, "GetDispatch")
 		return
 	}
-	writeJSON(c, http.StatusOK, toDelivery(resp.GetDispatch()))
+	writeJSON(c, http.StatusOK, toDelivery(resp))
 }
 
 // writeNoContent 写出没有响应体的 204。
@@ -211,19 +211,32 @@ func writeNoContent(c *gin.Context) {
 	c.Writer.WriteHeaderNow()
 }
 
-// toDelivery 是用户看的配送进展。不带任何坐标：location 的 GetDispatch 本来就不带（proto 的约定），
-// 这里也不转换，万一下游带上了也不会发出去。
-func toDelivery(d *locationv1.Dispatch) oas.Delivery {
+// toDelivery 是用户看的配送进展，带门店和收货地址的位置，骑手已接单时带他最新的位置（ADR-0086）。
+// 这一单是不是这个用户的由 location 判断，能走到这里的都是下单的人自己。
+//
+// 骑手的位置只在 accepted 时发出去。location 本来就只在这个状态带它；这里再守一道，
+// 万一下游在别的状态带上了也不会发给用户（还没接单的、已经送完的骑手在哪，都不该让用户知道）。
+func toDelivery(resp *locationv1.GetDispatchResponse) oas.Delivery {
+	d := resp.GetDispatch()
 	out := oas.Delivery{
-		OrderId:    oas.ID(d.GetOrderId()),
-		StoreId:    oas.ID(d.GetStoreId()),
-		Status:     oas.DispatchStatus(enumName(d.GetStatus().String(), "DISPATCH_STATUS_")),
-		CreateTime: msTime(d.GetCreatedAtMs()),
-		UpdateTime: msTime(d.GetUpdatedAtMs()),
+		OrderId:       oas.ID(d.GetOrderId()),
+		StoreId:       oas.ID(d.GetStoreId()),
+		Status:        oas.DispatchStatus(enumName(d.GetStatus().String(), "DISPATCH_STATUS_")),
+		StorePosition: toPoint(d.GetStorePosition()),
+		Destination:   toPoint(d.GetDestination()),
+		CreateTime:    msTime(d.GetCreatedAtMs()),
+		UpdateTime:    msTime(d.GetUpdatedAtMs()),
 	}
 	// 派给了骑手但他还没接（offered）时不给用户看骑手号：他可能拒绝，这一单会改派给别人。
 	switch d.GetStatus() {
-	case locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED, locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED:
+	case locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED:
+		if d.GetRiderId() != 0 {
+			out.RiderId = new(oas.ID(d.GetRiderId()))
+		}
+		if loc := resp.GetRiderLocation(); loc.GetPosition() != nil {
+			out.RiderLocation = &oas.RiderLocation{Position: toPoint(loc.GetPosition()), ReportTime: msTime(loc.GetReportedAtMs())}
+		}
+	case locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED:
 		if d.GetRiderId() != 0 {
 			out.RiderId = new(oas.ID(d.GetRiderId()))
 		}

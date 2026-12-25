@@ -459,7 +459,12 @@ paths:
         已送达（`delivered`），或者一直没有骑手接、派单失败了（`failed`，原因见 `fail_reason`）。
 
         派单在订单付款之后异步建立：刚付款时、订单不带配送、还没付款，或者订单不是当前用户的，都返回 404
-        （`DISPATCH_NOT_FOUND`），付款后稍等再查。响应里没有任何坐标（门店、收货地址、骑手的位置都没有）。
+        （`DISPATCH_NOT_FOUND`），付款后稍等再查。
+
+        看骑手在哪：响应里带门店和收货地址的位置；骑手已接单（`accepted`）时另带他最新的位置（`rider_location`）。
+        骑手每 5 秒上报一次位置，所以要跟着看的话每 5 秒查一次就够了，查得更勤拿到的还是同一个位置。
+        `rider_location` 是尽力而为的：骑手超过 30 秒没有上报、或者位置服务暂时不可用时没有这个字段，
+        其余字段照常返回（仍然是 200）。其他状态下都没有它：还没接单的骑手可能不来，送达之后骑手去哪了不再提供。
       parameters:
         - $ref: '#/components/parameters/OrderId'
       responses:
@@ -1977,9 +1982,9 @@ components:
       enum: [unspecified, pending, offered, accepted, delivered, failed]
 
     Delivery:
-      description: 一笔订单的配送进展（用户看的），没有任何坐标。
+      description: 一笔订单的配送进展（用户看的）。只返回给下单的人。
       type: object
-      required: [order_id, store_id, status, create_time, update_time]
+      required: [order_id, store_id, status, store_position, destination, create_time, update_time]
       properties:
         order_id:
           $ref: '#/components/schemas/Id'
@@ -1993,11 +1998,34 @@ components:
         fail_reason:
           description: 派单失败的原因码（例如 `NO_RIDER`），只在 `failed` 时出现。
           type: string
+        store_position:
+          description: 门店的位置（骑手从哪取货）。
+          $ref: '#/components/schemas/Point'
+        destination:
+          description: 收货地址，就是下单时 `delivery` 里填的那个位置。
+          $ref: '#/components/schemas/Point'
+        rider_location:
+          description: |
+            骑手最新的位置。只在 `accepted` 时出现，而且是尽力而为的：骑手超过 30 秒没有上报、
+            或者位置服务暂时不可用时没有这个字段。
+          $ref: '#/components/schemas/RiderLocation'
         create_time:
           description: 派单建立的时间（订单付款之后）
           type: string
           format: date-time
         update_time:
+          type: string
+          format: date-time
+
+    RiderLocation:
+      description: 一名骑手最新的位置（给他正在送的那一单的下单人看）。
+      type: object
+      required: [position, report_time]
+      properties:
+        position:
+          $ref: '#/components/schemas/Point'
+        report_time:
+          description: 骑手端采到这个位置的时间。位置最多旧一个上报间隔（5 秒）加网络上的耽搁。
           type: string
           format: date-time
 

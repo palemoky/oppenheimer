@@ -27,6 +27,10 @@ var (
 		"从订单付款到有骑手接单的时长")
 	offerDistance = otelx.SizeHistogram(meter, "dispatch.offer.distance",
 		"派出去的单里骑手到门店的直线距离，米", 100, 250, 500, 1000, 2000, 4000)
+	// 用户轮询配送进展时，接了单的骑手的位置给没给出去（ADR-0086）。offline 多说明骑手端断线多，
+	// unavailable 是位置索引降级的那段时间；两样用户看到的都是“状态还在、图上的骑手不动了”。
+	trackLocations = otelx.Counter(meter, "dispatch.track.locations",
+		"查配送进展时读骑手位置的次数，按结果分：shown（给了）、offline（骑手超过在线的时限没有上报）、unavailable（位置索引降级或读失败）")
 	busyReconciled = otelx.Counter(meter, "dispatch.busy.reconciled",
 		"对账改掉的 rider:busy 的条目数，按方向分：added（MySQL 说忙、Redis 里没有）、removed（Redis 说忙、MySQL 说闲）")
 )
@@ -45,6 +49,10 @@ var (
 	matchNoRider     = metric.WithAttributes(attribute.String("result", "no_rider"))
 	matchUnavailable = metric.WithAttributes(attribute.String("result", "unavailable"))
 	matchStale       = metric.WithAttributes(attribute.String("result", "stale"))
+
+	trackShown       = metric.WithAttributes(attribute.String("result", "shown"))
+	trackOffline     = metric.WithAttributes(attribute.String("result", "offline"))
+	trackUnavailable = metric.WithAttributes(attribute.String("result", "unavailable"))
 
 	reconAdded   = metric.WithAttributes(attribute.String("change", "added"))
 	reconRemoved = metric.WithAttributes(attribute.String("change", "removed"))

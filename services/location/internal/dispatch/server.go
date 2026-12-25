@@ -13,8 +13,8 @@ import (
 
 // Server 实现 DispatchService：用户查配送的进展，骑手取单、接单、拒绝、送达。
 //
-// 这几个接口只碰 MySQL。位置索引（Redis）不可用时它们照常：已经派出去的单照样能接、能送达（设计文档 10b 的 5.5），
-// 只是 rider:busy 的提示改不了，由对账补上。
+// 事实都在 MySQL。位置索引（Redis）不可用时它们照常：已经派出去的单照样能接、能送达（设计文档 10b 的 5.5），
+// 只是 rider:busy 的提示改不了，由对账补上；用户查进展时拿不到骑手的位置，进展本身照常答（ADR-0086）。
 type Server struct {
 	locationv1.UnimplementedDispatchServiceServer
 	e *Engine
@@ -51,8 +51,9 @@ func statusPB(s Status) locationv1.DispatchStatus {
 	}
 }
 
-// toPB 转成对外的样子。withPositions 为 true 时带上门店和收货地址的位置（只给骑手）。
-func toPB(d *Dispatch, withPositions bool) *locationv1.Dispatch {
+// toPB 转成对外的样子，带着门店和收货地址的位置。所以它只能用在已经确认“这一单是他的”之后：
+// 骑手手里的那一单，或者下单的人查自己的订单。
+func toPB(d *Dispatch) *locationv1.Dispatch {
 	out := &locationv1.Dispatch{
 		OrderId: d.OrderID, StoreId: d.StoreID, Status: statusPB(d.Status), Attempt: d.Attempt, RiderId: d.RiderID,
 		FailReason: d.FailReason, CreatedAtMs: d.CreatedAt.UnixMilli(), UpdatedAtMs: d.UpdatedAt.UnixMilli(),
@@ -60,10 +61,8 @@ func toPB(d *Dispatch, withPositions bool) *locationv1.Dispatch {
 	if d.Status == StatusOffered && !d.OfferExpireAt.IsZero() {
 		out.OfferExpireAtMs = d.OfferExpireAt.UnixMilli()
 	}
-	if withPositions {
-		out.StorePosition = &locationv1.Point{Lat: d.StoreLat, Lng: d.StoreLng}
-		out.Destination = &locationv1.Point{Lat: d.DestLat, Lng: d.DestLng}
-	}
+	out.StorePosition = &locationv1.Point{Lat: d.StoreLat, Lng: d.StoreLng}
+	out.Destination = &locationv1.Point{Lat: d.DestLat, Lng: d.DestLng}
 	return out
 }
 
@@ -82,7 +81,49 @@ func (s *Server) GetDispatch(ctx context.Context, req *locationv1.GetDispatchReq
 	if err != nil {
 		return nil, err
 	}
-	return &locationv1.GetDispatchResponse{Dispatch: toPB(d, false)}, nil
+	// 到这里已经确认是下单的人在问。别人的订单在上面就返回了，不会在位置索引上产生任何读。
+	out := &locationv1.GetDispatchResponse{Dispatch: toPB(d)}
+	if d.Status == StatusAccepted && d.RiderID != 0 {
+		out.RiderLocation = s.riderLocation(ctx, d)
+		// 调用方自己放弃了（取消，或者它的时限到了）：那时答什么都没有人收，也不该把“没读到”当成“骑手不在线”答回去。
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// riderLocation 读接了这一单的骑手最新的位置。只在状态是 ACCEPTED 时调用：
+//
+//   - OFFERED 时骑手还没接，可能拒绝或者超时改派，不把一个不一定来的人的行踪给用户；
+//   - DELIVERED 之后这一单和骑手的关系结束了，他去了哪不关用户的事。
+//
+// “只在送这一单的时候可见”靠的是每次请求都重新读状态，不是发一个长期有效的凭证。
+//
+// 位置是尽力而为的：位置索引降级、读失败、骑手不在线，都返回 nil（不带位置），不是错误。进展的事实在 MySQL，
+// 不能因为一个可选的依赖坏了就查不了。
+//
+// 读状态和读位置不是一个快照：两次之间这一单可能刚好送达，这一次答的是“ACCEPTED 加一个位置”，
+// 和请求早到一毫秒没有区别，下一次查询就对了。
+func (s *Server) riderLocation(ctx context.Context, d *Dispatch) *locationv1.RiderLocation {
+	pos, at, online, err := s.e.riders.Locate(ctx, d.CityID, d.RiderID)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// 调用方放弃了，不是位置索引的问题，不计数。GetDispatch 会把 ctx 的错误返回去。
+		return nil
+	case err != nil:
+		// 降级和失败在 service.Riders 里已经计数、记日志了，这里只记“没给出去”。
+		trackLocations.Add(ctx, 1, trackUnavailable)
+		return nil
+	case !online:
+		trackLocations.Add(ctx, 1, trackOffline)
+		return nil
+	}
+	trackLocations.Add(ctx, 1, trackShown)
+	return &locationv1.RiderLocation{
+		Position:     &locationv1.Point{Lat: pos.Lat, Lng: pos.Lng},
+		ReportedAtMs: at.UnixMilli(),
+	}
 }
 
 // GetRiderDispatch 实现 DispatchService。
@@ -99,7 +140,7 @@ func (s *Server) GetRiderDispatch(ctx context.Context, req *locationv1.GetRiderD
 	}
 	otelx.SetRider(ctx, req.GetRiderId(), d.CityID)
 	otelx.SetOrder(ctx, d.OrderID, d.UserID)
-	return &locationv1.GetRiderDispatchResponse{Dispatch: toPB(d, true)}, nil
+	return &locationv1.GetRiderDispatchResponse{Dispatch: toPB(d)}, nil
 }
 
 // AcceptDispatch 实现 DispatchService。

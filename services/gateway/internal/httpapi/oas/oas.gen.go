@@ -365,10 +365,13 @@ type CreateOrderRequest struct {
 	UserCouponIds *[]Id `json:"user_coupon_ids,omitempty"`
 }
 
-// Delivery 一笔订单的配送进展（用户看的），没有任何坐标。
+// Delivery 一笔订单的配送进展（用户看的）。只返回给下单的人。
 type Delivery struct {
 	// CreateTime 派单建立的时间（订单付款之后）
 	CreateTime time.Time `json:"create_time"`
+
+	// Destination 收货地址，就是下单时 `delivery` 里填的那个位置。
+	Destination Point `json:"destination"`
 
 	// FailReason 派单失败的原因码（例如 `NO_RIDER`），只在 `failed` 时出现。
 	FailReason *string `json:"fail_reason,omitempty"`
@@ -385,6 +388,10 @@ type Delivery struct {
 	// Examples: 9007199254741994
 	RiderId *Id `json:"rider_id,omitempty"`
 
+	// RiderLocation 骑手最新的位置。只在 `accepted` 时出现，而且是尽力而为的：骑手超过 30 秒没有上报、
+	// 或者位置服务暂时不可用时没有这个字段。
+	RiderLocation *RiderLocation `json:"rider_location,omitempty"`
+
 	// Status 派单的状态。`pending` 在找骑手；`offered` 派给了一名骑手，等他接；`accepted` 骑手已接单、正在送；
 	// `delivered` 已送达；`failed` 付款后很久都没有骑手接，派单失败。骑手拒绝或者超时不答时从 `offered` 回到 `pending`。
 	Status DispatchStatus `json:"status"`
@@ -394,8 +401,11 @@ type Delivery struct {
 	//
 	//
 	// Examples: 9007199254741994
-	StoreId    Id        `json:"store_id"`
-	UpdateTime time.Time `json:"update_time"`
+	StoreId Id `json:"store_id"`
+
+	// StorePosition 门店的位置（骑手从哪取货）。
+	StorePosition Point     `json:"store_position"`
+	UpdateTime    time.Time `json:"update_time"`
 }
 
 // DeliveryCheck defines model for DeliveryCheck.
@@ -834,6 +844,15 @@ type RiderDispatch struct {
 type RiderDispatchResult struct {
 	// Dispatch 骑手手里的那一单；骑手空闲时是 `null`。
 	Dispatch *RiderDispatch `json:"dispatch"`
+}
+
+// RiderLocation 一名骑手最新的位置（给他正在送的那一单的下单人看）。
+type RiderLocation struct {
+	// Position WGS84 坐标，单位度。
+	Position Point `json:"position"`
+
+	// ReportTime 骑手端采到这个位置的时间。位置最多旧一个上报间隔（5 秒）加网络上的耽搁。
+	ReportTime time.Time `json:"report_time"`
 }
 
 // RiderLocationAck defines model for RiderLocationAck.

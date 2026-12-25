@@ -378,51 +378,79 @@ func TestDispatchActionsRejectBadParams(t *testing.T) {
 	}
 }
 
+// 用户看的配送进展：门店和收货地址的位置一直有；骑手的位置只在 accepted 时发出去（ADR-0086）。
 func TestGetDelivery(t *testing.T) {
 	created := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC).UnixMilli()
 	updated := time.Date(2026, 12, 3, 9, 5, 0, 0, time.UTC).UnixMilli()
+	reported := time.Date(2026, 12, 3, 9, 4, 57, 250e6, time.UTC).UnixMilli()
+	store := &locationv1.Point{Lat: 31.5, Lng: 121.25}
+	dest := &locationv1.Point{Lat: destLat, Lng: destLng}
+	riderAt := &locationv1.RiderLocation{Position: &locationv1.Point{Lat: riderLat, Lng: riderLng}, ReportedAtMs: reported}
+	const (
+		head   = `{"order_id":"9007199254741994","store_id":"9",`
+		points = `"store_position":{"lat":31.5,"lng":121.25},"destination":{"lat":31.2512345,"lng":121.5098765},`
+		times  = `"create_time":"2026-12-03T09:00:00Z","update_time":"2026-12-03T09:05:00Z"}`
+	)
+	dispatch := func(st locationv1.DispatchStatus, riderID int64) *locationv1.Dispatch {
+		return &locationv1.Dispatch{
+			OrderId: bigID, StoreId: 9, Status: st, Attempt: 2, RiderId: riderID,
+			StorePosition: store, Destination: dest, CreatedAtMs: created, UpdatedAtMs: updated,
+		}
+	}
+	failed := dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_FAILED, 0)
+	failed.FailReason = "NO_RIDER"
 	for _, tt := range []struct {
 		name string
-		d    *locationv1.Dispatch
+		resp *locationv1.GetDispatchResponse
 		want string
 	}{
 		{
-			"accepted shows the rider",
-			&locationv1.Dispatch{OrderId: bigID, StoreId: 9, Status: locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED, Attempt: 2, RiderId: 8, CreatedAtMs: created, UpdatedAtMs: updated},
-			`{"order_id":"9007199254741994","store_id":"9","status":"accepted","rider_id":"8","create_time":"2026-12-03T09:00:00Z","update_time":"2026-12-03T09:05:00Z"}`,
+			"accepted shows the rider and where he is",
+			&locationv1.GetDispatchResponse{Dispatch: dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED, 8), RiderLocation: riderAt},
+			head + `"status":"accepted","rider_id":"8",` + points +
+				`"rider_location":{"position":{"lat":31.2304567,"lng":121.4737891},"report_time":"2026-12-03T09:04:57.25Z"},` + times,
+		},
+		{
+			// 骑手断线，或者位置索引降级：location 不带位置，进展照常。
+			"accepted without a location still shows the progress",
+			&locationv1.GetDispatchResponse{Dispatch: dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED, 8)},
+			head + `"status":"accepted","rider_id":"8",` + points + times,
 		},
 		{
 			"offered hides the rider who may still reject",
-			&locationv1.Dispatch{OrderId: bigID, StoreId: 9, Status: locationv1.DispatchStatus_DISPATCH_STATUS_OFFERED, Attempt: 1, RiderId: 8, OfferExpireAtMs: updated, CreatedAtMs: created, UpdatedAtMs: updated},
-			`{"order_id":"9007199254741994","store_id":"9","status":"offered","create_time":"2026-12-03T09:00:00Z","update_time":"2026-12-03T09:05:00Z"}`,
+			&locationv1.GetDispatchResponse{Dispatch: dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_OFFERED, 8), RiderLocation: riderAt},
+			head + `"status":"offered",` + points + times,
+		},
+		{
+			"pending has no rider",
+			&locationv1.GetDispatchResponse{Dispatch: dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_PENDING, 0)},
+			head + `"status":"pending",` + points + times,
 		},
 		{
 			"failed carries the reason",
-			&locationv1.Dispatch{OrderId: bigID, StoreId: 9, Status: locationv1.DispatchStatus_DISPATCH_STATUS_FAILED, FailReason: "NO_RIDER", CreatedAtMs: created, UpdatedAtMs: updated},
-			`{"order_id":"9007199254741994","store_id":"9","status":"failed","fail_reason":"NO_RIDER","create_time":"2026-12-03T09:00:00Z","update_time":"2026-12-03T09:05:00Z"}`,
+			&locationv1.GetDispatchResponse{Dispatch: failed},
+			head + `"status":"failed","fail_reason":"NO_RIDER",` + points + times,
 		},
 		{
-			// GetDispatch 按约定不带坐标；万一带了，gateway 也不发出去。
-			"coordinates from downstream are dropped",
-			&locationv1.Dispatch{
-				OrderId: bigID, StoreId: 9, Status: locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED, RiderId: 8, CreatedAtMs: created, UpdatedAtMs: updated,
-				StorePosition: &locationv1.Point{Lat: riderLat, Lng: riderLng}, Destination: &locationv1.Point{Lat: destLat, Lng: destLng},
-			},
-			`{"order_id":"9007199254741994","store_id":"9","status":"delivered","rider_id":"8","create_time":"2026-12-03T09:00:00Z","update_time":"2026-12-03T09:05:00Z"}`,
+			// location 只在 accepted 时带骑手的位置；万一别的状态带了，gateway 也不发出去。
+			"a rider location from downstream is dropped once the order is delivered",
+			&locationv1.GetDispatchResponse{Dispatch: dispatch(locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED, 8), RiderLocation: riderAt},
+			head + `"status":"delivered","rider_id":"8",` + points + times,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newRiderEnv(t)
 			e.dispatch.get = func(*locationv1.GetDispatchRequest) (*locationv1.GetDispatchResponse, error) {
-				return &locationv1.GetDispatchResponse{Dispatch: tt.d}, nil
+				return tt.resp, nil
 			}
 			r := call(t, e.h, "GET", "/api/v1/orders/9007199254741994/delivery", "", "X-User-Id", "7")
 			if r.status != http.StatusOK || !jsonEqual(t, []byte(r.raw), []byte(tt.want)) {
-				t.Errorf("status = %d, body %s", r.status, r.raw)
+				t.Errorf("status = %d, body %s\nwant %s", r.status, r.raw, tt.want)
 			}
 			if in := e.dispatch.lastGet; in.GetOrderId() != bigID || in.GetUserId() != 7 {
 				t.Errorf("unexpected downstream request: %v", in)
 			}
+			// 坐标在应答里，但访问日志和错误日志里都不能有。
 			assertNoCoordinates(t, e.logs.String())
 		})
 	}

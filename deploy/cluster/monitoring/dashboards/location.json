@@ -1802,7 +1802,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 84
       }
@@ -1855,8 +1855,61 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
+        "y": 84
+      }
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "用户查进展时骑手的位置（按结果）",
+      "description": "只数“骑手已接单”的那些查询（ADR-0086）。shown：位置给出去了；offline：骑手 30 秒没上报，不给；unavailable：位置索引降级，接口照常答、不带位置。unavailable 对着上面“降级次数”里 op=locate 的那条看。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (result) (rate(dispatch_track_locations_total{k8s_namespace_name=\"oppenheimer\", service_name=\"location\", k8s_pod_name=~\"$pod\"}[$__rate_interval]))",
+          "legendFormat": "{{result}}",
+          "refId": "A",
+          "range": true,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
         "y": 84
       }
     },
