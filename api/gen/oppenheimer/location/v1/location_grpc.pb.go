@@ -340,6 +340,7 @@ var LocationService_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	DispatchService_GetDispatch_FullMethodName      = "/oppenheimer.location.v1.DispatchService/GetDispatch"
+	DispatchService_TrackDispatches_FullMethodName  = "/oppenheimer.location.v1.DispatchService/TrackDispatches"
 	DispatchService_GetRiderDispatch_FullMethodName = "/oppenheimer.location.v1.DispatchService/GetRiderDispatch"
 	DispatchService_AcceptDispatch_FullMethodName   = "/oppenheimer.location.v1.DispatchService/AcceptDispatch"
 	DispatchService_RejectDispatch_FullMethodName   = "/oppenheimer.location.v1.DispatchService/RejectDispatch"
@@ -376,6 +377,10 @@ type DispatchServiceClient interface {
 	// 错误：
 	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
 	GetDispatch(ctx context.Context, in *GetDispatchRequest, opts ...grpc.CallOption) (*GetDispatchResponse, error)
+	// TrackDispatches 一次查一批订单的配送进展和骑手的位置，给 gateway 的推送用（ADR-0087）：gateway 的每个副本
+	// 把它手里所有在看的订单攒成几批来问，不是每个连接各问一次。每一项的规则和 GetDispatch 完全一样：
+	// 先按 user_id 核对订单是谁的，只有 ACCEPTED 才读骑手的位置，位置索引降级时照常答进展、不带位置。
+	TrackDispatches(ctx context.Context, in *TrackDispatchesRequest, opts ...grpc.CallOption) (*TrackDispatchesResponse, error)
 	// GetRiderDispatch 返回骑手手里的那一单（等他接的，或者他正在送的）。没有时 dispatch 为空，不是错误。
 	GetRiderDispatch(ctx context.Context, in *GetRiderDispatchRequest, opts ...grpc.CallOption) (*GetRiderDispatchResponse, error)
 	// AcceptDispatch 是骑手接单（OFFERED → ACCEPTED）。
@@ -398,6 +403,16 @@ func (c *dispatchServiceClient) GetDispatch(ctx context.Context, in *GetDispatch
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetDispatchResponse)
 	err := c.cc.Invoke(ctx, DispatchService_GetDispatch_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *dispatchServiceClient) TrackDispatches(ctx context.Context, in *TrackDispatchesRequest, opts ...grpc.CallOption) (*TrackDispatchesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TrackDispatchesResponse)
+	err := c.cc.Invoke(ctx, DispatchService_TrackDispatches_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +489,10 @@ type DispatchServiceServer interface {
 	// 错误：
 	//   NOT_FOUND  reason=DISPATCH_NOT_FOUND   没有这笔订单的派单：订单不带配送、还没付款，或者付款的事件还没到
 	GetDispatch(context.Context, *GetDispatchRequest) (*GetDispatchResponse, error)
+	// TrackDispatches 一次查一批订单的配送进展和骑手的位置，给 gateway 的推送用（ADR-0087）：gateway 的每个副本
+	// 把它手里所有在看的订单攒成几批来问，不是每个连接各问一次。每一项的规则和 GetDispatch 完全一样：
+	// 先按 user_id 核对订单是谁的，只有 ACCEPTED 才读骑手的位置，位置索引降级时照常答进展、不带位置。
+	TrackDispatches(context.Context, *TrackDispatchesRequest) (*TrackDispatchesResponse, error)
 	// GetRiderDispatch 返回骑手手里的那一单（等他接的，或者他正在送的）。没有时 dispatch 为空，不是错误。
 	GetRiderDispatch(context.Context, *GetRiderDispatchRequest) (*GetRiderDispatchResponse, error)
 	// AcceptDispatch 是骑手接单（OFFERED → ACCEPTED）。
@@ -494,6 +513,9 @@ type UnimplementedDispatchServiceServer struct{}
 
 func (UnimplementedDispatchServiceServer) GetDispatch(context.Context, *GetDispatchRequest) (*GetDispatchResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetDispatch not implemented")
+}
+func (UnimplementedDispatchServiceServer) TrackDispatches(context.Context, *TrackDispatchesRequest) (*TrackDispatchesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TrackDispatches not implemented")
 }
 func (UnimplementedDispatchServiceServer) GetRiderDispatch(context.Context, *GetRiderDispatchRequest) (*GetRiderDispatchResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetRiderDispatch not implemented")
@@ -542,6 +564,24 @@ func _DispatchService_GetDispatch_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DispatchServiceServer).GetDispatch(ctx, req.(*GetDispatchRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DispatchService_TrackDispatches_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TrackDispatchesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DispatchServiceServer).TrackDispatches(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DispatchService_TrackDispatches_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DispatchServiceServer).TrackDispatches(ctx, req.(*TrackDispatchesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -628,6 +668,10 @@ var DispatchService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetDispatch",
 			Handler:    _DispatchService_GetDispatch_Handler,
+		},
+		{
+			MethodName: "TrackDispatches",
+			Handler:    _DispatchService_TrackDispatches_Handler,
 		},
 		{
 			MethodName: "GetRiderDispatch",

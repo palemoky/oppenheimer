@@ -127,3 +127,107 @@ func TestLocatePairsPositionWithItsReportTime(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func (f *fixture) locateMany(city int32, ids ...int64) map[int64]rider.Located {
+	f.t.Helper()
+	found, err := f.idx.LocateMany(f.t.Context(), city, ids)
+	if err != nil {
+		f.t.Fatalf("LocateMany(%v): %v", ids, err)
+	}
+	return found
+}
+
+// 一批里在线的、过期的、下线的、从没上报过的混在一起：只有在线的在结果里，每个人对得上自己的位置和时间，
+// 而且和逐个 Locate 的答案一样。
+func TestLocateManyReturnsOnlyOnlineRiders(t *testing.T) {
+	f := newFixture(t)
+	if got := f.locateMany(1, 7, 8); len(got) != 0 {
+		t.Fatalf("LocateMany on an empty city = %v, want none", got)
+	}
+	if got := f.locateMany(1); len(got) != 0 {
+		t.Fatalf("LocateMany with no riders = %v, want none", got)
+	}
+
+	f.report(1, 1, center, 0) // 会过期
+	f.clock.Advance(time.Millisecond)
+	f.report(1, 2, geo.Offset(center, 200, 0), 0) // 最后正好在界线上
+	edge := f.clock.Now()
+	f.clock.Advance(rider.DefaultTTL)
+	f.report(1, 3, geo.Offset(center, 300, 0), 0)
+	f.report(1, 4, center, 0)
+	if err := f.idx.SetOffline(t.Context(), 1, 4); err != nil {
+		t.Fatal(err)
+	}
+	f.report(2, 5, center, 0) // 在另一个城市
+
+	// 顺序打乱，还带一个重复的。
+	all := []int64{5, 3, 99, 1, 2, 4, 3}
+	got := f.locateMany(1, all...)
+	want := map[int64]rider.Located{
+		2: {Pos: geo.Offset(center, 200, 0), ReportedAt: edge},
+		3: {Pos: geo.Offset(center, 300, 0), ReportedAt: f.clock.Now()},
+	}
+	if len(got) != len(want) {
+		t.Errorf("LocateMany = %v, want riders 2 and 3 only", got)
+	}
+	for id, w := range want {
+		if g, ok := got[id]; !ok || geo.Haversine(w.Pos, g.Pos) > 1 || !g.ReportedAt.Equal(w.ReportedAt) {
+			t.Errorf("rider %d = %v (found=%v), want about %v", id, g, ok, w)
+		}
+	}
+	for _, id := range all {
+		pos, at, online := f.locate(1, id)
+		if g, ok := got[id]; ok != online || g.Pos != pos || !g.ReportedAt.Equal(at) {
+			t.Errorf("rider %d: LocateMany = %v found=%v, Locate = %v at %v online=%v", id, g, ok, pos, at, online)
+		}
+	}
+}
+
+// 和 TestLocatePairsPositionWithItsReportTime 是同一件事，一次读几名骑手：上报在并发地进行时，
+// 每名骑手读到的位置和时间属于同一次上报，也不会串到别人那里。
+func TestLocateManyPairsPositionsWithTheirReportTimes(t *testing.T) {
+	f := newFixture(t)
+	start := f.clock.Now()
+	batch := []int64{1, 2, 3}
+	// 每名骑手在自己的一条纬线上往东走，每毫秒一厘米；相邻的骑手隔 1 公里。
+	at := func(id int64, ts time.Time) geo.Point {
+		return geo.Offset(center, float64(ts.Sub(start).Milliseconds())/100, float64(id)*1000)
+	}
+	const reports = 400
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range reports {
+			// 一次走一米：读到的位置如果属于另一次上报，至少差一米，比坐标压缩的误差大。
+			f.clock.Advance(100 * time.Millisecond)
+			now := f.clock.Now()
+			for _, id := range batch {
+				if _, err := f.idx.Report(t.Context(), 1, id, at(id, now), now); err != nil {
+					t.Errorf("Report: %v", err)
+					return
+				}
+			}
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for range reports {
+				found, err := f.idx.LocateMany(t.Context(), 1, batch)
+				if err != nil {
+					t.Errorf("LocateMany: %v", err)
+					return
+				}
+				for id, l := range found {
+					if d := geo.Haversine(at(id, l.ReportedAt), l.Pos); d > 0.6 {
+						t.Errorf("rider %d: position %v is %.2f m away from where the report of %v put him", id, l.Pos, d, l.ReportedAt)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if got := f.locateMany(1, batch...); len(got) != len(batch) {
+		t.Errorf("after the reports LocateMany found %d riders, want %d", len(got), len(batch))
+	}
+}

@@ -40,6 +40,12 @@ type riders struct {
 	dropBusy atomic.Bool
 	// locates 数 Locate 被调了几次（用户查进展时读骑手的位置）。
 	locates atomic.Int64
+	// batches 数 LocateMany 被调了几次，asked 记下它被问过的骑手。
+	batches atomic.Int64
+	mu      sync.Mutex
+	asked   []int64
+	// onBatch 不为 nil 时在 LocateMany 读之前调用。
+	onBatch func()
 }
 
 var errRedisDown = errors.New("redis is down")
@@ -78,6 +84,20 @@ func (r *riders) Locate(ctx context.Context, city int32, id int64) (geo.Point, t
 		return geo.Point{}, time.Time{}, false, errRedisDown
 	}
 	return r.Index.Locate(ctx, city, id)
+}
+
+func (r *riders) LocateMany(ctx context.Context, city int32, ids []int64) (map[int64]rider.Located, error) {
+	r.batches.Add(1)
+	r.mu.Lock()
+	r.asked = append(r.asked, ids...)
+	r.mu.Unlock()
+	if r.onBatch != nil {
+		r.onBatch()
+	}
+	if r.down.Load() {
+		return nil, errRedisDown
+	}
+	return r.Index.LocateMany(ctx, city, ids)
 }
 
 func (r *riders) ReconcileBusy(ctx context.Context, city int32, busy []int64, now, grace int64) (int, int, error) {

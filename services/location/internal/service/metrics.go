@@ -30,7 +30,7 @@ var (
 	riderReports = otelx.Counter(meter, "location.rider.reports",
 		"位置上报的次数，按结果分：accepted（生效）、dropped（过期、乱序、重复、下线之前发出的）")
 	riderDegraded = otelx.Counter(meter, "location.rider.degraded",
-		"骑手位置索引的操作因为降级没有执行的次数，按操作分（report、offline、nearby、sweep、busy、reconcile、locate）和原因分（switch_off、breaker_open、failed）")
+		"骑手位置索引的操作因为降级没有执行的次数，按操作分（report、offline、nearby、sweep、busy、reconcile、locate、locate_many）和原因分（switch_off、breaker_open、failed）")
 	riderSwept = otelx.Counter(meter, "location.rider.swept",
 		"后台清理删掉的过期骑手数")
 )
@@ -56,6 +56,8 @@ const (
 	opReconcile = "reconcile"
 	// 用户看自己这一单的骑手在哪时读一名骑手的位置（ADR-0086）。
 	opLocate = "locate"
+	// 同上，一次读一批骑手，给 gateway 的推送用（ADR-0087）。
+	opLocateMany = "locate_many"
 
 	causeSwitchOff   = "switch_off"
 	causeBreakerOpen = "breaker_open"
@@ -65,7 +67,7 @@ const (
 // degradedOpts 是 riderDegraded 的全部标签组合。
 var degradedOpts = func() map[[2]string]metric.AddOption {
 	m := map[[2]string]metric.AddOption{}
-	for _, op := range []string{opReport, opOffline, opNearby, opSweep, opBusy, opReconcile, opLocate} {
+	for _, op := range []string{opReport, opOffline, opNearby, opSweep, opBusy, opReconcile, opLocate, opLocateMany} {
 		for _, cause := range []string{causeSwitchOff, causeBreakerOpen, causeFailed} {
 			m[[2]string{op, cause}] = metric.WithAttributes(attribute.String("op", op), attribute.String("cause", cause))
 		}
