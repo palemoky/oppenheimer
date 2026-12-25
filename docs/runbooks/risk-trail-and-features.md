@@ -11,7 +11,7 @@
 - **留痕**：每次决策一条记录（请求、每个特征的值、命中的规则、结果、规则集版本）。发到 `risk.decisions`，风控自己用消费者组 `risk.decisions` 按批写进 `risk_db.decision`。**通过的**走进程里的有界队列异步发，队列满了就丢；**被拦的**（拒绝、要求验证）同步发、等确认（最多 50 毫秒），发不出去就把整条记录打进日志兜底。理由：通过的是绝大多数、丢几条不影响什么；被拦的人会来问“为什么拦我”，不能丢。
 - **事件特征**：消费 `order.events`、`payment.events`（订单支付成功、失败、取消等），写成 `redis-risk` 里的滑动窗口计数，消费者组 `risk.features`。规则里“下单失败率”“支付失败次数”这类特征靠它。
 
-指标 `risk_trail_records_total` 的 `outcome`：`sent` 发出去了；`dropped_full` 队列满（只会是通过的）；`send_error` 发送出错；`logged` 被拦的决策没发出去、打进了日志。
+指标 `risk_trail_records_total` 的 `outcome`：`sent` 发出去了；`dropped_full` 队列满（只会是通过的）；`send_error` 发送出错；`sent_late` 被拦的决策没在 50 毫秒里等到确认、之后发成功了（日志里一条、库里也一条，不用补）；`logged` 被拦的决策没发出去，只在日志里。
 
 - **`RiskBlockedTrailLost`**：`outcome="logged"` 有新增，没有 `for`。平时是 0。**被拦的决策的留痕只在日志里**，库里没有，按决策号查不到，回放也看不到。
 - **`RiskTrailDropping`**：`dropped_full` 加 `send_error` 占全部留痕的比例超过 5%（并且每秒超过 0.5 条），持续 10 分钟。偶尔丢是设计内的；比例高是留痕大面积在丢。
@@ -42,7 +42,7 @@
 
 ## 常见的原因和各自的处理
 
-- **Kafka 不可用或慢。** 被拦的决策同步发会等满 50 毫秒然后转 `logged`；通过的 `send_error` 变多。恢复 Kafka（[kafka-brokers.md](kafka-brokers.md)）。恢复前被拦的留痕只在日志里。
+- **Kafka 不可用或慢。** 被拦的决策同步发会等满 50 毫秒然后放手：只是慢的话之后记成 `sent_late`（不响），发送最终失败（5 秒）才记 `logged`；通过的 `send_error` 变多。恢复 Kafka（[kafka-brokers.md](kafka-brokers.md)）。恢复前被拦的留痕只在日志里。
 - **消费者跟不上或不在。** 看 risk 的 Pod；Pod 在而位点不动，看 `ConsumerBlocked`、`ConsumerNotConsuming`、[consumer-blocked.md](consumer-blocked.md)。风控的消费者对普通错误不设重试上限（让分区停住等依赖恢复），所以依赖（redis-risk、`risk_db`）一坏分区就停，**恢复依赖后自己追上**，积压会短时间很大。
 - **redis-risk 不可用。** 事件特征写不进去，分区停住等它恢复（普通错误不进死信）。恢复后追上，追的这段时间 `risk_feature_events_total` 里 `skipped_late` 会多（太早的事件按设计跳过）。redis-risk 不落盘，重启后计数从头数。见 [redis-down.md](redis-down.md)。
 - **落库慢（`risk_db`）。** 留痕按批写库，库慢只让 `risk.decisions` 积压，不影响决策。见 [mysql-locks.md](mysql-locks.md)、[mysql-connections.md](mysql-connections.md)。
@@ -66,4 +66,4 @@
 
 ## 历史
 
-（还没有真的响过）
+- 2026-12-22 09:22 到 09:26 UTC（10 条）、2026-12-23 02:13 和 02:15 UTC（各 1 条）：`RiskBlockedTrailLost` 响过，都在压测里。12-26 查了 12-23 的两条（决策号 923397862287867907、923398264811028484）：日志是“等了 50 毫秒没有确认”，**两条都在 `risk_db.decision` 里**，后台的那次发送之后成功了。那时的代码等不到就记 `logged`，告警说“库里没有”是误报。12-26 改成等不到的由发送的结果定（`sent_late` 或 `logged`），`logged` 只剩真的没发出去的。12-22 的 10 条没有逐条核对。**带这个改动的 risk 还没有上集群**，在那之前这条告警响了先照上面按决策号查一下库。
