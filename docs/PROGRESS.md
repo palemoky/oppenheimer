@@ -14,41 +14,43 @@
 
 | | |
 |---|---|
-| 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。**12-26 做了两件，都只在仓库里、没有上集群**：按收益排的一轮优化（见“上次做到哪”），和 10d 的第二步 SSE（[ADR-0087](adr/0087-delivery-stream-sse.md)）。10d 第一步（轮询，[ADR-0086](adr/0086-user-rider-tracking.md)）也还没有上集群。**下一个阶段没有定** |
+| 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。**12-26 做了两件**：按收益排的一轮优化（PR #65，**已经全部在集群上**，见“上次做到哪”），和 10d 的第二步 SSE（[ADR-0087](adr/0087-delivery-stream-sse.md)，PR #66，**只在本机，没有上集群**）。10d 第一步（轮询，[ADR-0086](adr/0086-user-rider-tracking.md)）也还没有上集群。**下一个阶段没有定** |
 | 分支 | 两个叠着的 PR，都没有合并：[#65](https://github.com/palemoky/oppenheimer/pull/65) `post-10d-optimizations`（优化，9 个提交，base 是 `main` 的 `15e1663`）；[#66](https://github.com/palemoky/oppenheimer/pull/66) `phase-10d-sse`（SSE 和这份文档，base 是 #65 的分支，**#65 合并之后要把它的 base 改成 `main`**）。本地还有一个 `backup-all-20261226`（拆分之前的样子，内容和 `phase-10d-sse` 相同，可以删）。两个 PR 第一次推送的 CI 全部通过（2026-12-25 约 20:05 UTC，各 43 项，最长的是 `faults` 约 9 分半）。 提交时只 add 自己的文件 |
-| 没上集群的 | ① chart 的 `route.streams`（“规则挪到第一条”12-25 19:55 UTC 上了，见“集群现在”）；② coupon 的原因码 `COUPON_UNAVAILABLE`（告警 `CouponClaimUnavailable` 12-25 20:16 UTC 下发了，**coupon 换成新镜像之前它没有数、不会响**）；③ risk 的 `sent_late`；④ order 清扫任务看“落库跟不上”；⑤ location 的 `TrackDispatches` 和 10d 第一步；⑥ gateway 的 SSE。每一样上集群都要主人单独同意 |
+| 没上集群的 | 只剩 #66 的东西：location 的 `TrackDispatches` 和 10d 第一步（location 的新镜像）、gateway 的 SSE（新镜像）、chart 的 `route.streams`。#65 的都上了：路由规则挪到第一条、告警 `CouponClaimUnavailable`、risk、coupon、order 的镜像 `54a41b4-p4`。**再往集群上放任何东西都要主人在当次会话里单独同意** |
 | 并行线 | `.claude/worktrees/phase-6c-approval`（另一个会话的检出，PR #58 早已合并）还在，没有动。本机 8097 上的 `track-demo` 是另一个会话起的旧二进制，没有动。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-25 约 20:10 UTC（北京时间 12-26 凌晨）。**主人问“项目基本做完了？有什么需要优化的”，对主会话按收益排的清单说“按照收益顺序做优化，然后把 10d 的 SSE 做一下”；做完之后对“提交并开两个 PR”和“上集群，第一步只下发路由那一处”答了“可以”。于是开了 #65、#66，路由那一处 19:55 UTC 下发了（见“集群现在”）；接着对“下发告警规则”也答了“可以”，20:16 UTC 下发了；**之后的每一步上集群都还要单独问**。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+**写于 2026-12-25 约 21:05 UTC（北京时间 12-26 清晨）。**主人问“项目基本做完了？有什么需要优化的”，对主会话按收益排的清单说“按照收益顺序做优化，然后把 10d 的 SSE 做一下”。做完之后主人逐步同意了四件：提交并开两个 PR（#65、#66）；上集群第一步，只下发路由那一处（19:55 UTC）；下发告警规则（20:16 UTC）；构建并部署 risk、coupon、order（20:52 到 20:56 UTC）。最后主人说“做完这个后可以达到新会话开始的状态”，**所以停在这里：SSE 那一半没有上集群，也没有问过主人要不要上**。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
 
 - **入口滚动时的 41 秒 503 查清了**：12-20 那两次滚动同时改了路由里的规则条数，Envoy Gateway 按规则的序号给上游集群起名，入口看到的是一个新集群，健康检查失败后要等 60 秒才重试。chart 把通往服务的规则固定在第一条。顺带发现 `IngressGateway5xxHigh` 和几份 runbook 里的查询写死了 `rule/0`，而集群上从 12-20 起是 `rule/1`，**这条告警现在是瞎的，部署这次的 chart 之后才恢复**。待命的那个入口 Envoy 的 60 秒窗口没有解决（要开 EnvoyPatchPolicy）。见 [ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的第二个补充、[runbook](runbooks/ingress-gateway-5xx.md)。
 - **两条告警的疑点**：`RiskBlockedTrailLost` 是误报（两条留痕都在库里），留痕的结果多了 `sent_late`；领券断库时 `BreakerOpen` 不响是设计如此（gated 的路径不碰 MySQL），但那几分钟每秒上千次 503 没有任何告警，加了 `CouponClaimUnavailable`。见两份 runbook 的“历史”。
 - **order 的清扫任务**置失败之前也看“落库跟不上”的记号（[ADR-0082](adr/0082-coupon-reaper-waits-for-landing.md) 的 12-26 补充）。主会话写的，变异检查过（去掉判断两个新用例都失败）。
 - **偶发失败的测试修了一轮**（Opus 子 Agent，主会话看过 diff）：见“阻塞项与待确认”。
 - **10d 第二步 SSE 在本机做完了**：`GET /api/v1/streams/orders/{order_id}/delivery`。连接留在 gateway，每个副本每 2 秒把在看的订单攒成批问 location（新的 `TrackDispatches`），只发变化；入口给 `/api/v1/streams/` 单独一条规则和流量策略。做了什么、测了什么、没做什么在[阶段 10 计划](plan/phase-10-lbs.md)“10d”的第二步，取舍在 ADR-0087。`make e2e` 通过（含新的 `TestDeliveryStream`）；演示页在浏览器里走了一单。
-- **验证**：全仓库的 `make lint`（17 个模块 0 个问题）、`make proto-lint`、`make test`、`make test-faults`、`make rules-test`、`make check-faults`、`make e2e`（47 个用例）在最后的代码上都通过了（e2e 之后只改过一条测试的注释和接口规范里的一句说明）。`helm` 渲染看过 gateway 的三条规则和两份流量策略。**没有做的**：集群上除了路由那一处之外的任何验证；`make cluster-e2e`。
+- **#65 的三个服务上了集群**（镜像 `54a41b4-p4`，从 `post-10d-optimizations` 构建，带 `faults` 标签）：部署前渲染结果和集群上的 release 除了镜像标签逐行相同；三个都是 20 秒左右滚完，新 Pod 就绪，日志里只有 order 启动时那条原来就有的连接池提示（配置算出来的，不是新的）。order 滚动前后集群内探针一直在下单：`POST /api/v1/orders` 180 次全是 202，gateway 上没有一个非 2xx，下单的 5 分钟错误率是 0；经入口每秒一次的探测三轮全是 200。**没有验证的**：三处改动各自的新行为在集群上都没有被触发过（没有 `sent_late`、没有 `COUPON_UNAVAILABLE`、清扫任务没有遇到过“落库跟不上”，新计数器还没有序列），要看到它们得做断库那一类实验，那要主人另外同意。退回：三个都没有迁移，用原来的标签重新部署（risk `e50dbfc-p4`、coupon `203bb57-p4`、order `3dd027c-p4`）。
+- **验证**：全仓库的 `make lint`（17 个模块 0 个问题）、`make proto-lint`、`make test`、`make test-faults`、`make rules-test`、`make check-faults`、`make e2e`（47 个用例）在最后的代码上都通过了（e2e 之后只改过一条测试的注释和接口规范里的一句说明）。`helm` 渲染看过 gateway 的三条规则和两份流量策略。**没有做的**：`make cluster-e2e`（换了 risk、coupon、order 之后没有跑）；SSE 在集群上的任何验证。
 - **文档**：`PROGRESS.md` 里“集群现在”和“本机开发环境”的明细搬到了 [infra/cluster-state.md](infra/cluster-state.md)、[infra/local-dev.md](infra/local-dev.md)（原文没有删改）；`ROADMAP.md` 阶段 10 那一行补了 10c、10d。
 
 ## 等主人定的
 
 1. **#65、#66 合并不合并**（先 #65 再 #66）。
-2. **上集群剩下的几步**（每一样单独问；第一步“规则挪到第一条”做完了）。第二步“下发告警规则”也做完了。剩下的，建议的次序：换 risk、coupon、order 的镜像（coupon 换完之后核对 `coupon_claim_rejections_total` 里出现 `reason="COUPON_UNAVAILABLE"` 这个标签要等真有一次这样的拒绝，平时没有），最后 location、gateway 和 `route.streams`，量 SSE（要量什么在阶段 10 计划那一项里）。
-3. **入口待命的那个 Envoy 的 60 秒窗口**：要不要给 Envoy Gateway 开 EnvoyPatchPolicy 来改 `no_traffic_interval`。建议先不开：“规则挪到第一条”上了集群，下一次换 gateway 镜像时开着经入口的请求循环看还有没有 503，再定。
+2. **SSE 上不上集群**（#65 的都上完了）。要做的：从 `phase-10d-sse` 构建 location、gateway 的镜像；先 location 后 gateway；gateway 这一次既换镜像又多一条路由规则和一份流量策略（`route.streams` 排在第二条，不改 `rule/0`），滚动时开着经入口的请求循环；然后量连接数和入口对长连接的行为（要量什么在[阶段 10 计划](plan/phase-10-lbs.md)“上集群，量连接数和入口的行为”那一项）。gateway 滚动正好能看待命的那个 Envoy 还有没有 40 秒的 503。
+3. **入口待命的那个 Envoy 的 60 秒窗口**：要不要给 Envoy Gateway 开 EnvoyPatchPolicy 来改 `no_traffic_interval`。建议先不开：下一次换 gateway 镜像（上 SSE 的时候）开着经入口的请求循环看还有没有 503，再定。
 4. SSE 的看板和告警：建议上了集群有数之后再加。
 5. 收拾留下的东西（都要删东西，没有动）：本地 29 个已合并的分支和 `.claude/worktrees/phase-6c-approval`；集群命名空间里三个空的 `PodNetworkChaos`；仓库里没有部署过的镜像。
 6. 以前留下的：两条事件喂的规则什么时候从观察改成生效（建议先观察）；`chaos.sh`、`bench.sh` 在集群上跑一遍；抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）；地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个。
 
 主人已经定了的（更早的在 [progress/phase-9.md](progress/phase-9.md) 最上面那一条里）：
 
+- 12-26：对提交和开 PR、路由那一处、告警规则、risk、coupon、order 的部署各答了一次“可以”，都做完了；这些同意只对当次有效。
 - 12-26：“按照收益顺序做优化，然后把 10d 的 SSE 做一下”。做了，范围见上；清扫任务原来挂在“等主人定的”里，算在这句话里做了。
 - 12-26：“先合并 #63，再合并 #64”。都合并了。
 - 12-25：10c“先做运维的全局”、10d“先轮询，再加 SSE”；上集群和压测那几次的“可以”只对当次有效。
 
 ## 下一步
 
-1. **先看“等主人定的”第 1、2 条。**部署要从对的分支：只要优化的从 `post-10d-optimizations`，带 SSE 的从 `phase-10d-sse`（它的 gateway values 里有 `route.streams`，渲染出来多一条规则和一份流量策略）。上集群之前：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all <服务>`，`services.sh render <服务>` 和 `helm get manifest` 比过再 `deploy`；**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；动集群之前读 [infra/cluster-state.md](infra/cluster-state.md)。上了之后 `scripts/cluster/monitoring.sh rules`、`dashboards`，核对 location 看板上 12-25 加的那一块有数据。
+1. **先 `gh pr view 65`、`gh pr view 66` 看合并了没有，再看“等主人定的”第 1、2 条。**两个 PR 的 CI 都是绿的；#65 合并之后把 #66 的 base 改成 `main`（`gh pr edit 66 --base main`）。部署要从对的分支：只要优化的从 `post-10d-optimizations`，带 SSE 的从 `phase-10d-sse`（它的 gateway values 里有 `route.streams`，渲染出来多一条规则和一份流量策略）。上集群之前：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all <服务>`，`services.sh render <服务>` 和 `helm get manifest` 比过再 `deploy`；**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；动集群之前读 [infra/cluster-state.md](infra/cluster-state.md)。上了之后 `scripts/cluster/monitoring.sh rules`、`dashboards`，核对 location 看板上 12-25 加的那一块有数据。
 2. 以后再做压测或故障实验：风控的准备和收尾在[计划文件](plan/phase-9-risk.md)“压测的收尾”和“故障实验”两处，领券的在阶段 8 计划“阶段 8 留下的三个问题”的“三轮共用的”；脚本在 `tmp/9b-faults/`、`tmp/p8-left/`（不入库）；`wait-quiet`、`recon` 带 `LOADTEST_IMAGE_TAG=848a1ad-r9`。**领券的压测现在带着风控那一跳，和 12-21 之前的数不能直接比。故障注入要主人在当次会话里明说同意**，上一个会话记在这里的同意不算。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 集群上的 e2e：`make cluster-e2e`（约 6 分钟，另加构建十个镜像约 6 分钟；会停订单从库的应用线程，不要和对账同时跑）。加一个服务时要改的：`scripts/cluster/e2e.sh` 的镜像清单、`e2e.Dockerfile`、`test-job.yaml` 的变量、需要基线数据的加进 `seed-job.yaml`。
@@ -57,11 +59,15 @@
 
 ## 集群现在
 
-**这次会话对集群做了两件。一件：2026-12-25 19:55 UTC 把 gateway 路由里通往服务的规则挪到第一条（主人同意的；没有滚动 Pod，经入口每秒一次的请求 240 秒全是 200，记录在 [ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的第二个补充）。另一件：20:16 UTC `monitoring.sh rules` 下发了告警规则（主人同意的；和集群上的差异只有 `oppenheimer-business` 里多一条 `CouponClaimUnavailable`，Prometheus 加载了，状态 inactive，没有规则求值失败）。其余是只读的。明细在 [infra/cluster-state.md](infra/cluster-state.md)，各条是不同时候核对的，动集群之前先读。**
+**这次会话对集群做了三件，都是主人当次同意的；明细在 [infra/cluster-state.md](infra/cluster-state.md) 最上面两条，动集群之前先读。**
 
-- 2026-12-25 19:56 UTC 看的：三个节点 Ready；入口上通往 gateway 的集群名是 `httproute/oppenheimer/gateway/rule/0`，`IngressGateway5xxHigh` 的查询重新对得上；在响的告警只有 Watchdog（20:07 UTC 看的；`MySQLBackupStale` 是关机那两天漏的备份，当晚三个备份任务都成功之后消了）。
-- 镜像（同一时刻看的）：order `3dd027c-p4`，coupon `203bb57-p4`，gateway `e50dbfc-p4`（**不是以前记的 `27a2035-p4`**，12-25 上一个会话配着 10c 的压测换的），payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`，risk `e50dbfc-p4`，location `1fea6bc-p4`。
-- 仓库比集群新的地方见“当前状态”的“没上集群的”。集群上的告警规则和仓库（#65）一致，12-25 20:16 UTC 下发的。
+1. 2026-12-25 19:55 UTC：gateway 路由里通往服务的规则挪到第一条。没有滚动 Pod，经入口每秒一次的请求 240 次全是 200；入口上的集群名回到 `httproute/oppenheimer/gateway/rule/0`，`IngressGateway5xxHigh` 重新对得上（[ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的第二个补充）。
+2. 20:16 UTC：`monitoring.sh rules`，多一条 `CouponClaimUnavailable`；集群上的告警规则和仓库一致。看板没有重新下发。
+3. 20:52、20:54、20:55 UTC：risk、coupon、order 换成 `54a41b4-p4`（见“上次做到哪”）。
+
+- 2026-12-25 21:01 UTC 看的：三个节点 Ready，命名空间里没有不在 Running 的 Pod。镜像：risk、coupon、order `54a41b4-p4`，gateway `e50dbfc-p4`，payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`，location `1fea6bc-p4`。
+- 告警（同一时刻）：在响的只有 Watchdog。`PrometheusErrorSendingAlertsToSomeAlertmanagers`、`…ToAnyAlertmanager` 两条在 pending：20:56:39 UTC Prometheus 往 Alertmanager 发告警时连接被重置了一次（10 分钟里只有这 1 次，两个都在 `k3s-server` 上，Pod 没有重启），**没有再往下查；新会话开始时看一眼它消了没有**，没消再查。
+- 延迟关单的消费组 `order.order-close-delay` 的积压一直是 901（现在、30 分钟前、2 小时前都是），不是这次引起的，没有查它为什么是个不动的数。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。
 
 ## 阻塞项与待确认
