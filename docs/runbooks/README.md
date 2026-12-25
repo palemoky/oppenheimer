@@ -99,7 +99,7 @@ KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n monitoring exec alertmanager-kps-
 | [cdc.md](cdc.md) | `CDCLagging`、`CDCLaggingTooLong`、`CDCPipelineMissing`、`CDCPipelineFailing` |
 | [breaker.md](breaker.md) | `BreakerOpen`、`OrderLandingBreakerOpen` |
 | [coupon-expire.md](coupon-expire.md) | `CouponExpireStalled`、`CouponExpireFailing`、`CouponExpireShardIdle` |
-| [coupon-claim-gate.md](coupon-claim-gate.md) | `CouponClaimLost`、`CouponLandingSlow`、`CouponGateHoldsStuck` |
+| [coupon-claim-gate.md](coupon-claim-gate.md) | `CouponClaimLost`、`CouponClaimUnavailable`、`CouponLandingSlow`、`CouponGateHoldsStuck` |
 | [risk-unavailable.md](risk-unavailable.md) | `RiskUnavailableFast`、`RiskUnavailable`、`RiskDecisionsDegraded` |
 | [risk-rules.md](risk-rules.md) | `RiskRuleSetNotLoaded`、`RiskRuleSetRejected`、`RiskBlockRateHigh`、`RiskListSyncStale` |
 | [risk-trail-and-features.md](risk-trail-and-features.md) | `RiskBlockedTrailLost`、`RiskTrailDropping`、`RiskFeatureLagging`、`RiskConsumerBehind` |
