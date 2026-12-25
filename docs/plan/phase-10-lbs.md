@@ -268,7 +268,14 @@
 - [x] 测试：编码和 Redis 对拍、格子计数和逐个列出都和暴力算的一致、并发读写、熔断隔离、接口的应答。`make test MODULES=$PWD/services/location` 和 `make lint MODULES=$PWD/services/location` 通过（2026-12-25）；**全仓库的 `make lint test` 没有跑**（只动了 location 一个模块）。
 - [x] 本机在浏览器里看过（2026-12-25）：单独起一个 location（演示用的库 `opsmap_demo_location_db`，Redis 和 Kafka 带前缀 `opsmapdemo`），`location-seed` 灌 2 万名骑手，一个一次性的脚本按键的格式直接往 `redis-geo` 写位置。看到的：全城是格子和计数，放大到约 2000 人以内变成逐个的点（空闲蓝、有单橙，悬停有骑手号和多久前上报的），切城市自动定位，关掉降级开关页面上显示降级。数字在 ADR-0085 的“后果”。**上报的那条真实路径（经 gateway 的 `rider.js`）没有配着地图跑过。**
 - [x] 提交、开 PR、上集群（2026-12-25，主人说的“可以”）：全仓库的 `make lint`、`make test` 通过后提交 `1fea6bc`，PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（分支 `phase-10c-rider-map` 从 `phase-11-rust-targets` 起，所以带着它的三个文档提交）。`IMAGE_TAG=1fea6bc-p4 GO_TAGS=faults scripts/cluster/images.sh all location`，`services.sh render location` 和 `helm get manifest location` 只差镜像的 tag，14:14:29 UTC `services.sh deploy location`，14:14:57 UTC 两个副本就绪（release 的 revision 3；退回用 `0a657dd-p4`，没有迁移）。经 `port-forward` 核对：页面 200，`/ops/map/config` 给出城市 1、2、3，`/ops/map/extent` 三个城市都是 `found:false`，`/ops/map/riders` 是 0 人。**集群的位置索引是空的**（`redis-geo` 的 `dbsize` 是 0：没有压测在跑，没有人上报），所以没有看到骑手。
-- [ ] 在集群上看有骑手时的样子，量一次 `redis-geo` 上 `ZCOUNT`、`ZMSCORE` 的耗时：要先跑骑手场景的压测（`LOADTEST_RIDER=1` 重新部署 gateway、本机 `make down`、`scripts/cluster/k6.sh rider`，做完恢复）。**发压的具体做法等主人同意。**
+- [x] 在集群上看有骑手时的样子，量一次 `redis-geo` 上 `ZCOUNT`、`ZMSCORE` 的耗时：要先跑骑手场景的压测（`LOADTEST_RIDER=1` 重新部署 gateway、本机 `make down`、`scripts/cluster/k6.sh rider`，做完恢复）。
+  - **登记（2026-12-25 15:26 UTC，主人对下面五步说了“可以”）**：① 收拾本机的演示（单独起的 location、模拟脚本、演示用的库、键、topic），确认本机没有测试、lint、构建的进程后 `make down`；② `LOADTEST_RIDER=1 scripts/cluster/services.sh deploy gateway`（镜像不变；前两次这样滚动入口各答了约 41 秒 503），等入口恢复、骑手的路由经入口通了再往下；③ `DATA_FILE=~/oppenheimer-k6/data/rider-cluster.json RIDERS=12000 ORDER_RATE=0 DURATION=10m scripts/cluster/k6.sh rider`（每秒 2400 次上报，不下单，库里不会有新的派单；数据文件是 12-20 灌库时生成的那一份，仓库的 `tmp/k6data/` 里已经没有了，用发压机上留着的）；④ 压测期间 `kubectl port-forward` 到 location 的管理端口看地图，压测前后各取一次 `redis-geo` 的 `INFO commandstats`，按差值算 `zcount`、`zmscore`、`zrange` 的耗时（不 `CONFIG RESETSTAT`）；⑤ 结束后不带 `LOADTEST_RIDER` 再部署一次 gateway、验骑手的路由回到 404，本机 `make up-core`（停之前起着的是 `make up-core` 那几个）。
+  - **结果（15:27 到 15:42 UTC，`RUN_ID=p10c-map-12000`，结果在 `tmp/k6/p10c-map-12000/`，不入库）**：
+    - **地图**：三个城市的总数是 5956、3636、2408，合起来正好 12000；全城视野是格子计数（上海 26 位的格子，非空的 228 个，最密的一格 1477 人），放大到人民广场一带（缩放级别 15）是 606 个点，全是空闲的（没有下单）。在浏览器里看过这两种视野。压测结束后一分钟内再看，三个城市都是 0 人（过期清掉了）。**这是 `rider.js` 经入口、gateway、location 写进去的位置，本机演示里没有走到的那条真实路径补上了。**
+    - **耗时**：接口的和 `redis-geo` 的数在 [ADR-0085](../adr/0085-ops-rider-map.md) 的“后果”。整次运行里 `redis-geo` 的命令时间 74% 是上报的脚本（144 万条，平均 25 微秒），地图用的 `ZCOUNT`（16.7 万条，0.65 微秒）和 `ZMSCORE`（340 条，平均 0.19 毫秒；1700 个成员的那 120 条是 0.30 毫秒）加起来 0.3%。
+    - **上报这一侧**：1440003 次、每秒 2400 次，p50 4.2 毫秒、p95 7.9 毫秒、p99 10.6 毫秒、最长 201 毫秒（发压机走有线），阈值都过了。**失败 90 次（十万分之六），全是 `UNAVAILABLE`，都在开头第一秒（15:28:59 UTC，Prometheus 里第一个采样点就是 90，之后没有再涨）**，那时地图的 `port-forward` 还没有开，和地图无关；gateway 自己的日志里没有 5xx，所以是入口或边车答的，**原因没有查**（gateway 是 35 秒前刚滚动完的）。15:30 UTC 两个工作节点 CPU 是 48%、56%，gateway 每个 Pod 1.2 核，location 每个 Pod 1.1 核，`redis-geo` 0.19 核。
+    - **gateway 的两次滚动这次没有看到 503**：`LOADTEST_RIDER=1` 那次 15:28:08 开始、15:28:24 完成，恢复那次 15:40:12 开始、15:40:32 完成；每 2 秒探一次入口的 `/healthz` 和骑手的路由，第一次探了 25 秒（13 次）、第二次探了 50 秒（25 次），`/healthz` 全是 200，骑手的路由都在第二次探测时就换了（404 变成能调、再变回 404）。前两次（12-20）各有约 41 秒的 503，这次为什么没有，没有查；第一次探测在滚动完成后 9 秒就停了，更晚的窗口看不到。
+    - **收尾**：恢复后 `helm get manifest gateway` 和压测前逐字相同（release 的 revision 是 101）；`port-forward` 关了；本机 `make up-core` 起回来了；`location.sh check` 三条不变量成立，没有骑手被占，派单还是 50795 条；`redis-geo` 是空的；在响的是 `MySQLBackupStale` 三个（压测前就在响，等 19:00 UTC 的备份）和 Watchdog。本机的演示收拾干净了（两个进程、演示库、`opsmapdemo` 的键、四个 topic 和消费组）。
 - [ ] 可选：在同一张图上叠门店、配送范围、在途派单的连线。没有排。
 
 ## 验收标准
@@ -325,6 +332,7 @@ GeoHash 的原理、精度和边界问题；Redis GEO 的实现（有序集合�
 - **给人看的读不该和请求共用熔断器的计数。** 熔断器数的是“依赖坏没坏”，一个本来就慢的运维查询超时不是这个信号；让它计数，开着页面就能把上报拖进降级。反过来它要看熔断器的状态：依赖坏着的时候不去添乱，半开时不占探测的名额。
 - **聚合放在读的一侧还是写的一侧**：写的一侧（上报时维护每格的计数）读起来是 O(1)，但每秒上万次的路径上多一次写，还要处理过期、下线、换格子时的减；读的一侧（这里的做法）写路径不动，每次读多花几百条 O(log N) 的命令。读的人只有一两个、写是每秒上万次的时候选读的一侧。
 - **大量的点怎么画**：按视野查、缩小时聚合成格子、放大到够少再给点（这里的阈值是 2000）；点在动，所以是轮询整份视野，不是增量。地图库的 canvas 渲染能画几千个点，再多要 WebGL 或者服务端出瓦片。
+- **量一条命令让 Redis 停多久，看服务端的 `INFO commandstats`，不看客户端的延迟。** 客户端测到的是网络加排队；`commandstats` 给的是每种命令执行的次数和总微秒数，压测前后各取一次相减，就是这段时间里的平均值，不用 `CONFIG RESETSTAT`（那会把别人在看的数清掉）。集群上量到的：`ZCOUNT` 0.68 微秒，带 1700 个成员的 `ZMSCORE` 0.30 毫秒。后一条是 O(N) 的，Redis 是单线程，它执行的时候别的命令都在等，所以“一条命令带多少个成员”要有上限（这里是 2000）。
 - **坐标系**：这里全程是 WGS84，和 OpenStreetMap 一致。国内的商业底图（高德、腾讯）用 GCJ-02，百度用 BD-09，换底图时点会偏几百米，要在一处统一转换。
 
 ## 10b 要接的点

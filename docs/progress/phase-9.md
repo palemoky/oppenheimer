@@ -4,6 +4,18 @@
 
 ## 按时间的断点
 
+### 2026-12-25 约 13:50 UTC 写的（运维看的骑手地图做完、开 PR #63、location 上集群；集群上还没有看到骑手）
+
+**写于 2026-12-25 约 13:50 UTC。**主人问“可以用 OpenStreetMap 显示骑手位置吗”，在运维看的全局图和用户看的订单追踪里选了“先做运维的全局”。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10c”，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（阶段 11 搁置、宿主机关机修网卡和 12-25 开机恢复的经过）。
+
+- **运维看的骑手地图做完了，在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 里，没有合并**：location 的管理端口（8087）上多了 `/ops/map`（页面）和 `/ops/map/config`、`/ops/map/extent`、`/ops/map/riders` 三个只读接口，不经过入口，不在 `gateway.yaml` 里。骑手多时按格子计数（Redis GEO 的分数是 52 位的 GeoHash，一个格子是分数上的一段，用 `ZCOUNT` 数），视野里不超过 2000 人时逐个给（空闲、有单、多久前上报）。地图的读看开关和熔断器但不参与熔断。Leaflet 1.9.4 内嵌（`versions.md` 登记了），底图默认是 OpenStreetMap 官方的瓦片，`OPS_MAP_TILE_URL` 可换。没有改上报的路径，没有新的键、表、proto。
+- **提交和验证**：提交 `1fea6bc`（代码、ADR-0085、阶段 10 计划的“10c”、`plan-changes.md`、`versions.md`）加一个记上集群的文档提交。提交前全仓库的 `make lint`、`make test` 通过；**`make test-faults`、`make e2e` 本机没有跑，靠 CI**。CI 派给子 Agent 盯了，**写这一条时还没有结果**，下次先 `gh pr checks 63`。本机在浏览器里看过格子、逐个的点、切城市、降级时的提示；2 万名骑手时格子计数一次 0.8 毫秒，1162 人逐个 5.5 毫秒。
+- **上集群了（主人说的“可以”）**：location 换成 `1fea6bc-p4`（14:14:29 UTC 部署，14:14:57 UTC 两个副本就绪，清单只差 tag；退回用 `0a657dd-p4`，没有迁移）。页面和三个接口经 `port-forward` 核对过是通的，**但集群的位置索引是空的（没有人上报），没有看到骑手**；`port-forward` 已经关了。别的服务没有动。
+- **本机留着一套演示（主会话起的，给主人看）**：`http://192.168.50.19:18087/ops/map`（Mac mini 的有线地址；主人先试的 192.168.50.8 是宿主机的 Wi-Fi，而且演示原先只听回环，已经改成听局域网）。一个 location 进程（HTTP 18087、gRPC 19087）、演示库 `opsmap_demo_location_db`、`redis-geo` 里前缀 `opsmapdemo:` 的键、Kafka 里前缀 `opsmapdemo.` 的四个 topic；模拟上报的脚本约 15:30 UTC 自己结束，之后点在 30 秒内过期消失。收拾用 `/private/tmp/claude-501/s/456700783217/scratchpad/demo/cleanup.sh`（这个目录重启后可能不在了，那时手工做同样的四件事）。**本机 compose 的核心容器起着（为跑测试 `make up-core` 起的）；本机发压之前先收拾演示再 `make down`。**
+- 经 gateway 的真实上报（`rider.js`）还没有配着地图跑过。宿主机 12-25 开机恢复的经过在上一条断点里。
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 03:40 UTC 写的，12-25 补过（阶段 11 搁置；宿主机关机修网卡，12-25 开机、升级、恢复服务）
 
 **写于 2026-12-23 约 03:40 UTC。**主人 12-23 说“接下来可以做下 Rust 优化”，问对比是不是单开一个分支好。过程在[阶段 11 计划](plan/phase-11-rust.md)第一项。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
