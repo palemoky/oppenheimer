@@ -23,7 +23,7 @@ import (
 // 按跳的时限（设计文档 1d 的 5.6）。每一跳给下一跳的时限比自己剩下的短，下一跳超时之后自己还有时间
 // 返回明确的错误或者走降级；都用 context.WithTimeout 取“这个数”和“上游剩下的时间”中更早的一个。
 const (
-	// gateTimeout 是对库存闸门（Redis）一次调用的时限。闸门的命令是几十微秒的 Lua 脚本，正常往返在 1 毫秒以内；
+	// gateTimeout 是对库存闸门（Redis）一次调用的默认时限（Config.GateTimeout）。闸门的命令是几十微秒的 Lua 脚本，正常往返在 1 毫秒以内；
 	// 300 毫秒容得下一次 TCP 重传（已建好的连接约 200 毫秒，见 redisx.DefaultPoolSize 的注释），
 	// 再长就说明 Redis 卡住了，与其拖住请求不如快速失败：受理返回 UNAVAILABLE 让客户端带幂等键重试，
 	// 查询退回只读订单行。
@@ -74,9 +74,9 @@ func hop(ctx context.Context, d time.Duration, fn func(context.Context) error) e
 	return hopErr(hctx, fn(hctx))
 }
 
-// gateCall 是对库存闸门的一次调用，统一加 gateTimeout。所有闸门调用都经过它，不在调用点各写一遍。
+// gateCall 是对库存闸门的一次调用，统一加 s.gateTimeout。所有闸门调用都经过它，不在调用点各写一遍。
 func (s *Service) gateCall(ctx context.Context, fn func(context.Context) error) error {
-	return s.gateCallWithin(ctx, gateTimeout, fn)
+	return s.gateCallWithin(ctx, s.gateTimeout, fn)
 }
 
 // gateCallWithin 是时限为 d 的一次闸门调用，经过闸门的熔断器（设计文档 1d 的 6.4）。

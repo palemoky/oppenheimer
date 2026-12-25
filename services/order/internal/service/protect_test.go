@@ -486,8 +486,9 @@ func TestGateTimeout(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	o := e.mustPending(t, 1, "k")
-	svc := e.serviceWith(t, func(d *Deps, _ *Config) {
+	svc := e.serviceWith(t, func(d *Deps, c *Config) {
 		d.Gate = stockgate.New(blackHoleRedis(t), e.prefix)
+		c.GateTimeout = gateTimeout
 	})
 
 	start := time.Now()
@@ -504,6 +505,18 @@ func TestGateTimeout(t *testing.T) {
 	// Hold 一次 gateTimeout，撤销（abandon）再一次。
 	if elapsed := time.Since(start); elapsed > 2*gateTimeout+500*time.Millisecond {
 		t.Errorf("SubmitOrder with a stuck gate took %s, want about %s", elapsed, 2*gateTimeout)
+	}
+}
+
+// 测试的服务都把闸门的时限放长了（testGateTimeout），这里确认不设时生产的默认值没有变。
+func TestGateTimeoutDefault(t *testing.T) {
+	t.Parallel()
+	svc, err := New(Deps{}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.gateTimeout != 300*time.Millisecond {
+		t.Errorf("default gate timeout = %s, want 300ms", svc.gateTimeout)
 	}
 }
 

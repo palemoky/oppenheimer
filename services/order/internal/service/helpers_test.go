@@ -311,7 +311,8 @@ func newEnvWith(t *testing.T, opts envOptions) *env {
 			replicas = append(replicas, brokenDB(t))
 		}
 	}
-	rdb, prefix := testredis.New(t)
+	client, prefix := testredis.New(t)
+	rdb := patient(t, client)
 	// 测试用可控的时钟推进时间，占用存在了多久要跟着它走（线上按 Redis 的时钟）。
 	gate := stockgate.New(rdb, prefix, stockgate.WithRequestTime())
 	inv := newFakeInventory(gate)
@@ -785,9 +786,29 @@ func mustNew(t testing.TB, d Deps, cfg Config) *Service {
 	return svc
 }
 
-// newUnprobed 返回 New 的结果，从库保持初始的不健康状态。
+// testGateTimeout 是测试里闸门调用的时限。生产的 300 毫秒是真实时间，机器忙或者本机到 Redis 的端口转发
+// 停顿时，和时限无关的用例也会碰到它（claim hold: context deadline exceeded，接着熔断器打开）。
+// 验证时限本身的用例显式设 Config.GateTimeout = gateTimeout。
+const testGateTimeout = 10 * time.Second
+
+// testRedisTimeout 是测试的 Redis 客户端的读写超时。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接
+// 在第一次使用时才握手，握手停顿 1 秒就超时，而且 go-redis 不重试握手的超时。放长之后只是慢一点。
+const testRedisTimeout = 5 * time.Second
+
+// patient 返回和 rdb 共用连接池、读写超时放长到 testRedisTimeout 的客户端。
+func patient(t testing.TB, rdb redis.UniversalClient) redis.UniversalClient {
+	t.Helper()
+	c, ok := rdb.(*redis.Client)
+	if !ok {
+		t.Fatalf("test redis client is %T, want *redis.Client", rdb)
+	}
+	return c.WithTimeout(testRedisTimeout)
+}
+
+// newUnprobed 返回 New 的结果，从库保持初始的不健康状态。没有设闸门的时限时用 testGateTimeout。
 func newUnprobed(t testing.TB, d Deps, cfg Config) *Service {
 	t.Helper()
+	cfg.GateTimeout = cmp.Or(cfg.GateTimeout, testGateTimeout)
 	svc, err := New(d, cfg)
 	if err != nil {
 		t.Fatal(err)

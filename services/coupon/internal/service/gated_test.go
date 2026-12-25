@@ -82,10 +82,17 @@ type gatedEnv struct {
 
 func newGatedEnv(t *testing.T, backlog stockgate.BacklogLimit) *gatedEnv {
 	t.Helper()
-	rdb, prefix := testredis.New(t)
+	client, prefix := testredis.New(t)
+	single, ok := client.(*redis.Client)
+	if !ok {
+		t.Fatalf("test redis client is %T, want *redis.Client", client)
+	}
+	// 读写超时放长。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接在第一次使用时才握手，
+	// 本机到 Redis 的端口转发停顿 1 秒就报 i/o timeout，而且 go-redis 不重试握手的超时。
+	rdb := single.WithTimeout(5 * time.Second)
 	// WithRequestTime：占用的年龄按测试的时钟算，回收任务的宽限期才能用 setNow 走过去。
 	g := &gatedEnv{rdb: rdb, prefix: prefix, gate: stockgate.New(rdb, prefix, stockgate.WithRequestTime()), q: &queue{}}
-	g.env = newEnvWith(t, WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog}))
+	g.env = newEnvWith(t, WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog, Timeout: 10 * time.Second}))
 	return g
 }
 
@@ -661,7 +668,7 @@ func (g *gatedEnv) downService(t *testing.T, backlog stockgate.BacklogLimit) *Se
 	}
 	svc := New(st, gen, slog.New(slog.NewTextHandler(t.Output(), nil)),
 		WithClock(func() time.Time { return *g.now.Load() }),
-		WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog}))
+		WithGate(g.gate, g.q, GateConfig{Topic: eventx.TopicCouponClaims, Backlog: backlog, Timeout: 10 * time.Second}))
 	svc.txRetry.MaxAttempts = 1
 	return svc
 }
