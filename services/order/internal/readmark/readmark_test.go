@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/palemoky/oppenheimer/pkg/testredis"
 	"github.com/palemoky/oppenheimer/services/order/internal/readmark"
 	"github.com/palemoky/oppenheimer/services/order/internal/store"
@@ -13,9 +15,21 @@ import (
 
 const orderID = 4242
 
+// newRedis 是 testredis.New 加上放长的读写超时。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接
+// 在第一次使用时才握手，本机到 Redis 的端口转发停顿 1 秒就报 i/o timeout，而且 go-redis 不重试握手的超时。
+func newRedis(t *testing.T) (*redis.Client, string) {
+	t.Helper()
+	rdb, prefix := testredis.New(t)
+	c, ok := rdb.(*redis.Client)
+	if !ok {
+		t.Fatalf("test redis client is %T, want *redis.Client", rdb)
+	}
+	return c.WithTimeout(5 * time.Second), prefix
+}
+
 func TestPinExpires(t *testing.T) {
 	t.Parallel()
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	m := readmark.New(rdb, prefix)
 	// 时限是真实时间，由 Redis 计。原来是 50 毫秒：Pin 之后的那次 Get 只要晚到 50 毫秒标记就已经过期了，
 	// CI 上出现过（2026-12-19，PR #36 的 faults）。时限放长到 1 秒，过期那一头改成等到它过期为止。
@@ -44,7 +58,7 @@ func TestPinExpires(t *testing.T) {
 
 func TestStampOnlyMovesForward(t *testing.T) {
 	t.Parallel()
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	m := readmark.New(rdb, prefix)
 	stamp := func(at int64, gtid string) {
 		t.Helper()
@@ -78,7 +92,7 @@ func TestStampOnlyMovesForward(t *testing.T) {
 // 旧位置不覆盖，但会续期：较晚的那次写之后，标记应当至少再保留 ttl。
 func TestStampRenewsOnOlder(t *testing.T) {
 	t.Parallel()
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	m := readmark.New(rdb, prefix)
 	key := prefix + "order:rw:gtid:" + strconv.Itoa(orderID)
 	if err := m.Stamp(t.Context(), orderID, store.Position{GTID: "u:1-5", At: 200}, time.Second); err != nil {
@@ -94,7 +108,7 @@ func TestStampRenewsOnOlder(t *testing.T) {
 
 func TestGetReadsBothWithPrefix(t *testing.T) {
 	t.Parallel()
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	m := readmark.New(rdb, prefix)
 	if mk, err := m.Get(t.Context(), orderID); err != nil || mk != (readmark.Mark{}) {
 		t.Fatalf("Get on nothing = %+v, %v; want zero", mk, err)
@@ -129,7 +143,7 @@ func TestGetReadsBothWithPrefix(t *testing.T) {
 // 并发写入不同的位置，最后留下的是 At 最大的那个。
 func TestStampConcurrent(t *testing.T) {
 	t.Parallel()
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	m := readmark.New(rdb, prefix)
 	const n = 64
 	var wg sync.WaitGroup

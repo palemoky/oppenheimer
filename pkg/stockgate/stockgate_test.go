@@ -26,8 +26,20 @@ type env struct {
 	nextID atomic.Int64
 }
 
-func newEnv(t *testing.T) *env {
+// newRedis 是 testredis.New 加上放长的读写超时。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接
+// 在第一次使用时才握手，本机到 Redis 的端口转发停顿 1 秒就报 i/o timeout，而且 go-redis 不重试握手的超时。
+func newRedis(t *testing.T) (*redis.Client, string) {
+	t.Helper()
 	rdb, prefix := testredis.New(t)
+	c, ok := rdb.(*redis.Client)
+	if !ok {
+		t.Fatalf("test redis client is %T, want *redis.Client", rdb)
+	}
+	return c.WithTimeout(5 * time.Second), prefix
+}
+
+func newEnv(t *testing.T) *env {
+	rdb, prefix := newRedis(t)
 	e := &env{t: t, gate: stockgate.New(rdb, prefix, stockgate.WithRequestTime()), rdb: rdb, prefix: prefix}
 	e.nextID.Store(1000)
 	return e
@@ -412,7 +424,7 @@ func TestPointIdempotency(t *testing.T) {
 // 过了宽限期（这里用 50 毫秒），不管受理方和回收方的时钟是什么都列得出来。
 // 2026-12-01 的时钟偏移实验里，慢 90 秒的副本刚受理的占用被另一个副本的回收任务当成孤儿收走了。
 func TestHoldsOlderThanIgnoresCallerClocks(t *testing.T) {
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	gate := stockgate.New(rdb, prefix)
 	if _, err := gate.Load(t.Context(), 1, 10, 0); err != nil {
 		t.Fatal(err)
@@ -498,7 +510,7 @@ func TestLandingBehindMark(t *testing.T) {
 
 // 默认（不带 WithRequestTime）记号用的是 Redis 的时钟：调用方传一个差了一小时的 now 也不影响结果。
 func TestLandingBehindMarkIgnoresCallerClocks(t *testing.T) {
-	rdb, prefix := testredis.New(t)
+	rdb, prefix := newRedis(t)
 	gate := stockgate.New(rdb, prefix)
 	if err := gate.MarkLandingBehind(t.Context(), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)

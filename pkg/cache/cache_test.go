@@ -42,6 +42,17 @@ func newCache(t *testing.T, client redis.Cmdable, prefix string, mutate ...func(
 	return c
 }
 
+// patient 返回和 client 共用连接池、读写超时放长到 5 秒的客户端。默认的 1 秒正好等于丢包后的初始重传时间：
+// 连接在第一次使用时才握手，本机到 Redis 的端口转发停顿 1 秒就报 i/o timeout，而且 go-redis 不重试握手的超时。
+func patient(t *testing.T, client redis.UniversalClient) redis.UniversalClient {
+	t.Helper()
+	c, ok := client.(*redis.Client)
+	if !ok {
+		t.Fatalf("test redis client is %T, want *redis.Client", client)
+	}
+	return c.WithTimeout(5 * time.Second)
+}
+
 // warmPool 用 n 个并发的 PING 把连接池建满，直到有一轮全部成功而且都很快：
 // 慢的那一轮里超时的连接会被丢掉，池子还是不满。
 func warmPool(ctx context.Context, t *testing.T, client redis.Cmdable, n int) {
@@ -210,7 +221,9 @@ func TestConcurrentColdKeyLoadsOnceInProcess(t *testing.T) {
 	//   - 先把连接池建满。100 个请求同时落在一个新建的池子上会同时建几十条连接，本机经容器的端口转发时
 	//     偶尔有一条的握手被丢、1 秒后才重传（实测：新建的客户端上 100 个并发的首次 GET，约一成超过 150 毫秒，
 	//     集中在 1 秒；8 个并发时没有）。
-	//   - 读的时限放长，机器忙的时候不至于碰到默认的 200 毫秒。
+	//   - 读的时限放长，机器忙的时候不至于碰到默认的 200 毫秒。客户端自己的读超时（1 秒）也要一起放长：
+	//     两个时限取短的那个，只放长 ReadTimeout 的话，停顿满 1 秒的读仍然超时。
+	client = patient(t, client)
 	warmPool(ctx, t, client, 100)
 	c := newCache(t, client, prefix, func(cfg *Config) { cfg.ReadTimeout = 5 * time.Second })
 	l := &loader{res: Loaded[string]{Value: "v", Found: true, TTL: time.Minute}, delay: 100 * time.Millisecond}
@@ -235,13 +248,19 @@ func TestConcurrentColdKeyLoadsOnceInProcess(t *testing.T) {
 // 进程间：多个 Cache 实例模拟多个进程，只有一个回源并写入，其余等到结果。
 func TestConcurrentColdKeyLoadsOnceAcrossProcesses(t *testing.T) {
 	client, prefix := testredis.New(t)
+	client = patient(t, client)
 	ctx := testCtx(t)
 	l := &loader{res: Loaded[string]{Value: "v", Found: true, TTL: time.Minute}, delay: 60 * time.Millisecond}
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for range 8 {
-		c := newCache(t, client, prefix)
+		// 读超时、等待超过 WaitMax 的实例按设计自己回源（TestWaiterLoadsItselfAfterWaitMax），那时回源次数就不是 1。
+		// 这里验的是正常等到结果的情形，两个时限都放长（默认各 200 毫秒，机器忙时会碰到）。
+		c := newCache(t, client, prefix, func(cfg *Config) {
+			cfg.ReadTimeout = 5 * time.Second
+			cfg.WaitMax = 5 * time.Second
+		})
 		wg.Go(func() {
 			<-start
 			if v, found, err := c.Get(ctx, "hot", l.load); err != nil || !found || v != "v" {
