@@ -84,7 +84,7 @@
 
 **顺带查出来的**：告警 `IngressGateway5xxHigh` 和几份 runbook 里的查询把集群名写死成 `rule/0`，而 12-20 起平常的配置里它是 `rule/1`。这条告警从那天起什么都匹配不到，一直是瞎的。
 
-**改的**：`deploy/charts/service/templates/httproute.yaml` 里通往服务的那条规则固定排第一，404 规则排在后面（Gateway API 按最长前缀取，和先后无关）。开关 404 规则不再改集群名，告警里写死的 `rule/0` 也重新对上。渲染核对过两种情况，**还没有下发**。
+**改的**：`deploy/charts/service/templates/httproute.yaml` 里通往服务的那条规则固定排第一，404 规则排在后面（Gateway API 按最长前缀取，和先后无关）。开关 404 规则不再改集群名，告警里写死的 `rule/0` 也重新对上。渲染核对过两种情况。**2026-12-25 19:55 UTC 下发了**（主人同意的第一步，只动路由）：从 `post-10d-optimizations` 用集群上现有的镜像 `e50dbfc-p4` 跑 `services.sh deploy gateway`，事先比过 `helm get manifest` 和渲染结果，只差路由里两条规则的先后；脚本顺带应用的优先级、网格规则、访问控制事先 `kubectl diff` 过，没有差异。`helm upgrade` 用了 2 秒，没有滚动 Pod（两个副本还是 4 小时前的）。从操作端每秒一次经入口的请求，前后 240 秒全是 200；`/api/v1/rider/location` 仍然是 404；Prometheus 里 `rule/1` 的请求数停了，`rule/0` 接上，3 分钟里两个名字下都只有 2xx；告警表达式里的分母重新有数（每秒 2.6）。待命的那个 Envoy 在 `rule/0` 上没有走过流量，下一次 gateway 滚动时它那 40 秒的窗口还在。
 
 **下发这一次本身会换一次名字**（`rule/1` 变 `rule/0`）。只改路由、不滚动 Pod 时没有事（新集群里是两个健康的旧副本）；和换镜像放在同一次 `helm upgrade` 里就会再撞一次。做法：从操作端开着一个每秒一次、经入口的请求再部署，或者先单独下发路由、发几个请求、再换镜像。
 
