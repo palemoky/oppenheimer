@@ -292,7 +292,7 @@
 - [x] 给主人看的页面：`services/location/cmd/track-demo`（本机的小工具，不部署）。页面每 5 秒调真的用户接口；在地图上点一下，它替你找门店、下单、付款，并扮演一名骑手上线、接单、到店、送达、下线。`/api/` 只转发配送进展和附近的门店两个只读接口。Leaflet 的文件挪到了 `internal/leaflet`，运维地图和它共用。
 - [x] 本机在浏览器里看一遍（2026-12-25 16:17 到 16:23 UTC，`make up`、`location-seed -merchants 2 -stores 2000 -riders 2000`、`make run`、`track-demo`）：走了三单。看到的：付款前 404“还没有派单”、`offered` 不给骑手、接单后骑手的点每次轮询往前挪并留下轨迹、送达后点消失；第三单骑到一半把 location 的开关 `rider_location` 关掉，页面上状态还是“骑手正在送”、骑手的点变淡、提示这一次没有给位置，开关恢复后位置回来，这一单照常送达。`make e2e` 通过（37.9 秒）。
 - [x] 全仓库的 `make lint test`（2026-12-25 约 16:35 UTC）：17 个模块 lint 都是 0 个问题，测试全部通过。`make test-faults` 没有跑。
-- [ ] 提交、开 PR（等主人说）。
+- [x] 提交、开 PR：主人 2026-12-25 说可以。提交 `bd5467e`，PR [#64](https://github.com/palemoky/oppenheimer/pull/64)（对 `main`；分支建在 #63 上，#63 合并之前这个 PR 的差异里带着它的提交）。
 - [x] 看板：`deploy/cluster/monitoring/dashboards/location.json` 的“派单”一行加了“用户查进展时骑手的位置（按结果）”（同一行的两块从 12 格改成 8 格）。**没有下发到集群，表达式也没有在集群的 Prometheus 上跑过**：这一版没有部署，集群上还没有这个指标；指标名是照同一个文件里别的计数器的写法（`dispatch_track_locations_total`）写的。部署之后跑 `scripts/cluster/monitoring.sh dashboards` 并核对有数据。
 
 **第二步：SSE**（第一步合并之后；动工前补设计：连接在哪一层、多副本怎么扇出、断线重连、入口和边车的超时）

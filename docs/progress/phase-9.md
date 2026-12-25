@@ -4,6 +4,17 @@
 
 ## 按时间的断点
 
+### 2026-12-25 约 15:50 UTC 写的（在集群上配着 1.2 万名骑手的上报压测看了运维地图，量了耗时，都恢复了）
+
+**写于 2026-12-25 约 15:50 UTC。**主人对“在集群上跑一次 1.2 万名骑手、10 分钟的上报压测来看地图”的五步说了“可以”，做完了。过程和数字在[阶段 10 计划](plan/phase-10-lbs.md)“10c”的最后一项，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（地图怎么做的、PR、location 上集群）。
+
+- **运维看的骑手地图（10c）除了可选项都做完了**：location 管理端口（8087）上的 `/ops/map`，不经过入口。代码在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（对 `main`，**没有合并**），**代码的那次 CI 43 项全部通过**（`9cf5242`；之后只多了文档提交）；location 的镜像 `1fea6bc-p4` 12-25 14:14 UTC 起在集群上。
+- **在集群上配着真实的上报看过了（15:29 到 15:39 UTC）**：`RIDERS=12000 ORDER_RATE=0 DURATION=10m`，三个城市合起来正好 12000 人在图上，全城是格子计数，放大后是逐个的点。`redis-geo` 上 `ZCOUNT` 0.68 微秒一条，带 1700 个成员的 `ZMSCORE` 0.30 毫秒一条，地图的命令占 `redis-geo` 命令时间的 0.3%，不用加缓存。上报 144 万次，p99 10.6 毫秒；**失败 90 次，全在开头第一秒、地图还没开的时候，原因没有查**（gateway 刚滚动完 35 秒）。gateway 的两次滚动这次都没有探到 503（12-20 的两次各有约 41 秒），也没有查为什么。
+- **都恢复了**：gateway 回到平常的配置（清单和压测前逐字相同，骑手的路由经入口是 404），`port-forward` 关了，本机 `make up-core` 起着，本机的演示收拾干净了，集群的位置索引是空的，派单的不变量成立。
+- **这次的文档改动提交并推到 PR #63 上了**（`9e81414`，主人说的“可以”）：ADR-0085 的“后果”和状态、阶段 10 计划“10c”、本文件、`progress/phase-9.md`。只改了文档，没有跑 `make lint test`；推送后的 CI 派给子 Agent 盯了，写这一条时还没有结果。
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在 12-23 的压测里响过一段，没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响，没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。骑手场景的数据文件只在 `~/oppenheimer-k6/data/rider-cluster.json`，仓库的 `tmp/k6data/` 里没有了，跑的时候带 `DATA_FILE=`。
+
 ### 2026-12-25 约 13:50 UTC 写的（运维看的骑手地图做完、开 PR #63、location 上集群；集群上还没有看到骑手）
 
 **写于 2026-12-25 约 13:50 UTC。**主人问“可以用 OpenStreetMap 显示骑手位置吗”，在运维看的全局图和用户看的订单追踪里选了“先做运维的全局”。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10c”，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（阶段 11 搁置、宿主机关机修网卡和 12-25 开机恢复的经过）。

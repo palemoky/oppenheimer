@@ -13,27 +13,28 @@
 
 | | |
 |---|---|
-| 阶段 | **阶段 8（优惠券）、9（风控）都做完了。阶段 11（Rust 优化）12-23 查了选目标的依据之后主人定了先不做**（[ADR-0084](adr/0084-rust-targets-and-comparison.md)，状态是搁置；没有写 Rust 代码）。**12-25 给阶段 10 加了“10c：运维看的骑手地图”（[ADR-0085](adr/0085-ops-rider-map.md)），做完了：代码在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（CI 全过，没有合并），location `1fea6bc-p4` 在集群上，15:29 UTC 起配着 1.2 万名骑手的上报压测看过。**下一个阶段没有定。**宿主机 12-23 关机修无线网卡，12-25 11:57 UTC 修完开机，升级了包并重启（12:21 UTC），12:29 UTC 八个业务服务和探针恢复了，`recon-daily` 差异 0**（照 [planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”，见“上次做到哪”） |
-| 分支 | `phase-10c-rider-map`（从 `phase-11-rust-targets` 的 `414cd69` 起，带着它的三个文档提交），PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 对 `main`，没有合并。提交时只 add 自己的文件 |
+| 阶段 | **阶段 8（优惠券）、9（风控）都做完了。阶段 11（Rust 优化）12-23 查了选目标的依据之后主人定了先不做**（[ADR-0084](adr/0084-rust-targets-and-comparison.md)，状态是搁置；没有写 Rust 代码）。**12-25 给阶段 10 加了“10c：运维看的骑手地图”（[ADR-0085](adr/0085-ops-rider-map.md)，PR [#63](https://github.com/palemoky/oppenheimer/pull/63) CI 全过、没有合并，location `1fea6bc-p4` 在集群上，配着压测看过）和“10d：用户看骑手在哪”（[ADR-0086](adr/0086-user-rider-tracking.md)，第一步轮询在 PR [#64](https://github.com/palemoky/oppenheimer/pull/64)、本机验证过、没有上集群，第二步 SSE 没有开始）。**下一个阶段没有定。**宿主机 12-23 关机修无线网卡，12-25 11:57 UTC 修完开机，升级了包并重启（12:21 UTC），12:29 UTC 八个业务服务和探针恢复了，`recon-daily` 差异 0**（照 [planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”，见“上次做到哪”） |
+| 分支 | `phase-10d-rider-tracking`（PR [#64](https://github.com/palemoky/oppenheimer/pull/64)，对 `main`，没有合并），从 `phase-10c-rider-map` 的 `af3066b` 起；后者是 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（对 `main`，没有合并，带着 `phase-11-rust-targets` 的三个文档提交）。提交时只 add 自己的文件 |
 | 做完的 | 阶段 6：评测体系、R1 到 R3、三组工具、检索、`podstat`、留出集、线上换成最终配置、MCP server |
 | 没做的 | 清扫任务的创建超时不看“落库跟不上”，恢复时会和消费者抢（12-23 的实验里抢走一张），没有改，等主人定。`chaos.sh`、`fault.sh`、`bench.sh` 改完没有在集群上跑过。阶段 9 留下的：两条事件喂的规则还在观察。阶段 6 的可选项见“下一步”第 6 条 |
 | 并行线 | **6c 的处置审批对比实验（手写状态机对 Temporal）2026-12-22 做完，[PR #58](https://github.com/palemoky/oppenheimer/pull/58) 12-22 15:11 UTC 合并了**（另一个会话做的；检出 `.claude/worktrees/phase-6c-approval` 还在）。结论是 ADR-0081（真做的时候用手写的状态机，不引入 Temporal），做法和数字在[设计 6c 处置审批](design/6c-remediation-approval.md)。`go.work` 多了模块 `experiments/remediation`，三份 Dockerfile 各加了一行。为它起的 `mysql-test` 和 `temporal` 两个容器已经停了。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用，连 Redis 超时的偶发失败先重跑；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-25 约 15:50 UTC。**主人对“在集群上跑一次 1.2 万名骑手、10 分钟的上报压测来看地图”的五步说了“可以”，做完了。过程和数字在[阶段 10 计划](plan/phase-10-lbs.md)“10c”的最后一项，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（地图怎么做的、PR、location 上集群）。
+**写于 2026-12-25 约 16:30 UTC。**主人看过集群上的运维地图之后问“现在能做用户看骑手在哪吧”，更新的方式选了“先轮询，再加 SSE”。这次做的是第一步。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10d”，取舍在 [ADR-0086](adr/0086-user-rider-tracking.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（集群上配着压测看运维地图的经过和数字）。
 
-- **运维看的骑手地图（10c）除了可选项都做完了**：location 管理端口（8087）上的 `/ops/map`，不经过入口。代码在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（对 `main`，**没有合并**），**代码的那次 CI 43 项全部通过**（`9cf5242`；之后只多了文档提交）；location 的镜像 `1fea6bc-p4` 12-25 14:14 UTC 起在集群上。
-- **在集群上配着真实的上报看过了（15:29 到 15:39 UTC）**：`RIDERS=12000 ORDER_RATE=0 DURATION=10m`，三个城市合起来正好 12000 人在图上，全城是格子计数，放大后是逐个的点。`redis-geo` 上 `ZCOUNT` 0.68 微秒一条，带 1700 个成员的 `ZMSCORE` 0.30 毫秒一条，地图的命令占 `redis-geo` 命令时间的 0.3%，不用加缓存。上报 144 万次，p99 10.6 毫秒；**失败 90 次，全在开头第一秒、地图还没开的时候，原因没有查**（gateway 刚滚动完 35 秒）。gateway 的两次滚动这次都没有探到 503（12-20 的两次各有约 41 秒），也没有查为什么。
-- **都恢复了**：gateway 回到平常的配置（清单和压测前逐字相同，骑手的路由经入口是 404），`port-forward` 关了，本机 `make up-core` 起着，本机的演示收拾干净了，集群的位置索引是空的，派单的不变量成立。
-- **这次的文档改动提交并推到 PR #63 上了**（`9e81414`，主人说的“可以”）：ADR-0085 的“后果”和状态、阶段 10 计划“10c”、本文件、`progress/phase-9.md`。只改了文档，没有跑 `make lint test`；推送后的 CI 派给子 Agent 盯了，写这一条时还没有结果。
+- **第一步（轮询）写完了，提交 `bd5467e`，PR [#64](https://github.com/palemoky/oppenheimer/pull/64)（对 `main`，没有合并；分支 `phase-10d-rider-tracking` 从 `phase-10c-rider-map` 的 `af3066b` 起，#63 合并之前差异里带着它的提交）。CI 的结果写这一条时还没有出来，接手时先 `gh pr checks 64`。**内容：`GET /api/v1/orders/{order_id}/delivery` 多了 `store_position`、`destination`，状态是 `accepted` 时多 `rider_location`（位置和上报时间）。没有加路由。归属的判断没变（不是下单人的答 404，而且不读位置索引）；位置索引降级或者骑手 30 秒没上报时照常 200、不带位置。location 里：位置索引多 `Locate`（一个事务里 `GEOPOS` 加 `ZSCORE`），`service.Riders.Locate` 参与熔断，指标 `dispatch.track.locations`。**改了 10b“用户的接口里没有坐标”的约定**；日志里仍然没有坐标。
+- **给主人看的演示**：`services/location/cmd/track-demo`（本机的小工具，不部署）。在地图上点一下就下一单，它扮演骑手，页面每 5 秒调真的用户接口。Leaflet 的文件挪到了 `services/location/internal/leaflet`，运维地图和它共用。
+- **验证过的**：location、gateway、`test/e2e`、`api` 四个模块的 `make lint` 0 个问题；location、gateway 的 `make test` 通过；`make e2e` 通过；本机在浏览器里走了三单，包括骑到一半关掉开关 `rider_location` 再恢复（计划“10d”里有看到了什么）。全仓库的 `make lint test` 通过（17 个模块 lint 0 个问题）。**`make test-faults` 没有跑；集群上没有部署这一版；看板上新加的那一块没有下发，表达式没有在集群上核对过。**
+- **本机现在起着的（主会话起的）**：compose 全套（`make up`）、九个服务（`make run`，后台任务，日志在 `tmp/logs/`）、演示程序（`http://192.168.50.19:8097/`，进程号在 `/private/tmp/claude-501/s/456700783217/scratchpad/run/track-demo.pid`）。本机 `location_db` 灌了 2000 家门店、2000 名骑手（商家 1、2；之前是空的）。**发压之前先停这三样再 `make down`。**
+- PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（10c，运维地图）CI 全过，没有合并；10d 的分支建在它上面。
 
 - 知道的小毛病：`RiskBlockedTrailLost` 在 12-23 的压测里响过一段，没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响，没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。骑手场景的数据文件只在 `~/oppenheimer-k6/data/rider-cluster.json`，仓库的 `tmp/k6data/` 里没有了，跑的时候带 `DATA_FILE=`。
 
 ## 等主人定的
 
-1. **PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 合不合并**（CI 全过；它带着 `phase-11-rust-targets` 的三个文档提交，合并后那个分支可以删）。
-2. 用户看的订单追踪做不做（要另写 ADR：对外接口、订单归属、推送方式）；地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个（`docs/ROADMAP.md`）。
+1. **PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（10c）和 [#64](https://github.com/palemoky/oppenheimer/pull/64)（10d 第一步）合不合并**（建议先合 #63，#64 的差异就只剩 10d 的改动）。
+2. **10d 第一步要不要上集群**（location 和 gateway 都要换镜像；gateway 的滚动前两次各有约 41 秒 503）。第二步 SSE 什么时候做（动工前先补设计）。地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个（`docs/ROADMAP.md`）。
 3. **清扫任务的创建超时要不要也看“落库跟不上”的记号**：建议不急着改。只影响断库那一刻正好做到一半的订单（每条 lane 最多一张），用户看到明确的失败。要改的话是 order 的 `Sweeper` 里加一次和回收任务一样的检查，涉及订单状态，由主会话写。
 4. 两条事件喂的规则什么时候从观察改成生效：建议不变，先观察几天。
 5. `chaos.sh`、`bench.sh` 在集群上跑一遍确认资源放得下；bench 的 1b 要不要关掉风控那一跳。都不急。
@@ -41,7 +42,7 @@
 
 主人已经定了的：
 
-- 12-25：“先做运维的全局”（骑手地图，ADR-0085）；对“另开分支提交并开 PR、重新构建 location 的镜像部署到集群”说了“可以”，都做了；对“跑一次 1.2 万名骑手、10 分钟的上报压测在集群上看地图”的五步说了“可以”，做了。同一天另一个会话里：升级宿主机的包并重启、把八个服务和探针起回来（经过在 [progress/phase-9.md](progress/phase-9.md) 最上面那条断点里）。
+- 12-25：“先做运维的全局”（骑手地图，ADR-0085）；对“另开分支提交并开 PR、重新构建 location 的镜像部署到集群”说了“可以”，都做了；对“跑一次 1.2 万名骑手、10 分钟的上报压测在集群上看地图”的五步说了“可以”，做了；问“现在能做用户看骑手在哪吧”，更新的方式选了“先轮询，再加 SSE”（ADR-0086），第一步写完了，主人说可以提交、开 PR（#64）。同一天另一个会话里：升级宿主机的包并重启、把八个服务和探针起回来（经过在 [progress/phase-9.md](progress/phase-9.md) 最上面那条断点里）。
 - 12-23（第五次）：“接下来可以做下 Rust 优化”；对“不用长期分支、两种实现都留在 `main` 上用开关对比”说了“可以”；PR #62 主人自己合并了。看了 ADR-0084 之后：“看起来阶段 11 收益不大，先不用做了”。
 - 12-23（第四次）：“可以合并 PR61，故障实验可以做”。都做了。
 - 12-23（第三次）：“都按建议”（合并 PR #60；order 上集群；改两个工作节点的 kubelet、重启 `k3s-agent`、滚动重启三组 MySQL；再做一次断库实验）。都做了。
@@ -55,7 +56,7 @@
 
 ## 下一步
 
-1. **先 `gh pr checks 63` 确认文档提交的 CI，再看“等主人定的”第 1、2 条。**阶段 11 搁置了，要做时从 ADR-0084 接着来。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；两个工作节点按内存 requests 是 92%、94%。coupon 上集群：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all coupon`，`services.sh render coupon` 和 `helm get manifest` 比过再 `deploy coupon`。
+1. **10d 第一步：先 `gh pr checks 64` 确认 CI，再看“等主人定的”第 1、2 条。**上集群之后要补的：`scripts/cluster/monitoring.sh dashboards` 下发看板、核对新的那一块有数据。阶段 11 搁置了，要做时从 ADR-0084 接着来。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；两个工作节点按内存 requests 是 92%、94%。coupon 上集群：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all coupon`，`services.sh render coupon` 和 `helm get manifest` 比过再 `deploy coupon`。
 2. 以后再做压测或故障实验：风控的准备和收尾在[计划文件](plan/phase-9-risk.md)“压测的收尾”和“故障实验”两处，领券的在阶段 8 计划“阶段 8 留下的三个问题”的“三轮共用的”；脚本在 `tmp/9b-faults/`、`tmp/p8-left/`（不入库）；`wait-quiet`、`recon` 带 `LOADTEST_IMAGE_TAG=848a1ad-r9`。**领券的压测现在带着风控那一跳，和 12-21 之前的数不能直接比。故障注入要主人在当次会话里明说同意**，上一个会话记在这里的同意不算。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 集群上的 e2e：`make cluster-e2e`（约 6 分钟，另加构建十个镜像约 6 分钟；会停订单从库的应用线程，不要和对账同时跑）。加一个服务时要改的：`scripts/cluster/e2e.sh` 的镜像清单、`e2e.Dockerfile`、`test-job.yaml` 的变量、需要基线数据的加进 `seed-job.yaml`。
@@ -66,7 +67,7 @@
 
 **节点、coupon 和 gateway 的镜像和配置、两个对账 CronJob、在响的告警、故障对象、闸门的 Redis 是 2026-12-23 02:40 UTC 看的；其余服务的镜像和副本数是 12-22 16:20 UTC 看的（order 除外，见下）；风控的配置是 12-22 12:00 UTC 看的；coupon 的开关是 12-21 07:10 UTC 看的；券的三个库的结构是 12-20 18:20 UTC 看的；`mysql-main` 的盘是 12-20 16:50 UTC 看的；payment、order 的 Pod、另两个库的迁移是 12-20 05:36 UTC 看的；其余 Pod、故障对象是 12-19 05:00 UTC 看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
 
-- **宿主机 12-23 03:55 UTC 关机修无线网卡，关机前八个业务服务和探针都缩到了 0；12-24 02:37 到 04:47 UTC 开过一次机，没有动集群；12-25 11:57 UTC 起开着，12:21 UTC 升级包之后又重启了一次，约 12:26 UTC 核对过节点、中间件、主从、cdc 都正常；12:29 UTC 八个服务回到 2 个副本、探针起了，12:43 UTC 在响的是 `MySQLBackupStale`（三个，等 19:00 UTC 的备份）、`ReconNotRunning`（12:43 手工的 `recon-daily` 刚跑完，没有再看它消没消）、`NodeRebooted`（三个）和 Watchdog（见“上次做到哪”）。下面各条除了副本数，写的是 12-23 关机之前的样子，没有逐条重新核对。**三个节点 Ready，`Kafka` 资源 Ready。压测停着（12-25 15:39 UTC 跑完一次 10 分钟的骑手上报，gateway 15:40 UTC 恢复平常的配置，release 的 revision 是 101；15:42 UTC 在响的是 `MySQLBackupStale` 三个和 Watchdog），本机 compose 的核心容器起着（`make up-core`）。没有进行中的故障实验，没有 `NetworkChaos`，`oppenheimer` 上没有 Chaos Mesh 的注解，命名空间 `oppenheimer-e2e` 删了，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
+- **宿主机 12-23 03:55 UTC 关机修无线网卡，关机前八个业务服务和探针都缩到了 0；12-24 02:37 到 04:47 UTC 开过一次机，没有动集群；12-25 11:57 UTC 起开着，12:21 UTC 升级包之后又重启了一次，约 12:26 UTC 核对过节点、中间件、主从、cdc 都正常；12:29 UTC 八个服务回到 2 个副本、探针起了，12:43 UTC 在响的是 `MySQLBackupStale`（三个，等 19:00 UTC 的备份）、`ReconNotRunning`（12:43 手工的 `recon-daily` 刚跑完，没有再看它消没消）、`NodeRebooted`（三个）和 Watchdog（见“上次做到哪”）。下面各条除了副本数，写的是 12-23 关机之前的样子，没有逐条重新核对。**三个节点 Ready，`Kafka` 资源 Ready。压测停着（12-25 15:39 UTC 跑完一次 10 分钟的骑手上报，gateway 15:40 UTC 恢复平常的配置，release 的 revision 是 101；15:42 UTC 在响的是 `MySQLBackupStale` 三个和 Watchdog），本机起着 compose 全套、九个服务和 10d 的演示程序（见“上次做到哪”）。没有进行中的故障实验，没有 `NetworkChaos`，`oppenheimer` 上没有 Chaos Mesh 的注解，命名空间 `oppenheimer-e2e` 删了，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
 - **在响的告警**（12-23 02:40 UTC）：下单可用性的中速、慢速燃烧和支付可用性的中速燃烧（order 的断库实验烧掉的，会自己消）和 Watchdog。gateway 是平常的配置（按地址的限流开着），gateway、order 的 KEDA 没有暂停。告警规则和看板 12-20 09:23 UTC 下发过，带 coupon 的 `CouponExpireStalled`、`CouponExpireFailing` 和看板上过期、提醒的三个面板；**12-22 约 12:38 UTC 又下发了一次，多 `RiskUnavailableFast`（PR #57）**。
 - **风控（12-22 12:00 UTC 看的）**：risk `e50dbfc-p4` 两个副本，**CPU requests 300m 加边车 100m（12-22 12:48 UTC 部署，清单在 `main` 上，PR #57；退回：`risk.yaml` 改回 100m、去掉 `istio.proxy` 再 `services.sh deploy risk`）**，**gateway 到 risk 的 `maxEjectionPercent` 是 50（12-22 10:50 UTC 下发，清单在 `main` 上，PR #55；退回：改回 100 再 `services.sh deploy gateway`）**，gateway 也换成了 `e50dbfc-p4`（带 `RISK_ADDR: risk:9089`；**退回**：values 里删掉这一行再部署，或者关 gateway 的开关 `risk`）。`mysql-main` 多 `risk_db`（规则集第 1 版是默认的那份；留痕里有部署时验证留下的几百行，用户 88000201、88000202）；命名空间 `redis` 多 `redis-risk`（单实例，在 `k3s-server`，不持久化）；网格里多 risk 的路由、并发上限和访问控制 `risk-callers`；Secret `risk-verify`（验证凭证的密钥，脚本生成的，轮换见 `docs/runbooks/risk-rules.md`）。消费组 `risk.decisions`、`risk.features`。看板 `Oppenheimer / risk 风控`。发布规则集、回放用 `scripts/cluster/risk.sh`。12-22 压测留下的：SKU 14457 到 14487（商家 7）、SKU 14488 到 14518、约 67 万笔订单、券的模板 15 和批次 49（总量 50 万，领了约 4.9 万张）、留痕里攻击号段 9000000000 起的记录；`redis-risk` 35 MiB；仓库里多一个 chaos 镜像 `848a1ad-r9`（带着没提交的 Dockerfile 修复构建的）。
 - **节点和 MySQL**（12-23）：两个工作节点的 kubelet 放行 `net.ipv4.tcp_retries2`（`configz` 里 `allowedUnsafeSysctls` 三项）；三组 MySQL 六个实例 01:37 到 01:40 UTC 重启过，`tcp_retries2=6`，主库都是序号 0。回退：chart 的 `tcpRetries2` 设成 `null` 再 `middleware.sh mysql`。
