@@ -15,7 +15,7 @@
 | | |
 |---|---|
 | 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。**12-26 做了两件，都只在仓库里、没有上集群**：按收益排的一轮优化（见“上次做到哪”），和 10d 的第二步 SSE（[ADR-0087](adr/0087-delivery-stream-sse.md)）。10d 第一步（轮询，[ADR-0086](adr/0086-user-rider-tracking.md)）也还没有上集群。**下一个阶段没有定** |
-| 分支 | 两个叠着的 PR，都没有合并：[#65](https://github.com/palemoky/oppenheimer/pull/65) `post-10d-optimizations`（优化，9 个提交，base 是 `main` 的 `15e1663`）；[#66](https://github.com/palemoky/oppenheimer/pull/66) `phase-10d-sse`（SSE 和这份文档，base 是 #65 的分支，**#65 合并之后要把它的 base 改成 `main`**）。本地还有一个 `backup-all-20261226`（拆分之前的样子，内容和 `phase-10d-sse` 相同，可以删）。两个 PR 第一次推送的 CI 全部通过（2026-12-25 约 20:10 UTC）。 提交时只 add 自己的文件 |
+| 分支 | 两个叠着的 PR，都没有合并：[#65](https://github.com/palemoky/oppenheimer/pull/65) `post-10d-optimizations`（优化，9 个提交，base 是 `main` 的 `15e1663`）；[#66](https://github.com/palemoky/oppenheimer/pull/66) `phase-10d-sse`（SSE 和这份文档，base 是 #65 的分支，**#65 合并之后要把它的 base 改成 `main`**）。本地还有一个 `backup-all-20261226`（拆分之前的样子，内容和 `phase-10d-sse` 相同，可以删）。两个 PR 第一次推送的 CI 全部通过（2026-12-25 约 20:05 UTC）。 提交时只 add 自己的文件 |
 | 没上集群的 | ① chart 的 `route.streams`（“规则挪到第一条”12-25 19:55 UTC 上了，见“集群现在”）；② 告警 `CouponClaimUnavailable` 和 coupon 的原因码；③ risk 的 `sent_late`；④ order 清扫任务看“落库跟不上”；⑤ location 的 `TrackDispatches` 和 10d 第一步；⑥ gateway 的 SSE。每一样上集群都要主人单独同意 |
 | 并行线 | `.claude/worktrees/phase-6c-approval`（另一个会话的检出，PR #58 早已合并）还在，没有动。本机 8097 上的 `track-demo` 是另一个会话起的旧二进制，没有动。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
@@ -59,7 +59,7 @@
 
 **这次会话对集群只做了一件：2026-12-25 19:55 UTC 把 gateway 路由里通往服务的规则挪到第一条（主人同意的；没有滚动 Pod，经入口每秒一次的请求 240 秒全是 200，记录在 [ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的第二个补充）。其余是只读的。明细在 [infra/cluster-state.md](infra/cluster-state.md)，各条是不同时候核对的，动集群之前先读。**
 
-- 2026-12-25 19:56 UTC 看的：三个节点 Ready；入口上通往 gateway 的集群名是 `httproute/oppenheimer/gateway/rule/0`，`IngressGateway5xxHigh` 的查询重新对得上；在响的告警是 Watchdog 和 `MySQLBackupStale`（主库的备份，关机那两天漏的，排在 20:00 UTC 跑）。
+- 2026-12-25 19:56 UTC 看的：三个节点 Ready；入口上通往 gateway 的集群名是 `httproute/oppenheimer/gateway/rule/0`，`IngressGateway5xxHigh` 的查询重新对得上；在响的告警只有 Watchdog（20:07 UTC 看的；`MySQLBackupStale` 是关机那两天漏的备份，当晚三个备份任务都成功之后消了）。
 - 镜像（同一时刻看的）：order `3dd027c-p4`，coupon `203bb57-p4`，gateway `e50dbfc-p4`（**不是以前记的 `27a2035-p4`**，12-25 上一个会话配着 10c 的压测换的），payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`，risk `e50dbfc-p4`，location `1fea6bc-p4`。
 - 仓库比集群新的地方见“当前状态”的“没上集群的”。集群上的告警规则是 12-22 下发的那一版。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。
