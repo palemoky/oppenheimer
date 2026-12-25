@@ -30,7 +30,14 @@ const (
 	// 上报是每秒上万次的路径，Redis 挂住的时候不能让每个请求等满客户端的读超时（1 秒）：熔断器要数到连续几次失败
 	// 才打开，在那之前在途的请求会堆到几千个。正常时一次脚本是亚毫秒的，200 毫秒已经是出了问题。
 	DefaultRiderTimeout = 200 * time.Millisecond
+
+	// DefaultViewTimeout 是运维地图读一次位置索引的时限（View、Extent）。它不在请求的路径上，
+	// 一次要数几百个格子，给得比 DefaultRiderTimeout 宽；等于 Redis 客户端的读超时。
+	DefaultViewTimeout = time.Second
 )
+
+// ErrUnknownCity 表示运维地图问的城市不在已知的城市里。
+var ErrUnknownCity = errors.New("city is not known")
 
 // RiderIndex 是骑手的位置索引，由 rider.Index 实现。
 type RiderIndex interface {
@@ -41,6 +48,8 @@ type RiderIndex interface {
 	SetBusy(ctx context.Context, cityID int32, riderID int64, atMs int64) error
 	ClearBusy(ctx context.Context, cityID int32, riderID int64) error
 	ReconcileBusy(ctx context.Context, cityID int32, busy []int64, nowMs, graceCutoffMs int64) (added, removed int, err error)
+	View(ctx context.Context, cityID int32, box geo.Box, maxCells, maxPoints int) (rider.View, error)
+	Extent(ctx context.Context, cityID int32) (geo.Box, bool, error)
 }
 
 // Riders 把位置索引包上降级的三样东西：人工开关、熔断器、每次调用的时限。
@@ -207,6 +216,49 @@ func (r *Riders) ReconcileBusy(ctx context.Context, cityID int32, busy []int64, 
 		return err
 	})
 	return added, removed, err
+}
+
+// 下面两个方法是给运维地图用的（internal/opsmap，ADR-0085）。
+
+// peek 执行一次给人看的只读操作。它看开关和熔断器，但不参与熔断：
+//
+//   - 开关关着或者熔断器不是闭合的时候不碰 Redis：Redis 坏着的时候，一个每几秒刷新一次的页面不该去添乱。
+//     半开的时候也不碰，那一个探测的名额留给真正的请求。
+//   - 成败不报给熔断器。地图一次要数几百个格子，比一次上报慢得多；它超时了说明的是“这个查询重”，
+//     不是“Redis 坏了”。报上去的话，开着地图拖几下就可能把熔断器拖开，上报和派单跟着全部降级。
+//
+// 所以它不走 do。
+func (r *Riders) peek(ctx context.Context, cityID int32, fn func(ctx context.Context) error) error {
+	if !r.cities[cityID] {
+		return fmt.Errorf("%w: %d", ErrUnknownCity, cityID)
+	}
+	if r.off.Off() || r.breaker.State() != breaker.Closed {
+		return errDegraded
+	}
+	ctx, cancel := context.WithTimeout(ctx, DefaultViewTimeout)
+	defer cancel()
+	return fn(ctx)
+}
+
+// View 返回一个城市在矩形里的骑手，见 rider.Index.View。降级时返回的错误用 ErrDegraded 判断。
+func (r *Riders) View(ctx context.Context, cityID int32, box geo.Box, maxCells, maxPoints int) (rider.View, error) {
+	var v rider.View
+	err := r.peek(ctx, cityID, func(ctx context.Context) error {
+		var err error
+		v, err = r.index.View(ctx, cityID, box, maxCells, maxPoints)
+		return err
+	})
+	return v, err
+}
+
+// Extent 返回包住一个城市全部骑手的矩形，见 rider.Index.Extent。
+func (r *Riders) Extent(ctx context.Context, cityID int32) (box geo.Box, ok bool, err error) {
+	err = r.peek(ctx, cityID, func(ctx context.Context) error {
+		var err error
+		box, ok, err = r.index.Extent(ctx, cityID)
+		return err
+	})
+	return box, ok, err
 }
 
 // SweepLoop 返回定时清理过期骑手的后台任务。每个实例各跑一个（见 rider.Index.Sweep）。

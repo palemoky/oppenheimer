@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>骑手地图 · location</title>
+<link rel="stylesheet" href="/ops/map/static/leaflet.css">
+<style>
+  :root {
+    --surface: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --hairline: #e7e7e7;
+    --idle: #257de0;      /* 空闲的骑手 */
+    --busy: #f47230;      /* 有单的骑手 */
+    --critical: #dc3c3d;
+  }
+  html, body { height: 100%; margin: 0; }
+  body { font: 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text-primary); }
+  #map { position: absolute; inset: 0; background: #f9f9f9; }
+  #panel {
+    position: absolute; top: 12px; right: 12px; z-index: 1000; width: 248px; box-sizing: border-box;
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; padding: 12px 14px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .12);
+  }
+  #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .row label { color: var(--text-secondary); flex: 0 0 auto; }
+  .row select { flex: 1 1 auto; min-width: 0; font: inherit; padding: 2px 4px; }
+  #total { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; margin-top: 10px; }
+  #what, #note, #when { color: var(--text-secondary); }
+  #when { font-variant-numeric: tabular-nums; }
+  #error { color: var(--critical); margin-top: 6px; display: none; }
+  #legend { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  .keys { display: flex; justify-content: space-between; }
+  .keys span { font-variant-numeric: tabular-nums; }
+  #ramp { height: 10px; border-radius: 2px; margin: 4px 0 2px; }
+  .ends { display: flex; justify-content: space-between; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .cell-count {
+    background: none; border: 0; box-shadow: none; padding: 0; color: var(--text-primary);
+    font: 600 11px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
+  }
+  .cell-count::before { display: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <h1>骑手地图</h1>
+  <div class="row"><label for="city">城市</label><select id="city"></select></div>
+  <div class="row"><label for="every">刷新</label>
+    <select id="every">
+      <option value="2000">每 2 秒</option>
+      <option value="5000" selected>每 5 秒</option>
+      <option value="0">不自动刷新</option>
+    </select>
+  </div>
+  <div id="total">–</div>
+  <div id="what"></div>
+  <div id="note"></div>
+  <div id="when"></div>
+  <div id="error"></div>
+  <div id="legend"></div>
+</div>
+<script src="/ops/map/static/leaflet.js"></script>
+<script>
+'use strict';
+// 蓝色的单色阶，由浅到深，格子里的骑手越多越深。
+const RAMP = ['#cce3fd', '#b6d5f8', '#9dc8f7', '#84b9f3', '#6aabf1', '#519ced', '#338ced',
+              '#257de0', '#2370cd', '#1b64be', '#1757ac', '#0f4a96', '#0e3d7e'];
+const IDLE = '#257de0', BUSY = '#f47230';
+// Redis GEO 存不了更靠近两极的坐标，地图也不用画到那里。
+const MAX_LAT = 85.05112878;
+
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat('zh-CN');
+
+const map = L.map('map', {
+  preferCanvas: true, minZoom: 2, maxBounds: [[-MAX_LAT, -180], [MAX_LAT, 180]], maxBoundsViscosity: 1,
+}).setView([20, 0], 2);
+const layer = L.layerGroup().addTo(map);
+
+let city = null;
+let timer = null;
+let inflight = null;   // 上一次还没回来的请求，视野变了就取消它
+let located = false;   // 定位完成之前不按视野取数据
+
+async function getJSON(url, signal) {
+  const res = await fetch(url, { signal });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+  return body;
+}
+
+function showError(msg) {
+  $('error').style.display = msg ? 'block' : 'none';
+  $('error').textContent = msg ? `⚠ ${msg}` : '';
+}
+
+function clampedBounds() {
+  const b = map.getBounds();
+  return {
+    south: Math.max(b.getSouth(), -MAX_LAT), north: Math.min(b.getNorth(), MAX_LAT),
+    west: Math.max(b.getWest(), -180), east: Math.min(b.getEast(), 180),
+  };
+}
+
+async function locate() {
+  located = false;
+  layer.clearLayers();
+  try {
+    const ext = await getJSON(`/ops/map/extent?city=${city}`);
+    showError('');
+    located = true;
+    // 索引里没有这个城市的骑手时留在原来的视野。
+    if (ext.found) {
+      map.fitBounds([[ext.box.south, ext.box.west], [ext.box.north, ext.box.east]], { padding: [24, 24], animate: false });
+    }
+    // fitBounds 会触发 moveend 去取数据，但视野正好没变时不会触发，所以这里也取一次（多出来的那次请求会被取消）。
+    refresh();
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+async function refresh() {
+  if (city === null || !located) return;
+  if (inflight) inflight.abort();
+  const ctl = inflight = new AbortController();
+  const b = clampedBounds();
+  if (b.south > b.north || b.west > b.east) return;
+  const q = new URLSearchParams({ city, south: b.south, west: b.west, north: b.north, east: b.east });
+  try {
+    const view = await getJSON(`/ops/map/riders?${q}`, ctl.signal);
+    if (ctl !== inflight) return;
+    draw(view);
+    showError('');
+  } catch (e) {
+    if (e.name !== 'AbortError') showError(e.message);
+  }
+}
+
+function draw(view) {
+  layer.clearLayers();
+  $('total').textContent = fmt.format(view.total);
+  $('when').textContent = `更新于 ${new Date(view.as_of_ms).toLocaleTimeString('zh-CN', { hour12: false })}`;
+  if (view.mode === 'cells') drawCells(view); else drawRiders(view);
+}
+
+function drawCells(view) {
+  const most = view.cells.reduce((m, c) => Math.max(m, c.count), 1);
+  // 按对数分档：商圈和郊区的骑手数差两三个数量级，线性的话郊区全是最浅的一档。
+  const shade = (n) => RAMP[most === 1 ? RAMP.length - 1 : Math.round(Math.log(n) / Math.log(most) * (RAMP.length - 1))];
+  let labelled = false;
+  if (view.cells.length) {
+    const c = view.cells[0];
+    const w = map.latLngToLayerPoint([c.south, c.east]).x - map.latLngToLayerPoint([c.south, c.west]).x;
+    labelled = w >= 36 && view.cells.length <= 400;
+  }
+  for (const c of view.cells) {
+    const r = L.rectangle([[c.south, c.west], [c.north, c.east]], {
+      stroke: true, color: '#ffffff', weight: 1, fillColor: shade(c.count), fillOpacity: 0.72,
+    }).addTo(layer);
+    r.bindTooltip(`${fmt.format(c.count)} 名骑手`, { sticky: true });
+    if (labelled) {
+      L.tooltip({ permanent: true, direction: 'center', className: 'cell-count', interactive: false })
+        .setLatLng([(c.south + c.north) / 2, (c.west + c.east) / 2]).setContent(fmt.format(c.count)).addTo(layer);
+    }
+  }
+  $('what').textContent = '名骑手 · 按格子计数';
+  $('note').textContent = '含视野边上的格子在视野外的部分，放大后逐个显示';
+  $('legend').innerHTML =
+    `<div>每个格子里的骑手数</div><div id="ramp" style="background:linear-gradient(to right, ${RAMP.join(',')})"></div>` +
+    `<div class="ends"><span>1</span><span>${fmt.format(most)}</span></div>`;
+}
+
+function drawRiders(view) {
+  let busy = 0;
+  for (const r of view.riders) {
+    if (r.busy) busy++;
+    const age = Math.max(0, Math.round((view.as_of_ms - r.seen_ms) / 1000));
+    L.circleMarker([r.lat, r.lng], {
+      radius: 5, stroke: true, color: '#ffffff', weight: 2, fillColor: r.busy ? BUSY : IDLE, fillOpacity: 1,
+    }).bindTooltip(`骑手 ${r.id}<br>${r.busy ? '有单' : '空闲'} · ${age} 秒前上报`).addTo(layer);
+  }
+  $('what').textContent = '名在线的骑手 · 在视野里';
+  $('note').textContent = view.riders.length ? '' : '视野里现在没有在线的骑手';
+  $('legend').innerHTML =
+    `<div class="keys"><div><i class="swatch" style="background:${IDLE}"></i>空闲</div><span>${fmt.format(view.riders.length - busy)}</span></div>` +
+    `<div class="keys"><div><i class="swatch" style="background:${BUSY}"></i>有单</div><span>${fmt.format(busy)}</span></div>`;
+}
+
+function schedule() {
+  clearInterval(timer);
+  const every = Number($('every').value);
+  // 页面不在前台时不刷新，免得开着一个没人看的标签页一直去读 Redis。
+  if (every > 0) timer = setInterval(() => { if (!document.hidden) refresh(); }, every);
+}
+
+async function init() {
+  try {
+    const cfg = await getJSON('/ops/map/config');
+    L.tileLayer(cfg.tile_url, { maxZoom: 19, noWrap: true, attribution: cfg.tile_attribution }).addTo(map);
+    const sel = $('city');
+    for (const id of cfg.cities) sel.add(new Option(`城市 ${id}`, id));
+    if (!cfg.cities.length) {
+      showError('库里还没有城市（门店和骑手都是空的）');
+      return;
+    }
+    const wanted = Number(new URLSearchParams(location.search).get('city'));
+    city = cfg.cities.includes(wanted) ? wanted : cfg.cities[0];
+    sel.value = city;
+    sel.addEventListener('change', () => { city = Number(sel.value); locate(); });
+    $('every').addEventListener('change', schedule);
+    map.on('moveend', refresh);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    schedule();
+    await locate();
+  } catch (e) {
+    showError(e.message);
+  }
+}
+init();
+</script>
+</body>
+</html>

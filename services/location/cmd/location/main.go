@@ -27,6 +27,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/redisx"
 	"github.com/palemoky/oppenheimer/services/location"
 	"github.com/palemoky/oppenheimer/services/location/internal/dispatch"
+	"github.com/palemoky/oppenheimer/services/location/internal/opsmap"
 	"github.com/palemoky/oppenheimer/services/location/internal/rider"
 	"github.com/palemoky/oppenheimer/services/location/internal/service"
 	"github.com/palemoky/oppenheimer/services/location/internal/store"
@@ -75,6 +76,10 @@ type config struct {
 	// zoneRefreshInterval 是配送范围增量刷新的间隔，见 zone.DefaultRefreshInterval。
 	zoneRefreshInterval time.Duration
 
+	// opsMapTileURL、opsMapTileAttribution 是运维地图的底图地址和署名（ADR-0085），空着用 OpenStreetMap 官方的。
+	opsMapTileURL         string
+	opsMapTileAttribution string
+
 	// drainDelay 是收到退出信号后摘流的等待，见 app.Options.DrainDelay。
 	drainDelay time.Duration
 }
@@ -90,6 +95,9 @@ func loadConfig() (config, error) {
 		kafkaBrokers: strings.FieldsFunc(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"),
 			func(r rune) bool { return r == ',' || r == ' ' }),
 		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
+
+		opsMapTileURL:         os.Getenv("OPS_MAP_TILE_URL"),
+		opsMapTileAttribution: os.Getenv("OPS_MAP_TILE_ATTRIBUTION"),
 
 		zoneRefreshInterval:    zone.DefaultRefreshInterval,
 		orderEventsConcurrency: defaultOrderEventsConcurrency,
@@ -264,6 +272,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	readiness := &app.Readiness{}
 	admin := app.AdminMux(serviceName, readiness)
 	switches.Register(admin)
+	// 运维看的骑手地图（/ops/map）。只读，和 /degrade 一样只在管理端口上。
+	if err := opsmap.Register(admin, opsmap.Config{
+		Riders:          riders,
+		TileURL:         cfg.opsMapTileURL,
+		TileAttribution: cfg.opsMapTileAttribution,
+		Logger:          logger,
+	}); err != nil {
+		return err
+	}
 	httpServer, err := app.ListenHTTP(ctx, "http", cfg.httpAddr, admin)
 	if err != nil {
 		return err

@@ -4,6 +4,45 @@
 
 ## 按时间的断点
 
+### 2026-12-25 约 13:50 UTC 写的（运维看的骑手地图做完、开 PR #63、location 上集群；集群上还没有看到骑手）
+
+**写于 2026-12-25 约 13:50 UTC。**主人问“可以用 OpenStreetMap 显示骑手位置吗”，在运维看的全局图和用户看的订单追踪里选了“先做运维的全局”。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10c”，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（阶段 11 搁置、宿主机关机修网卡和 12-25 开机恢复的经过）。
+
+- **运维看的骑手地图做完了，在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 里，没有合并**：location 的管理端口（8087）上多了 `/ops/map`（页面）和 `/ops/map/config`、`/ops/map/extent`、`/ops/map/riders` 三个只读接口，不经过入口，不在 `gateway.yaml` 里。骑手多时按格子计数（Redis GEO 的分数是 52 位的 GeoHash，一个格子是分数上的一段，用 `ZCOUNT` 数），视野里不超过 2000 人时逐个给（空闲、有单、多久前上报）。地图的读看开关和熔断器但不参与熔断。Leaflet 1.9.4 内嵌（`versions.md` 登记了），底图默认是 OpenStreetMap 官方的瓦片，`OPS_MAP_TILE_URL` 可换。没有改上报的路径，没有新的键、表、proto。
+- **提交和验证**：提交 `1fea6bc`（代码、ADR-0085、阶段 10 计划的“10c”、`plan-changes.md`、`versions.md`）加一个记上集群的文档提交。提交前全仓库的 `make lint`、`make test` 通过；**`make test-faults`、`make e2e` 本机没有跑，靠 CI**。CI 派给子 Agent 盯了，**写这一条时还没有结果**，下次先 `gh pr checks 63`。本机在浏览器里看过格子、逐个的点、切城市、降级时的提示；2 万名骑手时格子计数一次 0.8 毫秒，1162 人逐个 5.5 毫秒。
+- **上集群了（主人说的“可以”）**：location 换成 `1fea6bc-p4`（14:14:29 UTC 部署，14:14:57 UTC 两个副本就绪，清单只差 tag；退回用 `0a657dd-p4`，没有迁移）。页面和三个接口经 `port-forward` 核对过是通的，**但集群的位置索引是空的（没有人上报），没有看到骑手**；`port-forward` 已经关了。别的服务没有动。
+- **本机留着一套演示（主会话起的，给主人看）**：`http://192.168.50.19:18087/ops/map`（Mac mini 的有线地址；主人先试的 192.168.50.8 是宿主机的 Wi-Fi，而且演示原先只听回环，已经改成听局域网）。一个 location 进程（HTTP 18087、gRPC 19087）、演示库 `opsmap_demo_location_db`、`redis-geo` 里前缀 `opsmapdemo:` 的键、Kafka 里前缀 `opsmapdemo.` 的四个 topic；模拟上报的脚本约 15:30 UTC 自己结束，之后点在 30 秒内过期消失。收拾用 `/private/tmp/claude-501/s/456700783217/scratchpad/demo/cleanup.sh`（这个目录重启后可能不在了，那时手工做同样的四件事）。**本机 compose 的核心容器起着（为跑测试 `make up-core` 起的）；本机发压之前先收拾演示再 `make down`。**
+- 经 gateway 的真实上报（`rider.js`）还没有配着地图跑过。宿主机 12-25 开机恢复的经过在上一条断点里。
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
+### 2026-12-23 约 03:40 UTC 写的，12-25 补过（阶段 11 搁置；宿主机关机修网卡，12-25 开机、升级、恢复服务）
+
+**写于 2026-12-23 约 03:40 UTC。**主人 12-23 说“接下来可以做下 Rust 优化”，问对比是不是单开一个分支好。过程在[阶段 11 计划](plan/phase-11-rust.md)第一项。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **PR [#62](https://github.com/palemoky/oppenheimer/pull/62) 主人合并了**（`d6d3a9b`）。本地 `main` 已经快进，新分支 `phase-11-rust-targets` 从它起。
+- **对比的做法定了**（主人说的“可以”）：不给 Rust 开长期分支，两种实现都留在 `main` 上用开关切；差分测试、微基准、集群上只切开关三层。
+- **选目标的依据查完了**：翻了阶段 3、8、9、10 的剖析记录，Go 的业务代码里没有热点（CPU 在系统调用、调度、OTel、Redis 往返上，GC 约 2%；表达式求值 8 条 113 纳秒）。计划里“按热点选”的前提不成立，改成按“语言和运行时可能量得出差别的地方”选（`plan-changes.md` 记了）。
+- **[ADR-0084](adr/0084-rust-targets-and-comparison.md) 写了，主人看了之后定了先不做**（原话“看起来阶段 11 收益不大，先不用做了”），ADR 的状态是搁置，`ROADMAP.md` 标回未开始。提议的是：目标一风控的表达式求值器（Rust 写成库，量微基准和 cgo 的开销），目标二只接骑手位置上报一条路由的 Rust 网关。预期都没有量过。
+- **主人说要关宿主机修无线网卡（Wi-Fi 是 PCIe 卡，在 `PCI_E3`），关机之前的第 1 到 3 步做完了（03:40 到 03:44 UTC，主人同意的）**，照 [planned-shutdown.md](runbooks/planned-shutdown.md)：探针停了；gateway、order 用 KEDA 的暂停注解缩到 0；inventory、payment、orderindex、**coupon、location、risk** 缩到 0（后三个 runbook 原来没有写：只停前五个时 `mysql-main` 还在变，是 coupon 续发号器的租约、location 清本地消息表；runbook 已经补上）。之后隔 30 秒看两遍，三组主从的 `gtid_executed` 两遍一样、主从一样；cdc 两条管道的位点和订单库一样。Kafka 的消费延迟除了 `order.order-close-delay` 的 895 条（应该是探针的订单还没到期的关单提醒，没有核实）都是 0。**宿主机主人自己关了（约 03:55 UTC 告诉主会话的，关的具体时刻没有记；主会话没有核对是不是正常关完）。**关机时八个业务服务和探针是 0，cdc、三个 recon、中间件、监控是起着的。**12-24 约 02:37 UTC 主人开过一次机（在宿主机上处理 OpenWrt 固件编译，没有动集群），三台虚拟机自启，集群跟着起来了；04:42 UTC 主会话只读核对过**：三个节点 Ready，八个服务和探针还是 0/0，gateway、order 的暂停注解还在；三组主从的 `gtid_executed` 隔 30 秒两遍一样、主从一样，cdc 两条管道的位点和它读的从库一样；三个主库的半同步都是 ON、`clients=1`（没有跑 `middleware.sh mysql`，和 runbook 写的“整机重启后不会自己回来”不一样，没有查原因）；`registry` 命名空间的 Pod 状态是 `Unknown`（在 `k3s-server`，容器是 Terminated、开机后没有被拉起来，没有处理；下次恢复服务前先看它，节点上没有缓存的镜像会拉不下来）。核对完主人又关了机（宿主机日志：12-24 04:47 UTC 正常关完；12-23 那次是 03:55 UTC，也是正常关完）。**12-25 11:57 UTC 主人修完开机了；主人让升级宿主机的包：12:13 到 12:16 UTC 装完（110 个升级，含内核 7.0.0-56、glibc、libvirt、qemu、Docker），清掉旧内核 7.0.0-44，12:21 UTC 重启宿主机（主人同意的，重启前主从和 cdc 是追平的）。重启后核对过（约 12:26 UTC）**：宿主机和三台虚拟机都是正常关机，宿主机内核 7.0.0-56（回退用的 7.0.0-48 留着），三个节点 Ready，70 个 Pod 全部就绪（`registry` 也起来了），`Kafka` Ready，三组主从的 `gtid_executed` 和重启前一样、主从一样、半同步都是 ON，cdc 两条管道的位点和从库一样，缓存 Redis 的三个主库分在三个节点；在响的只有 `MySQLBackupStale`（三个）、`ReconNotRunning`（停机错过的定时任务，等下一次成功或手工跑）和 Watchdog。**12:29 UTC 主人同意后把服务和探针起回来了**（去掉 gateway、order 的暂停注解，另外六个回到 2 个副本，`probe-start`）：八个服务 2/2，探针第一分钟 17 成功 43 个 503，之后每分钟 60 次全成功；`preflight` 只有消费延迟一项不过（三四十条，都在 `recon.cdc-orders`，runbook 写的正常现象）；闸门主库在 `redis-gate-0`；**12:33 UTC 手工跑 `recon-daily`，差异 0**。`order.close.delay` 里关机时没到期的 895 条关单提醒被 24 小时的保留期删了（超时关单有清扫任务兜底），消费组的 lag 因此虚高到 12:45 UTC 才回到 900 上下。`middleware.sh mysql`、手工备份没有跑（半同步本来就是 ON；备份等 19:00 UTC 的定时任务）。经过记在 [node-reboot.md](runbooks/node-reboot.md) 的“历史”。
+- 这次只改了文档：ADR-0084 和索引、阶段 11 计划、`ROADMAP.md`、`plan-changes.md`、`versions.md`（待引入表里 Rust 的阶段号 8 改成 11）、`planned-shutdown.md`、本文件；分两个提交，在分支上，没有推送。没有跑 `make lint test`（没有代码改动）。
+- **没有写 Rust 代码**。本机有 rustc 1.100.0（2026-11-09 的），是不是最新的稳定版没有去官方发布页查，`versions.md` 没有登记。
+- 本机 compose 没有动。
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
+### 2026-12-23 约 02:45 UTC 写的（order 的回收任务在集群上验了，PR #61 合并，PR #62 开着）
+
+**写于 2026-12-23 约 02:45 UTC。**主人 12-23 说“可以合并 PR61，故障实验可以做”。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“在集群上验 order 的回收任务”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **这次实验的记录在 PR [#62](https://github.com/palemoky/oppenheimer/pull/62) 里**（分支 `phase-8-order-reaper-verify`，只有文档）。
+- **PR [#61](https://github.com/palemoky/oppenheimer/pull/61) 合并了**（02:04 UTC，`9d1828f`）：kubelet 放行 `tcp_retries2`、MySQL chart、[ADR-0083](adr/0083-mysql-tcp-retries2.md)。`main` 和集群一致了。
+- **order 的回收任务在集群上验了**：order 到订单库 0 主库丢包 3 分钟，带账本的 mixed 570 请求/秒 10 分钟。和阶段 4 的 K7 同一个断法，那次 254 张受理了的订单占用被回收；**这次是 0**。回收任务 13 轮没有回收，每轮的候选是 202 张（就是改之前会被还掉的），恢复后约 20 秒全部落库。对账差异 0，`verify` 通过（受理 15531、在库 15531）。
+- **实验里看到的另一件事（没有改）**：一张订单在断库那一刻正好做到一半（已预占、状态没写进去），恢复后清扫任务按创建超时把它置为失败，比消费者的重试早了 4 秒。清扫任务不看“落库跟不上”的记号。用户看到的是订单失败，账是平的。
+- `wait-quiet` 等满 20 分钟没有报静止（退出码 1）：剩下的是探针自己每秒一单留下的关单提醒，不是这一轮的；这一轮的订单在 `verify` 里都是终态。
+- **集群恢复成平常的样子了**（02:39）：gateway 去掉 `LOADTEST=1`、副本数放开、两个对账 CronJob 恢复，没有 `NetworkChaos`，注解去掉了。本机 compose 停着。
+- 知道的小毛病：`RiskBlockedTrailLost` 在这次压测里响过一段（02:14 起），没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响（这次 order 的响了），没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。
+
 ### 2026-12-23 约 01:55 UTC 写的（PR #60 合并，order 上集群，kubelet 和 MySQL 的 `tcp_retries2`，第三次断库实验）
 
 **写于 2026-12-23 约 01:55 UTC。**主人 12-23 第三次说“都按建议”（合并 PR #60、order 上集群、改 kubelet 并重启三组 MySQL、再做一次断库实验）。过程和数在[阶段 8 计划](plan/phase-8-coupon.md)最后一项“PR #60 之后的四件”。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
