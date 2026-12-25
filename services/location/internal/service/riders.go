@@ -50,6 +50,7 @@ type RiderIndex interface {
 	ReconcileBusy(ctx context.Context, cityID int32, busy []int64, nowMs, graceCutoffMs int64) (added, removed int, err error)
 	View(ctx context.Context, cityID int32, box geo.Box, maxCells, maxPoints int) (rider.View, error)
 	Extent(ctx context.Context, cityID int32) (geo.Box, bool, error)
+	Locate(ctx context.Context, cityID int32, riderID int64) (geo.Point, time.Time, bool, error)
 }
 
 // Riders 把位置索引包上降级的三样东西：人工开关、熔断器、每次调用的时限。
@@ -178,7 +179,7 @@ func (r *Riders) checkCity(ctx context.Context, cityID int32) error {
 	return nil
 }
 
-// 下面四个方法是给派单用的（dispatch.Riders），和对外的接口走同一套开关、熔断器、时限。
+// 下面五个方法是给派单用的（dispatch.Riders），和对外的接口走同一套开关、熔断器、时限。
 // 降级时返回的错误不带原因码：派单是后台的流程，没有调用方要看它，它只需要知道“这一次做不了”。
 
 // ErrDegraded 报告 err 是不是“位置索引降级了（开关关着、熔断器开着、或者这一次调用失败了）”。
@@ -216,6 +217,19 @@ func (r *Riders) ReconcileBusy(ctx context.Context, cityID int32, busy []int64, 
 		return err
 	})
 	return added, removed, err
+}
+
+// Locate 返回一名骑手最新的位置和上报时间，online 为 false 表示他不在线。给用户看自己这一单的骑手在哪用（ADR-0086）。
+//
+// 它走 do，参与熔断，和运维地图的两个读（peek）不一样：这是请求路径上的一次轻读（两条 O(log N) 的命令），
+// 它失败说明的就是 Redis 有问题；而且用户的轮询是持续的流量，Redis 坏着的时候要靠熔断器把它挡在外面。
+func (r *Riders) Locate(ctx context.Context, cityID int32, riderID int64) (pos geo.Point, reportedAt time.Time, online bool, err error) {
+	err = r.do(ctx, opLocate, func(ctx context.Context) error {
+		var err error
+		pos, reportedAt, online, err = r.index.Locate(ctx, cityID, riderID)
+		return err
+	})
+	return pos, reportedAt, online, err
 }
 
 // 下面两个方法是给运维地图用的（internal/opsmap，ADR-0085）。

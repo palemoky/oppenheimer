@@ -46,7 +46,7 @@
 | `GET /api/v1/stores/nearby?lat=&lng=&radius_m=&limit=` | 用户 | `NearbyStores` |
 | `GET /api/v1/stores/{store_id}/deliverable?lat=&lng=` | 用户（下单前先问一次，省得白填单） | `CheckDelivery` |
 | `POST /api/v1/orders`，请求体多一个可选的 `delivery: {store_id, lat, lng}` | 用户 | `SubmitOrder` |
-| `GET /api/v1/orders/{order_id}/delivery` | 用户 | `GetDispatch` |
+| `GET /api/v1/orders/{order_id}/delivery`（10d 起带门店、收货地址和骑手的位置，ADR-0086） | 用户 | `GetDispatch` |
 | `POST /api/v1/rider/location`，`POST /api/v1/rider/offline` | 骑手 | `ReportRiderLocation`、`SetRiderOffline` |
 | `GET /api/v1/rider/dispatch` | 骑手 | `GetRiderDispatch` |
 | `POST /api/v1/rider/dispatches/{dispatch_id}/accept`、`/reject`、`/complete` | 骑手 | `AcceptDispatch` 等 |
@@ -338,7 +338,7 @@ location 新发一个 topic `dispatch.events`（经 `pkg/outbox`，和状态转�
 14. **Kafka 在 location 启动时要连得上**，和别的服务一样。这让“附近的门店”“配送范围判断”的启动也依赖 Kafka（运行中 Kafka 不可用不影响它们）。没有做成“Kafka 连不上时只关掉派单”。
 15. **中继每个实例各跑一个，不抢锁**：location 手边没有适合放锁的 Redis。两个中继同时发同一行只会多发一次。`DispatchEvent` 多带了 `attempt`，消费者按 `(order_id, attempt, 事件的种类)` 去重。
 16. **派单没有自己的降级开关**：它找骑手靠位置索引，`rider_location` 关着时派单留在 `PENDING`，和 Redis 不可用是同一条路。接单、拒绝、送达、查进展只碰 MySQL，开关关着也照常。
-17. **`GetDispatch` 不返回坐标**（门店的和收货的都不带），`user_id` 不是下单的人时答 `DISPATCH_NOT_FOUND`。骑手的 `GetRiderDispatch` 带两个坐标。
+17. **`GetDispatch` 不返回坐标**（门店的和收货的都不带），`user_id` 不是下单的人时答 `DISPATCH_NOT_FOUND`。骑手的 `GetRiderDispatch` 带两个坐标。**2026-12-25 改了（10d，[ADR-0086](../adr/0086-user-rider-tracking.md)）：`GetDispatch` 现在给下单的人带门店和收货地址的坐标，状态是 `ACCEPTED` 时再带骑手最新的位置；归属的判断没有变，坐标仍然不进日志、span、指标。**
 18. **还没报送达之前不能跳过接单**：`OFFERED` 时调送达答 `DISPATCH_NOT_OFFERED`。
 19. **`paid` 的消费者里当场那一次匹配失败不算消息失败**：派单已经建好了，匹配任务会接着做。
 20. **5.8 的后两条不变量只在测试里查**（`Store.Violations`，每个用例结束时跑；乱序并发的那个用例运行中不停地跑）。运行时没有任务定期跑它，也没有接进 `recon`；第一条（订单库里已支付的配送订单都有派单）还没做，放在下一项。

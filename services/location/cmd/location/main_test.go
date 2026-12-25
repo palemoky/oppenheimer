@@ -260,6 +260,15 @@ func TestRunServesEveryRPC(t *testing.T) {
 	if _, err := dispatches.AcceptDispatch(t.Context(), &locationv1.AcceptDispatchRequest{OrderId: 77, RiderId: 5, Attempt: mine.GetAttempt()}); err != nil {
 		t.Fatalf("AcceptDispatch: %v", err)
 	}
+	// 接单之后下单的人看得到骑手的位置（经过 gRPC 和带开关、熔断器的那一层，ADR-0086）；送达之后看不到，见下面。
+	tracked, err := dispatches.GetDispatch(t.Context(), &locationv1.GetDispatchRequest{OrderId: 77, UserId: 7})
+	if err != nil {
+		t.Fatalf("GetDispatch while the rider delivers: %v", err)
+	}
+	if loc, want := tracked.GetRiderLocation(), geo.Offset(center, 300, 0); loc == nil ||
+		geo.Haversine(want, geo.Point{Lat: loc.GetPosition().GetLat(), Lng: loc.GetPosition().GetLng()}) > 1 || loc.GetReportedAtMs() == 0 {
+		t.Errorf("rider location for the user = %v, want about %v", loc, want)
+	}
 	// 错误的原因码经过 gRPC 之后还在：接了之后不能再拒。
 	_, err = dispatches.RejectDispatch(t.Context(), &locationv1.RejectDispatchRequest{OrderId: 77, RiderId: 5, Attempt: mine.GetAttempt()})
 	if !errx.Is(err, errx.ReasonDispatchNotOffered) {
@@ -269,7 +278,7 @@ func TestRunServesEveryRPC(t *testing.T) {
 		t.Fatalf("CompleteDispatch: %v", err)
 	}
 	seen, err := dispatches.GetDispatch(t.Context(), &locationv1.GetDispatchRequest{OrderId: 77, UserId: 7})
-	if err != nil || seen.GetDispatch().GetStatus() != locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED || seen.GetDispatch().GetDestination() != nil {
+	if err != nil || seen.GetDispatch().GetStatus() != locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED || seen.GetRiderLocation() != nil {
 		t.Errorf("GetDispatch: %v, %v", seen, err)
 	}
 	// 中继把 accepted、delivered 两个事件发了出去。

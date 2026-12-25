@@ -12,6 +12,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -72,6 +73,20 @@ type delivery struct {
 	Status   string `json:"status"`
 	RiderID  string `json:"rider_id"`
 	FailCode string `json:"fail_reason"`
+	// 下面三个是“看骑手在哪”用的（ADR-0086）。RiderLocation 只在 accepted 时有。
+	StorePosition point          `json:"store_position"`
+	Destination   point          `json:"destination"`
+	RiderLocation *riderLocation `json:"rider_location"`
+}
+
+type riderLocation struct {
+	Position   point     `json:"position"`
+	ReportTime time.Time `json:"report_time"`
+}
+
+// near 报告两个点是不是差不多在同一处（各差不到 1e-5 度，约 1 米）。位置索引把坐标压成 52 位，读回来不是逐位相同的。
+func near(a, b point) bool {
+	return math.Abs(a.Lat-b.Lat) < 1e-5 && math.Abs(a.Lng-b.Lng) < 1e-5
 }
 
 type riderDispatch struct {
@@ -351,6 +366,13 @@ func TestDeliveryFullFlow(t *testing.T) {
 	if d.RiderID != "" {
 		t.Errorf("offered delivery already shows rider %q", d.RiderID)
 	}
+	// 门店和收货地址的位置一直有；骑手还没接单，他在哪不给。
+	if !near(d.StorePosition, a.center) || !near(d.Destination, a.inside(0.004)) {
+		t.Errorf("delivery store at %+v, destination %+v; want %+v and %+v", d.StorePosition, d.Destination, a.center, a.inside(0.004))
+	}
+	if d.RiderLocation != nil {
+		t.Errorf("offered delivery already shows where the rider is: %+v", d.RiderLocation)
+	}
 	rd := waitRiderDispatch(t, rider, orderID)
 	if rd.Status != "offered" || rd.Attempt < 1 {
 		t.Fatalf("rider dispatch = %+v, want offered with attempt >= 1", rd)
@@ -372,6 +394,18 @@ func TestDeliveryFullFlow(t *testing.T) {
 	if d.RiderID != strconv.FormatInt(rider, 10) {
 		t.Errorf("accepted by rider %q, want %d", d.RiderID, rider)
 	}
+	// 接单之后用户看得到骑手在哪，而且跟着他的上报走：骑手挪到新的位置再上报一次，用户下一次查到的就是新的位置。
+	if d.RiderLocation == nil || !near(d.RiderLocation.Position, a.inside(0.001)) {
+		t.Errorf("accepted delivery shows the rider at %+v, want %+v", d.RiderLocation, a.inside(0.001))
+	}
+	moved := time.Now()
+	reportLocation(t, rider, a.inside(0.003))
+	d = waitDelivery(t, user, orderID, "the rider's new location to show", func(d delivery) bool {
+		return d.RiderLocation != nil && near(d.RiderLocation.Position, a.inside(0.003))
+	})
+	if rt := d.RiderLocation.ReportTime; rt.Before(moved.Add(-time.Second)) || rt.After(time.Now().Add(time.Second)) {
+		t.Errorf("rider location reported at %v, want about %v", rt, moved)
+	}
 	if cur := getRiderDispatch(t, rider); cur == nil || cur.Status != "accepted" {
 		t.Errorf("rider's dispatch after accept = %+v, want accepted", cur)
 	}
@@ -387,6 +421,11 @@ func TestDeliveryFullFlow(t *testing.T) {
 	d = waitDelivery(t, user, orderID, "delivery to be delivered", func(d delivery) bool { return d.Status == "delivered" })
 	if d.RiderID != strconv.FormatInt(rider, 10) {
 		t.Errorf("delivered by rider %q, want %d", d.RiderID, rider)
+	}
+	// 送达之后骑手在哪不再给，哪怕他还在线。
+	reportLocation(t, rider, a.inside(0.004))
+	if d, _ := getDelivery(t, user, orderID); d.Status != "delivered" || d.RiderLocation != nil {
+		t.Errorf("delivered order still shows where the rider is: %+v", d)
 	}
 	if cur := getRiderDispatch(t, rider); cur != nil {
 		t.Errorf("rider still holds %+v after delivering", cur)

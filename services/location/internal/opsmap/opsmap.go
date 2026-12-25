@@ -15,12 +15,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/palemoky/oppenheimer/services/location/internal/geo"
+	"github.com/palemoky/oppenheimer/services/location/internal/leaflet"
 	"github.com/palemoky/oppenheimer/services/location/internal/rider"
 	"github.com/palemoky/oppenheimer/services/location/internal/service"
 )
@@ -55,7 +55,7 @@ type Config struct {
 	Logger          *slog.Logger
 }
 
-//go:embed index.html static
+//go:embed index.html
 var files embed.FS
 
 type handler struct {
@@ -66,10 +66,6 @@ type handler struct {
 
 // Register 把页面和接口登记到管理端口的路由上。
 func Register(mux *http.ServeMux, cfg Config) error {
-	static, err := fs.Sub(files, "static")
-	if err != nil {
-		return fmt.Errorf("opsmap: static files: %w", err)
-	}
 	page, err := files.ReadFile("index.html")
 	if err != nil {
 		return fmt.Errorf("opsmap: page: %w", err)
@@ -98,7 +94,7 @@ func Register(mux *http.ServeMux, cfg Config) error {
 		// 写响应失败说明客户端已断开，没有可做的补救。
 		_, _ = w.Write(page)
 	})
-	mux.Handle("GET /ops/map/static/", http.StripPrefix("/ops/map/static/", http.FileServerFS(static)))
+	mux.Handle("GET /ops/map/static/", http.StripPrefix("/ops/map/static/", http.FileServerFS(leaflet.FS())))
 	mux.HandleFunc("GET /ops/map/config", h.getConfig)
 	mux.HandleFunc("GET /ops/map/extent", h.getExtent)
 	mux.HandleFunc("GET /ops/map/riders", h.getRiders)

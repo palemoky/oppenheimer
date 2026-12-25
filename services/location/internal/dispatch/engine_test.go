@@ -38,6 +38,8 @@ type riders struct {
 	down atomic.Bool
 	// dropBusy 为 true 时 SetBusy、ClearBusy 假装成功但什么都不做（进程在 MySQL 提交之后、改 Redis 之前崩溃）。
 	dropBusy atomic.Bool
+	// locates 数 Locate 被调了几次（用户查进展时读骑手的位置）。
+	locates atomic.Int64
 }
 
 var errRedisDown = errors.New("redis is down")
@@ -68,6 +70,14 @@ func (r *riders) ClearBusy(ctx context.Context, city int32, id int64) error {
 		return nil
 	}
 	return r.Index.ClearBusy(ctx, city, id)
+}
+
+func (r *riders) Locate(ctx context.Context, city int32, id int64) (geo.Point, time.Time, bool, error) {
+	r.locates.Add(1)
+	if r.down.Load() {
+		return geo.Point{}, time.Time{}, false, errRedisDown
+	}
+	return r.Index.Locate(ctx, city, id)
 }
 
 func (r *riders) ReconcileBusy(ctx context.Context, city int32, busy []int64, now, grace int64) (int, int, error) {
@@ -214,13 +224,13 @@ func TestPaidOrderIsDispatchedToTheNearestRider(t *testing.T) {
 	if _, err := w.server.AcceptDispatch(t.Context(), &locationv1.AcceptDispatchRequest{OrderId: 1, RiderId: 2, Attempt: d.GetAttempt()}); err != nil {
 		t.Fatal(err)
 	}
-	// 用户看得到进展，但答复里没有坐标；别的用户看不到。
+	// 用户看得到进展，带着门店和收货地址的位置（在图上画，ADR-0086）；别的用户看不到。
 	user, err := w.server.GetDispatch(t.Context(), &locationv1.GetDispatchRequest{OrderId: 1, UserId: 101})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ud := user.GetDispatch(); ud.GetStatus() != locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED || ud.GetRiderId() != 2 ||
-		ud.GetDestination() != nil || ud.GetStorePosition() != nil {
+		ud.GetDestination().GetLat() != 31.24 || ud.GetStorePosition().GetLat() != center.Lat {
 		t.Errorf("dispatch for the user = %v", ud)
 	}
 	if _, err := w.server.GetDispatch(t.Context(), &locationv1.GetDispatchRequest{OrderId: 1, UserId: 999}); !errx.Is(err, errx.ReasonDispatchNotFound) {
@@ -612,4 +622,113 @@ func TestConcurrentMatchingNeverDoubleBooksARider(t *testing.T) {
 		t.Errorf("idle riders left = %v while orders are still pending", got)
 	}
 	// 不变量在 Cleanup 里再核对一遍（wantConsistent）。
+}
+
+// 用户查配送进展时，骑手的位置只在“他接了这一单、还没送达”的时候给，而且只给下单的人（ADR-0086）。
+func TestUserSeesTheRiderOnlyWhileHeDelivers(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 2)
+	// 付款时还没有骑手在线，这一单先停在 PENDING。
+	w.paid(t, 1)
+	owner := &locationv1.GetDispatchRequest{OrderId: 1, UserId: 101}
+
+	// track 以下单的人的身份查一次，返回状态和骑手的位置（没有时为 nil）。
+	track := func(want locationv1.DispatchStatus) *locationv1.RiderLocation {
+		t.Helper()
+		got, err := w.server.GetDispatch(t.Context(), owner)
+		if err != nil {
+			t.Fatalf("GetDispatch: %v", err)
+		}
+		if got.GetDispatch().GetStatus() != want {
+			t.Fatalf("status = %v, want %v", got.GetDispatch().GetStatus(), want)
+		}
+		return got.GetRiderLocation()
+	}
+
+	// 还在找骑手、派给了骑手但他没接：不给位置，也不去读位置索引。
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_PENDING); loc != nil {
+		t.Errorf("pending: rider location = %v, want none", loc)
+	}
+	w.clock.Advance(dispatch.DefaultMaxBackoff)
+	w.online(t, 1, 300)
+	w.matchOnce(t)
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_OFFERED); loc != nil {
+		t.Errorf("offered: rider location = %v, want none (he may still reject)", loc)
+	}
+	if n := w.riders.locates.Load(); n != 0 {
+		t.Errorf("the location index was read %d times before anyone accepted, want 0", n)
+	}
+
+	if _, err := w.server.AcceptDispatch(t.Context(), &locationv1.AcceptDispatchRequest{OrderId: 1, RiderId: 1, Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// 接单之后给：位置是他最新一次上报的，时间是那次上报的时间。
+	w.clock.Advance(5 * time.Second)
+	w.online(t, 1, 200)
+	reportedAt := w.clock.Now()
+	loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED)
+	want := geo.Offset(center, 200, 0)
+	if loc == nil || geo.Haversine(want, geo.Point{Lat: loc.GetPosition().GetLat(), Lng: loc.GetPosition().GetLng()}) > 1 ||
+		loc.GetReportedAtMs() != reportedAt.UnixMilli() {
+		t.Fatalf("accepted: rider location = %v, want about %v reported at %d", loc, want, reportedAt.UnixMilli())
+	}
+
+	// 别人拿这个订单号来问：和没有这一单一样，而且不在位置索引上产生读。
+	before := w.riders.locates.Load()
+	got, err := w.server.GetDispatch(t.Context(), &locationv1.GetDispatchRequest{OrderId: 1, UserId: 999})
+	if !errx.Is(err, errx.ReasonDispatchNotFound) || got != nil {
+		t.Errorf("another user: %v, %v, want DISPATCH_NOT_FOUND", got, err)
+	}
+	if n := w.riders.locates.Load(); n != before {
+		t.Errorf("another user's query read the location index %d times, want 0", n-before)
+	}
+
+	// 位置索引坏了：进展照常答，只是没有位置。
+	w.riders.down.Store(true)
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED); loc != nil {
+		t.Errorf("index down: rider location = %v, want none", loc)
+	}
+	w.riders.down.Store(false)
+
+	// 骑手断线超过在线的时限：状态还是 accepted，位置不给了（还没有被后台清理掉，靠查询时过滤）。
+	w.clock.Advance(rider.DefaultTTL + time.Second)
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED); loc != nil {
+		t.Errorf("stale rider: rider location = %v, want none", loc)
+	}
+	// 他重新上报之后又有了。
+	w.online(t, 1, 100)
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_ACCEPTED); loc == nil {
+		t.Error("rider reported again but his location is still missing")
+	}
+
+	// 送达之后不再给，哪怕他还在线、还在上报。
+	if _, err := w.server.CompleteDispatch(t.Context(), &locationv1.CompleteDispatchRequest{OrderId: 1, RiderId: 1}); err != nil {
+		t.Fatal(err)
+	}
+	w.clock.Advance(5 * time.Second)
+	w.online(t, 1, 50)
+	before = w.riders.locates.Load()
+	if loc := track(locationv1.DispatchStatus_DISPATCH_STATUS_DELIVERED); loc != nil {
+		t.Errorf("delivered: rider location = %v, want none", loc)
+	}
+	if n := w.riders.locates.Load(); n != before {
+		t.Errorf("a delivered order still read the location index %d times", n-before)
+	}
+}
+
+// 调用方自己放弃了（ctx 取消）：读位置的那一步返回它的错误，不把“没读到”当成“骑手不在线”答回去。
+func TestTrackingStopsWhenTheCallerGivesUp(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, 1)
+	w.online(t, 1, 100)
+	w.paid(t, 1)
+	w.matchOnce(t)
+	if _, err := w.server.AcceptDispatch(t.Context(), &locationv1.AcceptDispatchRequest{OrderId: 1, RiderId: 1, Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := w.server.GetDispatch(ctx, &locationv1.GetDispatchRequest{OrderId: 1, UserId: 101}); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetDispatch with a cancelled context: %v, %v, want context.Canceled", got, err)
+	}
 }

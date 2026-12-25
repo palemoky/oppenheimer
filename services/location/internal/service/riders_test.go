@@ -236,6 +236,10 @@ func (f *fakeIndex) Extent(ctx context.Context, _ int32) (geo.Box, bool, error) 
 	return geo.Box{}, false, f.call(ctx)
 }
 
+func (f *fakeIndex) Locate(ctx context.Context, _ int32, _ int64) (geo.Point, time.Time, bool, error) {
+	return geo.Point{}, time.Time{}, false, f.call(ctx)
+}
+
 // allThree 依次调用骑手的三个接口，返回各自的错误。
 func allThree(t *testing.T, svc *service.Service) [3]error {
 	t.Helper()
@@ -409,6 +413,38 @@ func TestSweepLoop(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Errorf("Start returned %v", err)
+	}
+}
+
+// 用户看骑手在哪时读位置的那一次（Locate，ADR-0086）参与熔断，和运维地图的读相反：它是请求路径上的轻读，
+// 失败说明的就是 Redis 有问题；熔断器打开之后它不再碰 Redis，直接答降级，调用方照常答进展、不带位置。
+func TestLocateTakesPartInTheBreaker(t *testing.T) {
+	idx := &fakeIndex{err: errors.New("redis is down")}
+	br := breaker.New(breaker.Config{Name: "test"})
+	switches := degrade.New("location", quiet)
+	riders := service.NewRiders(service.RidersConfig{Index: idx, Cities: []int32{1}, Switches: switches, Breaker: br, Logger: quiet})
+
+	for range breaker.DefaultFailures {
+		if _, _, _, err := riders.Locate(t.Context(), 1, 7); !service.ErrDegraded(err) {
+			t.Fatalf("Locate while the index fails: %v, want degraded", err)
+		}
+	}
+	if br.State() != breaker.Open {
+		t.Fatalf("breaker %s after %d failed Locate calls, want open", br.State(), breaker.DefaultFailures)
+	}
+	before := idx.calls.Load()
+	if _, _, _, err := riders.Locate(t.Context(), 1, 7); !service.ErrDegraded(err) || idx.calls.Load() != before {
+		t.Errorf("Locate while the breaker is open: %v, %d more calls to the index", err, idx.calls.Load()-before)
+	}
+
+	// 调用方自己取消了：不算失败，返回它的错误。
+	idx2 := &fakeIndex{block: true}
+	br2 := breaker.New(breaker.Config{Name: "test2"})
+	riders2 := service.NewRiders(service.RidersConfig{Index: idx2, Cities: []int32{1}, Switches: degrade.New("location", quiet), Breaker: br2, Logger: quiet})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := riders2.Locate(ctx, 1, 7); !errors.Is(err, context.Canceled) || br2.State() != breaker.Closed {
+		t.Errorf("Locate with a cancelled context: %v, breaker %s", err, br2.State())
 	}
 }
 

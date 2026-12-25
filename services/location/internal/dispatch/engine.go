@@ -58,6 +58,8 @@ type Riders interface {
 	SetBusy(ctx context.Context, cityID int32, riderID int64, atMs int64) error
 	ClearBusy(ctx context.Context, cityID int32, riderID int64) error
 	ReconcileBusy(ctx context.Context, cityID int32, busy []int64, nowMs, graceCutoffMs int64) (added, removed int, err error)
+	// Locate 返回骑手最新的位置，online 为 false 表示他不在线。给用户看自己这一单的骑手在哪用（ADR-0086）。
+	Locate(ctx context.Context, cityID int32, riderID int64) (pos geo.Point, reportedAt time.Time, online bool, err error)
 }
 
 // Config 是 Engine 的参数。零值的时长和半径取默认值。
