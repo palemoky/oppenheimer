@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/pkg/worker"
 	"github.com/palemoky/oppenheimer/services/order/internal/store"
 )
@@ -103,20 +104,71 @@ func (s *Sweeper) Stop(ctx context.Context) error { return s.loop.Stop(ctx) }
 // 库挂起不响应时，每个 slot 最多耗 SlotTimeout，之后照常扫下一个 slot。
 func (s *Sweeper) RunOnce(ctx context.Context) {
 	now := s.svc.now()
+	var landing landingState
 	for slot := range s.svc.store.Router().Slots() {
 		if ctx.Err() != nil {
 			return
 		}
-		s.sweepSlot(ctx, slot, now)
+		s.sweepSlot(ctx, slot, now, &landing)
 	}
 }
 
 // sweepSlot 在 SlotTimeout 内对一个 slot 做两类扫描。
-func (s *Sweeper) sweepSlot(ctx context.Context, slot int, now time.Time) {
+func (s *Sweeper) sweepSlot(ctx context.Context, slot int, now time.Time, landing *landingState) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.SlotTimeout)
 	defer cancel()
 	s.closeExpired(ctx, slot, now)
-	s.failStaleCreating(ctx, slot, now)
+	s.failStaleCreating(ctx, slot, now, landing)
+}
+
+// landingState 是这一轮里“落库是不是跟不上”的答案。第一次有创建超时的候选时才去问，一轮只问一次：
+// 平时没有候选，不为它多访问一次闸门。
+type landingState struct {
+	asked, behind bool
+}
+
+// landingBehind 报告现在是不是不该按创建超时让订单失败：落库最近报过“跟不上”（Service.noteLandingBehind），
+// 或者闸门刚从不可用恢复。
+//
+// 创建超时认的是“落库做到一半、没有人接着做了”的订单（消息进了死信、进程崩了）。落库停住的时候这个判断不成立：
+// 订单库或库存服务不通时，消费者手里的那一张卡在 CREATING 上一直在重试，它的 updated_at 不会动，
+// 停得比创建超时久，依赖一恢复清扫任务就和消费者的下一次重试抢。2026-12-23 断库 3 分钟的实验里抢赢了一张：
+// 库存已经预占成功、只差把状态写进库，被置成失败，4 秒之后消费者的重试才到。账是平的，但这张订单本来能成。
+// 和回收任务同一个问题、同一个记号（ADR-0082）：消费者每次没落成都往闸门里记一笔，记号还新就等。
+// 真的没人管的订单不会有人再记，记号过了窗口照常置为失败，只是晚这么久。
+//
+// 窗口取创建超时和两倍的消息处理时限里长的那个，和回收任务的取法一样（Reaper.landingBehind）；
+// 不超过记号留存的时间，否则永远问不出结果。
+//
+// 闸门刚恢复的那一段也等：闸门不可用期间记号写不进去，恢复之后读到“没有记号”说明不了落库是好的。
+// 只看本进程的熔断器，是有界的一段。
+//
+// **读不到记号时照常置为失败**，和回收任务相反（它读不到就不回收）。两边错了的代价不一样：
+// 回收任务回收错了，一张答过 202 的订单没了；这里等错了，闸门长时间不可用时卡在 CREATING 的订单
+// 永远不失败、预占的库存永远不释放，兜底任务等于停了。闸门不可用而落库又恰好停着时会抢，
+// 抢赢的结果是一张明确失败的订单，用户可以重下。
+func (s *Sweeper) landingBehind(ctx context.Context, now time.Time, st *landingState) bool {
+	if st.asked {
+		return st.behind
+	}
+	st.asked = true
+	window := min(max(s.cfg.CreateTimeout, 2*DefaultEventTimeout), stockgate.MaxLandingBehindWindow)
+	if s.svc.gateRecoveredWithin(window) {
+		st.behind = true
+		return true
+	}
+	err := s.svc.gateCallWithin(ctx, reapCallTimeout, func(ctx context.Context) error {
+		var err error
+		st.behind, err = s.svc.gate.LandingBehindWithin(ctx, now, window)
+		return err
+	})
+	if err != nil {
+		st.behind = false
+		if !isBreakerOpen(err) {
+			s.logger.WarnContext(ctx, "cannot tell whether the order landing is behind, failing stale creating orders as usual", "error", err)
+		}
+	}
+	return st.behind
 }
 
 // list 先在从库上列出候选，从库出错时在同一个 slot 的时限内改用主库再列一次。
@@ -179,12 +231,21 @@ func (s *Sweeper) closeOrder(ctx context.Context, r store.OrderRef, now time.Tim
 	// !ok：扫描之后被支付或取消抢先了，事件由抢先的一方写。
 }
 
-func (s *Sweeper) failStaleCreating(ctx context.Context, slot int, now time.Time) {
+func (s *Sweeper) failStaleCreating(ctx context.Context, slot int, now time.Time, landing *landingState) {
 	refs, err := s.list(ctx, slot, "stale creating", func(ctx context.Context, src store.Source) ([]store.OrderRef, error) {
 		return s.svc.store.ListStaleCreating(ctx, slot, now.Add(-s.cfg.CreateTimeout), s.cfg.BatchSize, src)
 	})
 	if err != nil {
 		s.logger.ErrorContext(ctx, "list stale creating orders failed", "slot", slot, "error", err)
+		return
+	}
+	if len(refs) == 0 {
+		return
+	}
+	if s.landingBehind(ctx, now, landing) {
+		s.logger.WarnContext(ctx, "order landing is failing or just recovered, not failing stale creating orders yet",
+			"slot", slot, "candidates", len(refs))
+		createTimeoutDeferred.Add(ctx, 1)
 		return
 	}
 	for _, r := range refs {

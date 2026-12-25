@@ -181,3 +181,99 @@ func TestSweeperStartReturnsOnContextCancel(t *testing.T) {
 		}
 	})
 }
+
+// 落库停住的时候（这里是库存服务调不通，预占其实已经生效、结果没拿到），消费者手里的那一张卡在 CREATING 上一直在重试。
+// 它不是没人管的订单：依赖一恢复，下一次重试就把它落成。清扫任务在落库报过“跟不上”的这段时间里不按创建超时让它失败。
+// 改之前：停得比创建超时久，恢复时清扫任务先到一步，这张订单被置为失败（2026-12-23 断库实验里的那一张）。
+func TestSweeperWaitsWhileLandingFails(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	o := e.submit(t, 1, "k", items(skuA, 2))
+	id := o.GetOrderId()
+
+	// 停 3 分钟：消费者每 10 秒重试一次，每次都失败；清扫任务每一轮都看到这张超时的 CREATING。
+	for elapsed := time.Duration(0); elapsed < 3*time.Minute; elapsed += 10 * time.Second {
+		e.inv.inject("Reserve", fault{errAfterApply: errTimeout})
+		if err := e.land(t, id); err == nil {
+			t.Fatalf("%s into the outage landing succeeded, want an error", elapsed)
+		}
+		e.sweeper.RunOnce(t.Context())
+		wantStatus(t, e.load(t, id), orderv1.OrderStatus_ORDER_STATUS_CREATING)
+		e.clock.Advance(10 * time.Second)
+	}
+	if d := counterDelta(t, "order.sweeper.create_timeout.deferred", nil, func() {
+		e.sweeper.RunOnce(t.Context())
+	}); d != 1 {
+		t.Fatalf("create_timeout.deferred grew by %d, want 1", d)
+	}
+
+	// 恢复：消费者的下一次重试把它落成，清扫任务再来也不动它。
+	e.mustLand(t, id)
+	e.sweeper.RunOnce(t.Context())
+	wantStatus(t, e.load(t, id), orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT)
+	if n := e.inv.appliedCount("Reserve"); n != 1 {
+		t.Errorf("reserve applied %d times, want 1", n)
+	}
+	wantStock(t, e.inv, skuA, 998, 2, 0)
+	e.wantBalanced(t, skuA)
+
+	// 落库不再报了之后，真的没人管的订单照常失败：失败过一次、消息进了死信，没有人再记。
+	orphan := e.submit(t, 2, "orphan", items(skuA, 1))
+	e.inv.inject("Reserve", fault{errAfterApply: errTimeout})
+	if err := e.land(t, orphan.GetOrderId()); err == nil {
+		t.Fatal("landing the orphan succeeded, want an error")
+	}
+	e.clock.Advance(DefaultCreateTimeout - time.Second)
+	e.sweeper.RunOnce(t.Context())
+	wantStatus(t, e.load(t, orphan.GetOrderId()), orderv1.OrderStatus_ORDER_STATUS_CREATING)
+	e.clock.Advance(2 * time.Second)
+	e.sweeper.RunOnce(t.Context())
+	stored := e.load(t, orphan.GetOrderId())
+	wantStatus(t, stored, orderv1.OrderStatus_ORDER_STATUS_FAILED)
+	if stored.FailReason != ReasonCreateTimeout {
+		t.Errorf("fail_reason = %q, want %q", stored.FailReason, ReasonCreateTimeout)
+	}
+	e.consumeEvents(t)
+	wantStock(t, e.inv, skuA, 998, 2, 0)
+	e.wantBalanced(t, skuA)
+}
+
+// 读不到“落库跟不上”的记号时（闸门的熔断器打开着）清扫任务照常让超时的 CREATING 失败：
+// 兜底任务不能因为闸门不可用就停下来，否则卡住的订单永远不失败、预占的库存永远不释放。
+func TestSweeperFailsStaleCreatingWhenGateUnreadable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	svc := degradeService(t, e, 3, nil)
+	sweeper, err := NewSweeper(svc, SweeperConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := submitWith(t, svc, 1, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := o.GetOrderId()
+	// 落库失败两次，第二次在创建超时前 11 秒：到期时记号还新，读得到的话清扫任务会等。
+	e.inv.inject("Reserve", fault{errAfterApply: errTimeout})
+	if err := landWith(t, e, svc, id); err == nil {
+		t.Fatal("landing succeeded, want an error")
+	}
+	e.clock.Advance(DefaultCreateTimeout - 10*time.Second)
+	e.inv.inject("Reserve", fault{errAfterApply: errTimeout})
+	if err := landWith(t, e, svc, id); err == nil {
+		t.Fatal("landing succeeded, want an error")
+	}
+	e.clock.Advance(11 * time.Second)
+	sweeper.RunOnce(t.Context())
+	wantStatus(t, e.load(t, id), orderv1.OrderStatus_ORDER_STATUS_CREATING)
+
+	for range 3 {
+		svc.gateBreaker.Report(false)
+	}
+	sweeper.RunOnce(t.Context())
+	stored := e.load(t, id)
+	wantStatus(t, stored, orderv1.OrderStatus_ORDER_STATUS_FAILED)
+	if stored.FailReason != ReasonCreateTimeout {
+		t.Errorf("fail_reason = %q, want %q", stored.FailReason, ReasonCreateTimeout)
+	}
+}
