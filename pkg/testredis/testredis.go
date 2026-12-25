@@ -32,9 +32,12 @@ func New(t testing.TB) (client redis.UniversalClient, prefix string) {
 		t.Skipf("%s is not set; run `make up` and `make test`", AddrEnv)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 读写超时放长到 5 秒。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接在第一次使用时才握手，
+	// 本机到 Redis 的端口转发停顿 1 秒，开头的 PING 就报 i/o timeout（go-redis 不重试握手的超时），
+	// 和被测的代码无关的用例跟着失败。放长之后只是慢一点。验证超时本身的用例各自建客户端，不用这里的。
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	client, err := redisx.Open(ctx, redisx.Config{Addr: addr})
+	client, err := redisx.Open(ctx, redisx.Config{Addr: addr, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("open redis: %v", err)
 	}
