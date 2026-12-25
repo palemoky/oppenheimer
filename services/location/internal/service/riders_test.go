@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -227,6 +228,13 @@ func (f *fakeIndex) Nearby(ctx context.Context, _ int32, _ geo.Point, _ float64,
 	return nil, f.call(ctx)
 }
 func (f *fakeIndex) Sweep(ctx context.Context, _ int32) (int, error) { return 0, f.call(ctx) }
+func (f *fakeIndex) View(ctx context.Context, _ int32, _ geo.Box, _, _ int) (rider.View, error) {
+	return rider.View{}, f.call(ctx)
+}
+
+func (f *fakeIndex) Extent(ctx context.Context, _ int32) (geo.Box, bool, error) {
+	return geo.Box{}, false, f.call(ctx)
+}
 
 // allThree 依次调用骑手的三个接口，返回各自的错误。
 func allThree(t *testing.T, svc *service.Service) [3]error {
@@ -402,4 +410,88 @@ func TestSweepLoop(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Errorf("Start returned %v", err)
 	}
+}
+
+// 运维地图的读（View、Extent）看开关和熔断器，但不参与熔断：它失败多少次熔断器都不打开，
+// 熔断器不是闭合的时候它也不去碰 Redis、不占半开时的那一个探测名额。
+func TestMapReadsStayOutOfTheBreaker(t *testing.T) {
+	idx := &fakeIndex{err: errors.New("the query took too long")}
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	br := breaker.New(breaker.Config{Name: "test", Now: func() time.Time { return time.Unix(0, now.Load()) }})
+	switches := degrade.New("location", quiet)
+	riders := service.NewRiders(service.RidersConfig{Index: idx, Cities: []int32{1}, Switches: switches, Breaker: br, Logger: quiet})
+	svc := service.New(nil, nil, riders, quiet)
+	box := geo.Box{MinLat: 31, MaxLat: 32, MinLng: 121, MaxLng: 122}
+
+	// 不认识的城市不碰索引。
+	if _, err := riders.View(t.Context(), 9, box, 100, 100); !errors.Is(err, service.ErrUnknownCity) {
+		t.Errorf("unknown city: %v", err)
+	}
+	if _, _, err := riders.Extent(t.Context(), 9); !errors.Is(err, service.ErrUnknownCity) || idx.calls.Load() != 0 {
+		t.Errorf("unknown city: %v, %d calls", err, idx.calls.Load())
+	}
+
+	// 失败 20 次（熔断器是连续 5 次失败就打开）：错误原样返回，不是降级，熔断器还是闭合的。
+	for range 10 {
+		if _, err := riders.View(t.Context(), 1, box, 100, 100); err == nil || service.ErrDegraded(err) {
+			t.Fatalf("View: %v, want the index error itself", err)
+		}
+		if _, _, err := riders.Extent(t.Context(), 1); err == nil || service.ErrDegraded(err) {
+			t.Fatalf("Extent: %v, want the index error itself", err)
+		}
+	}
+	if br.State() != breaker.Closed || idx.calls.Load() != 20 {
+		t.Fatalf("after 20 failed map reads: breaker %s, %d calls", br.State(), idx.calls.Load())
+	}
+
+	// 真正的请求把熔断器打开之后，地图不再碰索引。
+	for range breaker.DefaultFailures {
+		_, err := svc.ReportRiderLocation(t.Context(), reportReq(1, center, time.Now()))
+		wantDegraded(t, err)
+	}
+	if br.State() != breaker.Open {
+		t.Fatalf("breaker %s, want open", br.State())
+	}
+	before := idx.calls.Load()
+	if _, err := riders.View(t.Context(), 1, box, 100, 100); !service.ErrDegraded(err) {
+		t.Errorf("View while the breaker is open: %v", err)
+	}
+	// 半开：那一个探测名额留给真正的请求。
+	now.Add(int64(breaker.DefaultCooldown + time.Second))
+	if _, _, err := riders.Extent(t.Context(), 1); !service.ErrDegraded(err) {
+		t.Errorf("Extent while the breaker is half-open: %v", err)
+	}
+	if got := idx.calls.Load(); got != before {
+		t.Errorf("the index was called %d times by the map while the breaker was not closed", got-before)
+	}
+	idx.set(nil, false)
+	if _, err := svc.ReportRiderLocation(t.Context(), reportReq(1, center, time.Now())); err != nil {
+		t.Fatalf("the probe: %v", err)
+	}
+	if _, err := riders.View(t.Context(), 1, box, 100, 100); err != nil || br.State() != breaker.Closed {
+		t.Errorf("after recovery: %v, breaker %s", err, br.State())
+	}
+
+	// 开关关着也一样。
+	if err := switches.SetMode(service.SwitchRiderLocation, degrade.ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	before = idx.calls.Load()
+	if _, err := riders.View(t.Context(), 1, box, 100, 100); !service.ErrDegraded(err) || idx.calls.Load() != before {
+		t.Errorf("View with the switch off: %v", err)
+	}
+}
+
+// 地图的一次读有自己的时限，不会被一个挂住的 Redis 拖住不放。
+func TestMapReadTimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		idx := &fakeIndex{block: true}
+		riders := service.NewRiders(service.RidersConfig{Index: idx, Cities: []int32{1}, Switches: degrade.New("location", quiet), Logger: quiet})
+		start := time.Now()
+		_, err := riders.View(t.Context(), 1, geo.Box{}, 100, 100)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != service.DefaultViewTimeout {
+			t.Errorf("View on a hung index: %v after %v", err, time.Since(start))
+		}
+	})
 }
