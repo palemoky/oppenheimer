@@ -23,16 +23,16 @@
 
 **写于 2026-12-25 约 15:50 UTC。**主人对“在集群上跑一次 1.2 万名骑手、10 分钟的上报压测来看地图”的五步说了“可以”，做完了。过程和数字在[阶段 10 计划](plan/phase-10-lbs.md)“10c”的最后一项，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（地图怎么做的、PR、location 上集群）。
 
-- **运维看的骑手地图（10c）除了可选项都做完了**：location 管理端口（8087）上的 `/ops/map`，不经过入口。代码在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（对 `main`，**没有合并**），**CI 43 项全部通过**（最新的已推送提交 `9cf5242`）；location 的镜像 `1fea6bc-p4` 12-25 14:14 UTC 起在集群上。
+- **运维看的骑手地图（10c）除了可选项都做完了**：location 管理端口（8087）上的 `/ops/map`，不经过入口。代码在 PR [#63](https://github.com/palemoky/oppenheimer/pull/63)（对 `main`，**没有合并**），**代码的那次 CI 43 项全部通过**（`9cf5242`；之后只多了文档提交）；location 的镜像 `1fea6bc-p4` 12-25 14:14 UTC 起在集群上。
 - **在集群上配着真实的上报看过了（15:29 到 15:39 UTC）**：`RIDERS=12000 ORDER_RATE=0 DURATION=10m`，三个城市合起来正好 12000 人在图上，全城是格子计数，放大后是逐个的点。`redis-geo` 上 `ZCOUNT` 0.68 微秒一条，带 1700 个成员的 `ZMSCORE` 0.30 毫秒一条，地图的命令占 `redis-geo` 命令时间的 0.3%，不用加缓存。上报 144 万次，p99 10.6 毫秒；**失败 90 次，全在开头第一秒、地图还没开的时候，原因没有查**（gateway 刚滚动完 35 秒）。gateway 的两次滚动这次都没有探到 503（12-20 的两次各有约 41 秒），也没有查为什么。
 - **都恢复了**：gateway 回到平常的配置（清单和压测前逐字相同，骑手的路由经入口是 404），`port-forward` 关了，本机 `make up-core` 起着，本机的演示收拾干净了，集群的位置索引是空的，派单的不变量成立。
-- **这次的文档改动没有提交**（工作区里）：ADR-0085 的“后果”和状态、阶段 10 计划“10c”、本文件、`progress/phase-9.md`。只改了文档，没有跑 `make lint test`。
+- **这次的文档改动提交并推到 PR #63 上了**（`9e81414`，主人说的“可以”）：ADR-0085 的“后果”和状态、阶段 10 计划“10c”、本文件、`progress/phase-9.md`。只改了文档，没有跑 `make lint test`；推送后的 CI 派给子 Agent 盯了，写这一条时还没有结果。
 
 - 知道的小毛病：`RiskBlockedTrailLost` 在 12-23 的压测里响过一段，没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响，没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。骑手场景的数据文件只在 `~/oppenheimer-k6/data/rider-cluster.json`，仓库的 `tmp/k6data/` 里没有了，跑的时候带 `DATA_FILE=`。
 
 ## 等主人定的
 
-1. **PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 合不合并**（CI 全过；它带着 `phase-11-rust-targets` 的三个文档提交，合并后那个分支可以删）。**这次补的文档改动要不要提交、推到这个 PR 上。**
+1. **PR [#63](https://github.com/palemoky/oppenheimer/pull/63) 合不合并**（CI 全过；它带着 `phase-11-rust-targets` 的三个文档提交，合并后那个分支可以删）。
 2. 用户看的订单追踪做不做（要另写 ADR：对外接口、订单归属、推送方式）；地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个（`docs/ROADMAP.md`）。
 3. **清扫任务的创建超时要不要也看“落库跟不上”的记号**：建议不急着改。只影响断库那一刻正好做到一半的订单（每条 lane 最多一张），用户看到明确的失败。要改的话是 order 的 `Sweeper` 里加一次和回收任务一样的检查，涉及订单状态，由主会话写。
 4. 两条事件喂的规则什么时候从观察改成生效：建议不变，先观察几天。
@@ -55,7 +55,7 @@
 
 ## 下一步
 
-1. **看“等主人定的”第 1、2 条。**阶段 11 搁置了，要做时从 ADR-0084 接着来。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；两个工作节点按内存 requests 是 92%、94%。coupon 上集群：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all coupon`，`services.sh render coupon` 和 `helm get manifest` 比过再 `deploy coupon`。
+1. **先 `gh pr checks 63` 确认文档提交的 CI，再看“等主人定的”第 1、2 条。**阶段 11 搁置了，要做时从 ADR-0084 接着来。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；两个工作节点按内存 requests 是 92%、94%。coupon 上集群：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all coupon`，`services.sh render coupon` 和 `helm get manifest` 比过再 `deploy coupon`。
 2. 以后再做压测或故障实验：风控的准备和收尾在[计划文件](plan/phase-9-risk.md)“压测的收尾”和“故障实验”两处，领券的在阶段 8 计划“阶段 8 留下的三个问题”的“三轮共用的”；脚本在 `tmp/9b-faults/`、`tmp/p8-left/`（不入库）；`wait-quiet`、`recon` 带 `LOADTEST_IMAGE_TAG=848a1ad-r9`。**领券的压测现在带着风控那一跳，和 12-21 之前的数不能直接比。故障注入要主人在当次会话里明说同意**，上一个会话记在这里的同意不算。
 3. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**：risk 上集群时要加它和消费组 `risk.decisions`；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
 4. 集群上的 e2e：`make cluster-e2e`（约 6 分钟，另加构建十个镜像约 6 分钟；会停订单从库的应用线程，不要和对账同时跑）。加一个服务时要改的：`scripts/cluster/e2e.sh` 的镜像清单、`e2e.Dockerfile`、`test-job.yaml` 的变量、需要基线数据的加进 `seed-job.yaml`。
