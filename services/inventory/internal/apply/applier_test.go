@@ -233,32 +233,37 @@ func TestConcurrentWritersAndAppliers(t *testing.T) {
 // 扫到队尾遇到没提交的插入就等，等的时候后面又有新的插入，一直等到凑满一批，一批要“批大小 / 写入速率”秒；
 // 删行的语句在表的统计信息说“没几行”时走全表扫描，同样被队尾挡住，而且没有上限。
 // 改之前这个用例里一批要 3 秒以上（1000 行、每秒 300 行）。
+//
+// 一批“快不快”用这期间别人提交了多少行来量，不用秒表：追着队尾跑的一批要等到队尾又长出将近一整批才结束，
+// 和机器快慢无关；而机器忙的时候应用和写入一起变慢，正常的一批也可能超过一秒（CI 上出现过 1.98 秒）。
 func TestAppliersKeepUpWithSteadyWrites(t *testing.T) {
 	const (
-		sku      = 1
-		rate     = 300                   // 每秒写入的增量行数
-		hold     = 15 * time.Millisecond // 写入的事务开着多久：集群上提交要等刷盘和半同步，队尾总有几个没提交的
-		writeFor = 4 * time.Second
-		// 一批的上限。正常是几毫秒到几十毫秒，留出带 -race 的 CI 的余量；追着队尾跑时是 3 秒以上。
-		slowBatch = 1500 * time.Millisecond
+		sku   = 1
+		rate  = 300                   // 每秒写入的增量行数
+		hold  = 15 * time.Millisecond // 写入的事务开着多久：集群上提交要等刷盘和半同步，队尾总有几个没提交的
+		total = 4 * rate              // 一共写多少行。按行数而不是按时间停：机器慢也写得够一批
+		// 一批期间提交的行数的上限。正常是几行到几十行；追着队尾跑时实测是 1000 行以上（一批 DefaultBatch 行，
+		// 或者删除被挡到写入停下来为止）。
+		maxDuring = apply.DefaultBatch * 8 / 10
 	)
 	f := newFixture(t)
 	f.addSKU(t, sku, 1_000_000)
 	ctx := t.Context()
 
 	var (
-		stop     atomic.Bool
-		appliers sync.WaitGroup
-		slowest  atomic.Int64 // 纳秒
+		stop      atomic.Bool
+		appliers  sync.WaitGroup
+		committed atomic.Int64 // 已提交的写入
+		most      atomic.Int64 // 一批期间提交的行数，取最多的一批
 	)
 	for range 2 {
 		appliers.Go(func() {
 			for !stop.Load() {
-				start := time.Now()
-				res, err := f.store.ApplyPending(ctx, apply.DefaultBatch, nil, start)
-				d := int64(time.Since(start))
-				for old := slowest.Load(); d > old; old = slowest.Load() {
-					if slowest.CompareAndSwap(old, d) {
+				before := committed.Load()
+				res, err := f.store.ApplyPending(ctx, apply.DefaultBatch, nil, time.Now())
+				n := committed.Load() - before
+				for old := most.Load(); n > old; old = most.Load() {
+					if most.CompareAndSwap(old, n) {
 						break
 					}
 				}
@@ -282,7 +287,7 @@ func TestAppliersKeepUpWithSteadyWrites(t *testing.T) {
 	)
 	tick := time.NewTicker(time.Second / rate)
 	defer tick.Stop()
-	for deadline := time.Now().Add(writeFor); time.Now().Before(deadline); {
+	for range total {
 		<-tick.C
 		order := written.Add(1)
 		writers.Go(func() {
@@ -293,6 +298,7 @@ func TestAppliersKeepUpWithSteadyWrites(t *testing.T) {
 				time.Sleep(hold)
 				return nil
 			})
+			committed.Add(1)
 		})
 	}
 	// 写入刚停的这一刻看积压：跟得上的话只有队尾的几十行。
@@ -301,8 +307,8 @@ func TestAppliersKeepUpWithSteadyWrites(t *testing.T) {
 	stop.Store(true)
 	appliers.Wait()
 
-	if d := time.Duration(slowest.Load()); d > slowBatch {
-		t.Errorf("slowest ApplyPending took %v with writes at %d rows/s, want under %v: the locking scan is chasing the tail of the table", d, rate, slowBatch)
+	if n := most.Load(); n > maxDuring {
+		t.Errorf("%d rows were committed during one ApplyPending (%d written in total), want at most %d: the locking scan is chasing the tail of the table", n, total, maxDuring)
 	}
 	if backlog > rate {
 		t.Errorf("%d pending rows while writing at %d rows/s, want well under a second of writes", backlog, rate)

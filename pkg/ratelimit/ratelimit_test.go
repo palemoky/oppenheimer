@@ -21,6 +21,8 @@ type harness struct {
 	name    string
 	limiter ratelimit.Limiter
 	advance func(t *testing.T, d time.Duration)
+	// now 是限流器用的时钟：进程内的是假时钟，Redis 的在真的走。
+	now func() time.Time
 }
 
 func harnesses(t *testing.T) []harness {
@@ -28,11 +30,13 @@ func harnesses(t *testing.T) []harness {
 	// 进程内：可拨动的时钟。
 	var now atomic.Int64
 	now.Store(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC).UnixNano())
-	local := ratelimit.NewLocal(ratelimit.LocalConfig{Now: func() time.Time { return time.Unix(0, now.Load()) }})
+	fake := func() time.Time { return time.Unix(0, now.Load()) }
+	local := ratelimit.NewLocal(ratelimit.LocalConfig{Now: fake})
 	hs := []harness{{
 		name:    "local",
 		limiter: local,
 		advance: func(_ *testing.T, d time.Duration) { now.Add(int64(d)) },
+		now:     fake,
 	}}
 
 	// Redis：脚本用的是 Redis 自己的时钟，拨不动。让时间过去 d 等价于把每个桶的 ts 往回挪 d。
@@ -40,6 +44,7 @@ func harnesses(t *testing.T) []harness {
 	hs = append(hs, harness{
 		name:    "redis",
 		limiter: ratelimit.NewRedis(rdb, prefix),
+		now:     time.Now,
 		advance: func(t *testing.T, d time.Duration) {
 			t.Helper()
 			keys, err := rdb.Keys(t.Context(), prefix+"rl:*").Result()
@@ -88,13 +93,26 @@ func req(key string, rate float64, burst int) ratelimit.Request {
 	return ratelimit.Request{Key: key, Limit: ratelimit.Limit{Rate: rate, Burst: burst}}
 }
 
-// near 判断 got 在 want 的 ±tol 之内。Redis 的时钟在走，两次调用之间会多补一点点。
-func near(got, want, tol time.Duration) bool { return got >= want-tol && got <= want+tol }
+// wantRetryAfter 断言 got 是 full（补一个令牌要的时间）减去 since 以来已经补上的部分。
+//
+// Redis 的时钟在走，从桶第一次被扣到被拒绝之间花了多久，要等的时间就短多少。所以下界按实际用时算，
+// 不用固定的误差：CI 上前 5 个请求花过 180 毫秒。进程内的时钟没有动，用时是零，仍然要求恰好是 full。
+// 上界不随用时放宽：无论多慢都不该让调用方多等。
+func wantRetryAfter(t *testing.T, h harness, got, full time.Duration, since time.Time) {
+	t.Helper()
+	const tol = 50 * time.Millisecond // 两边时钟的微小偏差和取整
+	elapsed := h.now().Sub(since)
+	if got < full-elapsed-tol || got > full+tol {
+		t.Fatalf("RetryAfter = %s, want %s minus at most the %s that passed since the first request", got, full, elapsed)
+	}
+}
 
 // 新桶是满的：能连过 burst 个，下一个被拒绝，并告诉调用方大约 1/rate 之后再来。
+// 速率取得低（10 秒一个），再慢的机器也不会在前几个请求之间补满一个令牌。下面几个用例同理。
 func TestBurstThenDeny(t *testing.T) {
 	forEach(t, func(t *testing.T, h harness) {
-		r := req("u1", 2, 5)
+		r := req("u1", 0.1, 5)
+		start := h.now()
 		if got := take(t, h, 5, r); got != 5 {
 			t.Fatalf("first %d requests: %d allowed, want all (a new bucket is full)", 5, got)
 		}
@@ -102,16 +120,14 @@ func TestBurstThenDeny(t *testing.T) {
 		if d.Allowed || d.Denied != 0 {
 			t.Fatalf("6th request = %+v, want denied by bucket 0", d)
 		}
-		if !near(d.RetryAfter, 500*time.Millisecond, 50*time.Millisecond) {
-			t.Fatalf("RetryAfter = %s, want about 500ms (one token at 2/s)", d.RetryAfter)
-		}
+		wantRetryAfter(t, h, d.RetryAfter, 10*time.Second, start)
 	})
 }
 
 // 被拒绝之后等 RetryAfter 就有一个令牌；按速率补充；补到容量为止。
 func TestRefillAtRateUpToBurst(t *testing.T) {
 	forEach(t, func(t *testing.T, h harness) {
-		r := req("u1", 10, 5)
+		r := req("u1", 0.1, 5)
 		take(t, h, 5, r)
 		d := allow(t, h, r)
 		if d.Allowed {
@@ -125,10 +141,10 @@ func TestRefillAtRateUpToBurst(t *testing.T) {
 			t.Fatal("got two tokens after waiting for one")
 		}
 
-		// 300 毫秒补 3 个。
-		h.advance(t, 300*time.Millisecond)
+		// 30 秒补 3 个。
+		h.advance(t, 30*time.Second)
 		if got := take(t, h, 10, r); got != 3 {
-			t.Fatalf("after 300ms at 10/s: %d allowed, want 3", got)
+			t.Fatalf("after 30s at 0.1/s: %d allowed, want 3", got)
 		}
 		// 很久不用也只补到容量。
 		h.advance(t, time.Hour)
@@ -141,9 +157,10 @@ func TestRefillAtRateUpToBurst(t *testing.T) {
 // 两个桶一起判断：一个有令牌、一个没有时拒绝，而且有令牌的那个不被扣。
 func TestAllBucketsOrNone(t *testing.T) {
 	forEach(t, func(t *testing.T, h harness) {
-		user, route := req("user:1", 1, 3), req("route:create", 1, 2)
+		user, route := req("user:1", 0.1, 3), req("route:create", 0.1, 2)
 		// 另一个用户把接口的桶用光。
 		other := req("user:2", 1, 10)
+		start := h.now()
 		for i := range 2 {
 			if !allow(t, h, other, route).Allowed {
 				t.Fatalf("request %d of the other user denied", i)
@@ -153,9 +170,7 @@ func TestAllBucketsOrNone(t *testing.T) {
 		if d.Allowed || d.Denied != 1 {
 			t.Fatalf("decision = %+v, want denied by bucket 1 (the route)", d)
 		}
-		if !near(d.RetryAfter, time.Second, 50*time.Millisecond) {
-			t.Fatalf("RetryAfter = %s, want about 1s", d.RetryAfter)
-		}
+		wantRetryAfter(t, h, d.RetryAfter, 10*time.Second, start)
 		// 被接口拒绝的那几次没有消耗这个用户的配额：单独看，他的桶还是满的。
 		for range 5 {
 			allow(t, h, user, route)
@@ -169,7 +184,8 @@ func TestAllBucketsOrNone(t *testing.T) {
 // 两个桶都没有令牌：Denied 是第一个，RetryAfter 是等得最久的那个。
 func TestDeniedReportsFirstBucketAndLongestWait(t *testing.T) {
 	forEach(t, func(t *testing.T, h harness) {
-		fast, slow := req("fast", 10, 1), req("slow", 0.5, 1)
+		fast, slow := req("fast", 0.2, 1), req("slow", 0.1, 1)
+		start := h.now()
 		if !allow(t, h, fast, slow).Allowed {
 			t.Fatal("first request denied")
 		}
@@ -177,9 +193,8 @@ func TestDeniedReportsFirstBucketAndLongestWait(t *testing.T) {
 		if d.Allowed || d.Denied != 0 {
 			t.Fatalf("decision = %+v, want denied by bucket 0", d)
 		}
-		if !near(d.RetryAfter, 2*time.Second, 100*time.Millisecond) {
-			t.Fatalf("RetryAfter = %s, want about 2s (the slow bucket)", d.RetryAfter)
-		}
+		// 慢的那个桶是 10 秒一个，快的是 5 秒。
+		wantRetryAfter(t, h, d.RetryAfter, 10*time.Second, start)
 	})
 }
 
