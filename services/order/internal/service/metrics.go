@@ -37,7 +37,9 @@ var (
 	paymentDelayHist   = otelx.Histogram(meter, "order.payment.delay", "Time from a payment result to the order becoming paid")
 	reclaimedCounter   = otelx.Counter(meter, "order.sweeper.reclaimed", "Orders and holds reclaimed by background tasks, by kind")
 	reapDeferred       = otelx.Counter(meter, "order.gate.reap.deferred", "Reaper rounds that left overdue unclaimed holds alone, by reason")
-	readsCounter       = otelx.Counter(meter, "order.reads", "Display reads by the source of the result and read mode")
+	// 清扫任务在一个 slot 上有创建超时的候选、因为落库跟不上而这一轮没有动它们的次数（Sweeper.landingBehind）。
+	createTimeoutDeferred = otelx.Counter(meter, "order.sweeper.create_timeout.deferred", "Sweeper slot scans that left stale creating orders alone because the landing is behind")
+	readsCounter          = otelx.Counter(meter, "order.reads", "Display reads by the source of the result and read mode")
 )
 
 const (

@@ -142,7 +142,8 @@ func TestSweeperSlotTimeoutSkipsHungDB(t *testing.T) {
 		OrderEventsTopic: testEventsTopic,
 		Relays:           e.kickers(),
 	})
-	const slotTimeout = 100 * time.Millisecond
+	// 健康的库上关单也受这个时限约束，所以它不能短：100 毫秒时机器一忙，关单那条语句自己就超时了。
+	const slotTimeout = 2 * time.Second
 	sw, err := NewSweeper(svc, SweeperConfig{SlotTimeout: slotTimeout})
 	if err != nil {
 		t.Fatal(err)
@@ -150,8 +151,8 @@ func TestSweeperSlotTimeoutSkipsHungDB(t *testing.T) {
 
 	start := time.Now()
 	sw.RunOnce(t.Context())
-	// 库 0 上有 4 个 slot，每个最多耗一个 SlotTimeout；留足余量，只排除“卡住不返回”。
-	if elapsed, limit := time.Since(start), 20*slotTimeout*time.Duration(e.router.Slots()); elapsed > limit {
+	// 每个 slot 最多耗一个 SlotTimeout（挂起的库 0 上有 4 个）；留出余量，只排除“卡住不返回”。
+	if elapsed, limit := time.Since(start), 2*slotTimeout*time.Duration(e.router.Slots()); elapsed > limit {
 		t.Errorf("RunOnce took %s with a hung db, want under %s", elapsed, limit)
 	}
 

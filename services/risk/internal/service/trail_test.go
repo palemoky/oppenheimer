@@ -35,13 +35,22 @@ type fakeSender struct {
 	// block 非 nil 时 Send 一直等到它被关闭或 ctx 结束。entered 每次进入 Send 时收到一个信号。
 	block   chan struct{}
 	entered chan struct{}
+	// delay 大于 0 时 Send 先等这么久（ctx 结束就提前返回）。
+	delay time.Duration
 }
 
 func (f *fakeSender) Send(ctx context.Context, recs ...kafkax.Record) ([]error, error) {
 	f.mu.Lock()
 	f.ctxErrs = append(f.ctxErrs, ctx.Err())
-	block, entered, fail := f.block, f.entered, f.err
+	block, entered, fail, delay := f.block, f.entered, f.err, f.delay
 	f.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return make([]error, len(recs)), ctx.Err()
+		}
+	}
 	if entered != nil {
 		select {
 		case entered <- struct{}{}:
@@ -360,6 +369,75 @@ func TestTrailBlockedRecordsSendSynchronously(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
+	})
+	// 等的人放手之后，这一条到底算什么由发送的结果定：发成功不是“只在日志里”，发失败才是。
+	// 指标在同一个分支里记（sent_late、logged），这里用那个分支独有的日志作证。
+	const onlyCopy = "the log is its only copy"
+	t.Run("a send confirmed after the wait is not reported as lost", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &fakeSender{delay: 200 * time.Millisecond}
+			tr, logs := newTestTrail(t, s, func(c *TrailConfig) { c.BlockedSendTimeout = 50 * time.Millisecond })
+			tr.Record(t.Context(), testRecord(41, 7), true)
+			if !strings.Contains(logs.joined(), "blocked decision not confirmed") {
+				t.Fatalf("giving up the wait did not log the record: %q", logs.joined())
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if _, n := s.total(); n != 1 {
+				t.Fatalf("sent %d records after the wait, want 1", n)
+			}
+			if strings.Contains(logs.joined(), onlyCopy) {
+				t.Errorf("a record that reached Kafka was reported as lost: %q", logs.joined())
+			}
+		})
+	})
+	t.Run("a send that fails after the wait is reported with its decision id", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &fakeSender{delay: 200 * time.Millisecond, err: errors.New("kafka down")}
+			tr, logs := newTestTrail(t, s, func(c *TrailConfig) { c.BlockedSendTimeout = 50 * time.Millisecond })
+			tr.Record(t.Context(), testRecord(4242, 7), true)
+			if strings.Contains(logs.joined(), onlyCopy) {
+				t.Fatalf("reported as lost before the send finished: %q", logs.joined())
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if out := logs.joined(); !strings.Contains(out, onlyCopy) || !strings.Contains(out, "decision_id=4242") {
+				t.Errorf("the failed send was not reported: %q", out)
+			}
+		})
+	})
+	// 发送恰好在时限到的那一刻结束：等的人和发送的协程抢着定去向，每条记录必须正好被一方认领。
+	// 发送是失败的，所以两种认领都留下一行日志：等的人拿到错误（带 kafka down），或者协程报“只在日志里”。
+	t.Run("a send finishing at the deadline is settled exactly once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const n = 32
+			s := &fakeSender{delay: 50 * time.Millisecond, err: errors.New("kafka down")}
+			tr, logs := newTestTrail(t, s, func(c *TrailConfig) { c.BlockedSendTimeout = 50 * time.Millisecond })
+			var wg sync.WaitGroup
+			for i := range n {
+				wg.Go(func() { tr.Record(t.Context(), testRecord(int64(500+i), 7), true) })
+			}
+			wg.Wait()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			logs.mu.Lock()
+			defer logs.mu.Unlock()
+			var byWaiter, byLate, gaveUp int
+			for _, l := range logs.logs {
+				switch {
+				case strings.Contains(l, onlyCopy):
+					byLate++
+				case strings.Contains(l, "error=kafka down"):
+					byWaiter++
+				case strings.Contains(l, "not confirmed in time"):
+					gaveUp++
+				}
+			}
+			t.Logf("%d settled by the waiter, %d by the sender", byWaiter, byLate)
+			if byWaiter+byLate != n || gaveUp != byLate {
+				t.Errorf("%d records: %d settled by the waiter, %d by the sender, %d waits given up", n, byWaiter, byLate, gaveUp)
+			}
+		})
 	})
 	t.Run("sends in flight are capped", func(t *testing.T) {
 		s := &fakeSender{block: make(chan struct{})}

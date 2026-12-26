@@ -119,6 +119,9 @@ type Config struct {
 	// LandingFailureSpan 是落库健康的熔断器打开之前，连续失败至少要持续的时间，见 DefaultLandingFailureSpan。
 	// 零值表示只数次数（测试用；cmd/order 给 DefaultLandingFailureSpan）。
 	LandingFailureSpan time.Duration
+	// GateTimeout 是对库存闸门一次调用的时限，零值用 gateTimeout（300 毫秒，理由见它的注释）。
+	// 生产不设；测试里放长，不验证时限的用例就不会因为机器忙而碰到它。
+	GateTimeout time.Duration
 	// Backlog 是受理端的背压（stockgate.BacklogLimit），零值表示不限制。
 	// MaxWait 必须小于回收任务的宽限期，由调用方保证（见 cmd/order 的配置检查）。
 	Backlog stockgate.BacklogLimit
@@ -284,6 +287,8 @@ type Service struct {
 	swAdmission *degrade.Switch
 	// gateBreaker 保护闸门所在的 Redis，所有闸门调用都经过它（gateCall）。
 	gateBreaker *breaker.Breaker
+	// gateTimeout 是一次闸门调用的时限，见 Config.GateTimeout。
+	gateTimeout time.Duration
 	// gateRecoveredAt 是 gateBreaker 最近一次回到关闭的时刻（UnixNano），0 表示没有打开过。
 	gateRecoveredAt atomic.Int64
 	// behindMarkedAt 是这个进程上一次去闸门里记“落库跟不上”的时刻（UnixNano），0 表示没有记过，见 noteLandingBehind。
@@ -393,6 +398,7 @@ func New(d Deps, cfg Config) (*Service, error) {
 		cacheTTL:       cmp.Or(cfg.OrderCacheTTL, DefaultOrderCacheTTL),
 		cacheNullTTL:   cmp.Or(cfg.OrderCacheNullTTL, DefaultOrderCacheNullTTL),
 		backlog:        cfg.Backlog,
+		gateTimeout:    cmp.Or(cfg.GateTimeout, gateTimeout),
 		readMode:       cfg.ReadMode,
 		marks:          d.Marks,
 		pinTTL:         cmp.Or(cfg.ReadPinTTL, DefaultReadPinTTL),

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -38,6 +39,9 @@ type GateConfig struct {
 	Backlog stockgate.BacklogLimit
 	// FailureSpan 是闸门的熔断器打开之前连续失败至少要持续的时间，0 用 DefaultGateFailureSpan。
 	FailureSpan time.Duration
+	// Timeout 是请求路径上对闸门一次调用的时限，0 用 gateTimeout（300 毫秒，理由见它的注释）。
+	// 生产不设；测试里放长，不验证时限的用例就不会因为机器忙而碰到它。
+	Timeout time.Duration
 	// Off 可选：返回 true 时 gated 的批次不受理（人工开关，pkg/degrade）。
 	Off func() bool
 	// MemoryWatermarkPercent 是闸门已用内存占上限的百分比到多少就停止受理（gatememory.go），取值 0 到 99。
@@ -47,7 +51,7 @@ type GateConfig struct {
 }
 
 const (
-	// gateTimeout 是请求路径上对闸门一次调用的时限。理由同 order 的 gateTimeout：脚本是几十微秒的事，
+	// gateTimeout 是请求路径上对闸门一次调用的默认时限（GateConfig.Timeout）。理由同 order 的 gateTimeout：脚本是几十微秒的事，
 	// 300 毫秒容得下一次 TCP 重传，再长就是 Redis 卡住了，不如快点答“暂时不可用”。
 	gateTimeout = 300 * time.Millisecond
 	// landGateTimeout 是落库和回收任务对闸门一次调用的时限。没有人在等，可以宽一些。
@@ -102,7 +106,7 @@ func (s *Service) gateCallWithin(ctx context.Context, d time.Duration, fn func(c
 }
 
 func (s *Service) gateCall(ctx context.Context, fn func(context.Context) error) error {
-	return s.gateCallWithin(ctx, gateTimeout, fn)
+	return s.gateCallWithin(ctx, cmp.Or(s.gateCfg.Timeout, gateTimeout), fn)
 }
 
 // gateRecoveredWithin 报告闸门的熔断器是不是在最近 d 之内才恢复。回收任务据此先不回收（见 GateReaper.RunOnce）。

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -103,7 +104,11 @@ func (t *Trail) Record(ctx context.Context, rec *riskv1.DecisionRecord, blocked 
 		return
 	}
 	if err := t.sendBlocked(ctx, rec); err != nil {
-		trailRecords.Add(ctx, 1, trailLogged)
+		// 等不到确认的那一种先不计数：发送还在后台，结果出来时由 sendBlocked 里的协程记成 sent_late 或 logged。
+		// 日志现在就打：进程在结果出来之前退出的话，这一行是唯一的一份。
+		if !errors.Is(err, errBlockedSendSlow) {
+			trailRecords.Add(ctx, 1, trailLogged)
+		}
 		t.cfg.Logger.WarnContext(ctx, "blocked decision not confirmed by the trail topic in time, logging it instead",
 			"error", err, "record", protojson.Format(rec))
 		return
@@ -131,6 +136,11 @@ var errBlockedSendBusy = errors.New("service: too many trail sends in flight")
 //
 // 在途的发送有上限（blocked 信号量）：Kafka 不可用时每条被拦的决策都会留下一个等 5 秒的协程，
 // 攻击流量下被拦的可以很多。满了就不发，直接进日志。
+//
+// 等的人走了之后，这一条的去向由发送的协程记：之后发成功是 sent_late（日志里一条、库里也一条），
+// 发失败才是 logged（只在日志里）。原来等不到就记 logged，2026-12-23 压测里两条被拦的决策各等过了 50 毫秒，
+// 告警 RiskBlockedTrailLost 说“库里没有这些决策”，而两条都在库里。谁来记用一次 CAS 定：
+// 协程先到，结果交给等的人；等的人先到，协程自己记。
 func (t *Trail) sendBlocked(ctx context.Context, rec *riskv1.DecisionRecord) error {
 	kr, err := t.record(rec)
 	if err != nil {
@@ -144,11 +154,24 @@ func (t *Trail) sendBlocked(ctx context.Context, rec *riskv1.DecisionRecord) err
 	// 不跟着请求的 ctx 取消：调用方超时放手了，这条留痕也要发出去。链路信息还留着。
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trailSendTimeout)
 	done := make(chan error, 1)
+	// settled 由先到的一方置位：发送的协程（结果交给等的人）或者等的人（时限到了，放手）。
+	var settled atomic.Bool
 	go func() {
 		defer func() { <-t.blocked }()
 		defer cancel()
 		_, err := t.cfg.Sender.Send(sctx, kr)
-		done <- err
+		if settled.CompareAndSwap(false, true) {
+			done <- err
+			return
+		}
+		// 等的人已经走了，记录在那时打进了日志。
+		if err != nil {
+			trailRecords.Add(sctx, 1, trailLogged)
+			t.cfg.Logger.ErrorContext(sctx, "blocked decision's trail send failed after the wait was given up, the log is its only copy",
+				"error", err, "decision_id", rec.GetDecisionId())
+			return
+		}
+		trailRecords.Add(sctx, 1, trailSentLate)
 	}()
 	timer := time.NewTimer(t.cfg.BlockedSendTimeout)
 	defer timer.Stop()
@@ -156,6 +179,10 @@ func (t *Trail) sendBlocked(ctx context.Context, rec *riskv1.DecisionRecord) err
 	case err := <-done:
 		return err
 	case <-timer.C:
+		if !settled.CompareAndSwap(false, true) {
+			// 协程刚好先到：结果已经在 done 里（有缓冲，不会等）。
+			return <-done
+		}
 		return errBlockedSendSlow
 	}
 }

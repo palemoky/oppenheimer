@@ -18,6 +18,7 @@
 - **`CouponClaimLost`**：`coupon_claim_lost_total` 在 10 分钟里有增加（按 `reason`）。平时应当是 0，没有 `for`，一次就响。`reason` 的含义：
   - `hold_gone`：落库时闸门里的占用已经不在，券也不在库里。占用被回收任务还掉了（消息排队超过宽限期），或者 redis-gate 丢了数据（主从切换最后几百毫秒的写入没复制过去，或整个实例的数据没了）。同一条消息重复投递时这个值可能多记。
   - `no_stock`、`user_limit`、`duplicate_key`：占用还在，但库拒掉了。库里这个 slot 的配额不够、这个用户已到上限、或者幂等键早已有一张券。原因是闸门里的数偏了（Redis 丢过数据之后装载，闸门多放了人），库是最后一道关，所以拒掉。
+- **`CouponClaimUnavailable`**：领券被答成 `503 COUPON_UNAVAILABLE` 的速率超过每秒 1 次，持续 1 分钟（`coupon_claim_rejections_total{reason="COUPON_UNAVAILABLE"}`）。coupon 自己是好的，依赖坏了。gated 的批次请求路径上没有 MySQL，库不通时库的熔断器不会打开、`BreakerOpen` 不响，断库期间只有这一条能响；`CouponClaimLost`、`CouponLandingSlow` 都要等恢复之后。
 - **`CouponLandingSlow`**：`coupon_land_delay_seconds`（从放行到写进库）的 p99 超过 15 秒，持续 2 分钟。15 秒是回收宽限期（1 分钟）和背压等待上限（`CLAIM_MAX_WAIT`，默认 30 秒）的一半，意思是队尾的消息离被回收已经不远。阈值是拟的，等第二版压测量到真实的落库延迟后再定。平时没有 gated 批次的流量，没有观测值，不响。
 - **`CouponGateHoldsStuck`**：`coupon_gate_claimed_holds`（闸门里已认领、还没结清的占用数，回收任务每轮读一次）大于 0，持续 15 分钟。平时接近 0。回收任务只还未认领的占用，不会动已认领的，所以它们要人看。
 
@@ -54,6 +55,12 @@
    `scripts/cluster/monitoring.sh promql 'sum(rate(coupon_claim_gate_full_total{k8s_namespace_name="oppenheimer"}[5m]))'`，大于 0 就是。按 [redis-gate-memory.md](redis-gate-memory.md) 处理；已经放行的照常落库。
 
 ## 常见的原因和各自的处理
+
+**`CouponClaimUnavailable` 响了：先分清是哪个依赖**
+
+- coupon 的日志里是 `worker id lease expired`、`coupon id generator cannot issue ids now`：**到分片库不通**。券号的节点号租约在库里，续不上约 20 到 35 秒后过期，之后所有领券被拒，库通了几秒内自己恢复。看 coupon 到 `mysql-main` 的网络和主库（[mysql-down.md](mysql-down.md)）。恢复之后盯着 `CouponClaimLost`：断库超过回收宽限期时，断库前放进来的人可能丢券（ADR-0082 之后回收任务会等落库，12-23 重做时一个没丢）。
+- `coupon_claim_gate_full_total` 在涨：闸门的内存到了 70% 的水位（ADR-0073），照“先看什么”第 9 步处理。
+- 都不是：落库的消息发不出去（Kafka），或者调闸门超时（`redis-gate` 过载，阶段 8 小结第 8 节）。
 
 **库断过之后又通了，落库却迟迟不动，日志里是 `lock coupon batch <批次>: context deadline exceeded`**
 
@@ -121,4 +128,5 @@
 - 2026-12-21 02:03 到 02:17 UTC，`CouponLandingSlow`：第二版第一次上集群压测（G1、G2）。落库的语句逐条发，一个 slot 每秒只落 86 到 100 张。之后落库改成一批八条多行语句（PR #48），每秒 2000 人次时落库延迟 p99 0.5 秒。
 - 2026-12-21 03:51 到 04:00 UTC，`CouponClaimLost`（`hold_gone`）：故障实验 F3，压测途中把 `coupon:gate:*` 的键全删了。丢了 7 个人（得到过 200、最后没有券），零超发，批次自己重新装载。没有做补救。
 - 2026-12-21 约 07:10 UTC：“先看什么”里的命令在集群上逐条试过，都能用。那时闸门的主库在 `redis-gate-1`。
+- 2026-12-22 15:48、12-23 00:41 和 01:44 UTC 三次断库实验（coupon 到 `mysql-main` 主库丢包 3 分钟）：断库期间领券每秒约 1200 次全部被拒，**没有一条告警在这 3 分钟里响**。12-26 查了：`BreakerOpen` 不响是设计如此（gated 的请求路径不碰库，库的熔断器只包请求路径），当时的预期写错了；被拒的原因码落在 `other` 里，没有规则看它。补了 `CouponClaimUnavailable` 和单列的原因码，**新的 coupon 镜像和规则都还没有上集群**。
 - 过程都在[阶段计划](../plan/phase-8-coupon.md)“视压测结果做领券第二版”一项。

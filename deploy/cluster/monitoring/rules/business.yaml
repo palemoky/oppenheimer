@@ -653,6 +653,22 @@ spec:
             summary: "最近 10 分钟有 {{ $value | humanize }} 次领券已经答了 200 而最后没有券（原因 {{ $labels.reason }}）"
             description: "闸门放行、用户得到过 200，落库时没有给出券。按 reason：hold_gone 是落库时闸门里的占用已经不在了，被回收任务还掉（消息排队超过宽限期）或者 redis-gate 丢了数据（主从切换）；no_stock、user_limit、duplicate_key 是库拒掉了闸门放行的那一张，多半是 Redis 丢过数据之后闸门多放了，库是最后一道，会自己收敛，不要手工改 Redis 里的数。先看 coupon_gate_reaped_total 有没有涨、redis-gate 有没有切换。"
             runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
+        # 领券在大面积答“服务用不了”（503 COUPON_UNAVAILABLE，降级）。gated 的批次请求路径上没有 MySQL，库不通时
+        # 库的熔断器（coupon-db-N）不会打开，BreakerOpen 不响；先坏的是券号的节点号租约（断库后二三十秒过期），之后每个请求都被拒。
+        # 2026-12-22、12-23 三次断库实验里，断库的 3 分钟内没有一条告警：最早的是恢复之后的 CouponClaimLost 或 CouponLandingSlow。
+        # 每秒超过 1 次、持续 1 分钟：偶尔一次（配额连着被抢、闸门的一次超时）不算。阈值是拟的。
+        # 标签 reason="COUPON_UNAVAILABLE" 是 2026-12-26 才从 other 里单列出来的，更早的 coupon 镜像上这一条不会响。
+        - alert: CouponClaimUnavailable
+          expr: |
+            sum by (service_name) (rate(coupon_claim_rejections_total{k8s_namespace_name="oppenheimer",reason="COUPON_UNAVAILABLE"}[1m])) > 1
+          for: 1m
+          labels:
+            severity: warning
+            service: "{{ $labels.service_name }}"
+          annotations:
+            summary: "领券每秒有 {{ $value | humanize }} 次被答成“服务用不了”，已经 1 分钟以上"
+            description: "coupon 自己是好的，它依赖的东西不行了：分片库不通（节点号租约过期，日志里是 worker id lease expired）、闸门的内存到了水位、或者落库的消息发不出去。用户看到的是 503 COUPON_UNAVAILABLE，按幂等键重试是安全的。先分清是哪一种：看 coupon 的 WARN 日志和 coupon_claim_gate_full_total，再看 coupon 到 mysql-main、redis-gate、Kafka 通不通。"
+            runbook_url: https://github.com/palemoky/oppenheimer/blob/main/docs/runbooks/coupon-claim-gate.md
         # 从闸门放行到券写进库里的时间。15 秒是回收宽限期（CLAIM_REAP_GRACE，1 分钟）和背压等待上限（CLAIM_MAX_WAIT，30 秒）里
         # 较小的那个的一半：落库延迟到 15 秒，说明队尾的消息离被回收（那就是 CouponClaimLost 的 hold_gone）已经不远。
         # 阈值是拟的，等第二版的压测量到真实的落库延迟之后再定。平时没有 gated 批次的流量，没有观测值，这一条不响。

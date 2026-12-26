@@ -407,7 +407,8 @@ func TestSweeperHungReplicaFallsBackInTime(t *testing.T) {
 		OrderEventsTopic: testEventsTopic,
 		Relays:           e.kickers(),
 	})
-	const slotTimeout = 400 * time.Millisecond
+	// 两次从库等待之后，留给主库的只有约四分之一：400 毫秒时是 100 毫秒，机器忙的时候不够列出并处理一个订单。
+	const slotTimeout = 2 * time.Second
 	sw, err := NewSweeper(svc, SweeperConfig{SlotTimeout: slotTimeout})
 	if err != nil {
 		t.Fatal(err)

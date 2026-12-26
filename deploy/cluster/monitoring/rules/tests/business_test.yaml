@@ -1305,6 +1305,39 @@ tests:
           - labels: '{reason="user_limit"}'
             value: 1
 
+  # cu1. 领券被答成“服务用不了”：5 分钟起每秒 20 次（30 秒一个点，每个点加 600）。速率过线之后满 1 分钟响；
+  # 别的原因码（领完了）再多也不响；停了之后恢复。
+  - name: cu1_coupon_claim_unavailable_fires_and_recovers
+    interval: 30s
+    input_series:
+      - series: 'coupon_claim_rejections_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="COUPON_UNAVAILABLE"}'
+        values: '0x10 0+600x12 7200x20'
+      - series: 'coupon_claim_rejections_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="COUPON_SOLD_OUT"}'
+        values: '0+6000x42'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponClaimUnavailable",alertstate="firing"})
+        eval_time: 5m30s
+        exp_samples: []
+      - expr: count(ALERTS{alertname="CouponClaimUnavailable",alertstate="firing",severity="warning",service="coupon"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: count(ALERTS{alertname="CouponClaimUnavailable"})
+        eval_time: 15m
+        exp_samples: []
+
+  # cu2. 偶尔几次（10 分钟里 6 次）不响。
+  - name: cu2_coupon_claim_unavailable_ignores_a_trickle
+    interval: 30s
+    input_series:
+      - series: 'coupon_claim_rejections_total{k8s_namespace_name="oppenheimer",service_name="coupon",k8s_pod_name="coupon-a",reason="COUPON_UNAVAILABLE"}'
+        values: '0 1 1 2 2 2 3 3 4 4 4 5 5 5 6 6 6 6 6 6 6'
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="CouponClaimUnavailable"})
+        eval_time: 10m
+        exp_samples: []
+
   # cs1. 落库慢：每个观测值都落在 (10, 30] 秒的桶里，p99 约 30 秒，超过 15 秒满 2 分钟响；落库的延迟都在 10 秒以内时不响。
   - name: cs1_coupon_landing_slow_fires_after_2m
     interval: 30s

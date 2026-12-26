@@ -24,7 +24,7 @@ var (
 	counterFetches = otelx.Counter(meter, "risk.counter.fetches",
 		"取计数的那一次 Redis 往返的结果：ok、error、breaker_open、off")
 	trailRecords = otelx.Counter(meter, "risk.trail.records",
-		"留痕的去向：sent、dropped_full（队列满，只会是通过的决策）、send_error、logged（被拦的决策发不出去，打进了日志）")
+		"留痕的去向：sent、dropped_full（队列满，只会是通过的决策）、send_error、sent_late（被拦的决策没在时限里等到确认、之后发成功了，日志里也有一份）、logged（被拦的决策没发出去，只在日志里）")
 	trailStored = otelx.Counter(meter, "risk.trail.stored",
 		"写进库的留痕条数（重复投递的不重复计）")
 )
@@ -42,6 +42,7 @@ var (
 	trailDroppedFull = metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", "dropped_full")))
 	trailSendError   = metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", "send_error")))
 	trailLogged      = metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", "logged")))
+	trailSentLate    = metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", "sent_late")))
 )
 
 // decisionOpts 是热路径上的标签组合，预先建好：场景 × 结果 × 是否降级。

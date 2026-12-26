@@ -100,8 +100,9 @@ func TestGateBreakerFailsFast(t *testing.T) {
 	e := newEnv(t)
 	o := e.mustPending(t, 1, "landed")
 	sent := e.sender.sendCount()
-	svc := degradeService(t, e, 2, func(d *Deps, _ *Config) {
+	svc := degradeService(t, e, 2, func(d *Deps, c *Config) {
 		d.Gate = stockgate.New(blackHoleRedis(t), e.prefix)
+		c.GateTimeout = gateTimeout
 	})
 
 	// 第一个请求：Hold 超时一次、撤销超时一次，正好两次失败，熔断器打开。
@@ -183,8 +184,9 @@ func TestLandingWaitsForGate(t *testing.T) {
 	e := newEnv(t)
 	o := e.submit(t, 1, "queued", items(skuA, 1))
 	rows := e.orderRows(t)
-	bad := degradeService(t, e, 2, func(d *Deps, _ *Config) {
+	bad := degradeService(t, e, 2, func(d *Deps, c *Config) {
 		d.Gate = stockgate.New(blackHoleRedis(t), e.prefix)
+		c.GateTimeout = gateTimeout
 	})
 
 	// 多于默认的 10 次：消费者不设重试上限（cmd/order），这里确认 handler 每一次都给出“稍后重试”。
