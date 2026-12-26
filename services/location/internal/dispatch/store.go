@@ -26,6 +26,7 @@ import (
 	eventv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/event/v1"
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/outbox"
+	"github.com/palemoky/oppenheimer/services/location/internal/geo"
 )
 
 // Status 是派单的状态，数值和 dispatches.status 一致。
@@ -534,6 +535,28 @@ func (s *Store) DuePending(ctx context.Context, now time.Time, limit int) ([]*Di
 func (s *Store) ExpiredOffers(ctx context.Context, now time.Time, limit int) ([]*Dispatch, error) {
 	return s.list(ctx, "SELECT "+dispatchColumns+" FROM dispatches WHERE status = ? AND offer_expire_at <= ? ORDER BY offer_expire_at LIMIT ?",
 		StatusOffered, now, limit)
+}
+
+// UnderwayInBox 返回一个城市里派给了骑手、还没送达的派单（OFFERED、ACCEPTED），门店或者收货点落在矩形里的（含边），
+// 最多 limit 条，顺序不保证。给运维地图用（ADR-0085）。box 不能跨 180 度经线。
+func (s *Store) UnderwayInBox(ctx context.Context, cityID int32, box geo.Box, limit int) ([]*Dispatch, error) {
+	query, args := underwayInBoxQuery(cityID, box, limit)
+	return s.list(ctx, query, args...)
+}
+
+// underwayInBoxQuery 返回 UnderwayInBox 的 SQL 和参数。单独拿出来是为了在测试里 EXPLAIN 同一条语句。
+//
+// 只有 status 走索引，城市和坐标是逐行比的：扫过的行数是所有城市在途的派单数，它不会超过骑手数（一名骑手最多一单），
+// 和表里越积越多的已送达的派单无关。FORCE INDEX 是因为表小、或者在途的占多数时，优化器会改成全表扫描。
+func underwayInBoxQuery(cityID int32, box geo.Box, limit int) (string, []any) {
+	return "SELECT " + dispatchColumns + ` FROM dispatches FORCE INDEX (idx_dispatches_offer)
+		WHERE status IN (?, ?) AND city_id = ?
+		  AND ((store_lat BETWEEN ? AND ? AND store_lng BETWEEN ? AND ?) OR (dest_lat BETWEEN ? AND ? AND dest_lng BETWEEN ? AND ?))
+		LIMIT ?`, []any{
+		StatusOffered, StatusAccepted, cityID,
+		box.MinLat, box.MaxLat, box.MinLng, box.MaxLng,
+		box.MinLat, box.MaxLat, box.MinLng, box.MaxLng, limit,
+	}
 }
 
 func (s *Store) list(ctx context.Context, query string, args ...any) ([]*Dispatch, error) {

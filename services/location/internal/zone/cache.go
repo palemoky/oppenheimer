@@ -91,6 +91,20 @@ func (c *Cache) CheckStore(storeID int64, p geo.Point) (r Result, found bool) {
 	return Result{Deliverable: e.polygon.Contains(p), Version: e.version, MerchantID: e.merchant}, true
 }
 
+// Vertices 返回门店现在的配送范围的顶点（首尾不重复），没有配送范围时返回 nil。给运维地图画图用（ADR-0085），不做 I/O。
+//
+// 返回的是副本，调用方可以随便改：缓存里的多边形正被 Check 不加锁地读着，不能把它自己的切片交出去。
+func (c *Cache) Vertices(storeID int64) []geo.Point {
+	c.mu.RLock()
+	e, ok := c.zones[storeID]
+	c.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	// 多边形创建后不再改变，出了锁再复制。
+	return e.polygon.Vertices()
+}
+
 // Refresh 把数据库里比水位新的配送范围全部装进来。启动时水位是 0，装的就是全量。
 //
 // 中途失败时已经装进来的那几页留着，水位停在最后一页的末尾，下一次从那里接着拉：

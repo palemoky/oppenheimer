@@ -28,6 +28,10 @@ const (
 
 	// insertBatch 是一条多行 INSERT 的行数。一行最多 9 个占位符，1000 行离预处理语句 65535 个占位符的上限还远。
 	insertBatch = 1000
+
+	// boxCells 是按矩形查门店时最多用多少个 GeoHash 前缀，每个前缀是索引上的一段范围。
+	// 32 正好是一个字符的全部格子，所以再大的矩形也有一档放得下。
+	boxCells = 32
 )
 
 // Store 是 stores 表的一行里由调用方给的部分。
@@ -301,4 +305,46 @@ func (d *DB) CityIDs(ctx context.Context) ([]int32, error) {
 		return nil, fmt.Errorf("read city ids: %w", err)
 	}
 	return out, nil
+}
+
+// StoresInBox 返回一个城市在矩形里（含边）的门店，最多 limit 家，顺序不保证。给运维地图用（ADR-0085）。
+// box 必须是合法的、不跨 180 度经线的。
+func (d *DB) StoresInBox(ctx context.Context, cityID int32, box geo.Box, limit int) ([]Store, error) {
+	query, args := storesInBoxQuery(cityID, box, limit)
+	rows, err := d.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query stores in box: %w", err)
+	}
+	defer rows.Close()
+	var out []Store
+	for rows.Next() {
+		var s Store
+		if err := rows.Scan(&s.ID, &s.MerchantID, &s.CityID, &s.Pos.Lat, &s.Pos.Lng); err != nil {
+			return nil, fmt.Errorf("scan store: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read stores in box: %w", err)
+	}
+	return out, nil
+}
+
+// storesInBoxQuery 返回 StoresInBox 的 SQL 和参数。单独拿出来是为了在测试里 EXPLAIN 同一条语句。
+//
+// 用 GeoHash 的前缀而不是 pos 上的空间索引：lat、lng 就在这个索引里，不在矩形里的候选不用回表就能去掉；
+// 空间索引每一行要做球面上的计算，而且宽的视野要拆成几个多边形（见 storeindex.MySQLSpatial）。
+// city_id 不在索引里，要回表才能比，但只有落在矩形里的行才回表，够 limit 家就停。
+func storesInBoxQuery(cityID int32, box geo.Box, limit int) (string, []any) {
+	prefixes := geo.CoverBox(box, boxCells, GeoHashPrecision)
+	args := make([]any, 0, len(prefixes)+6)
+	for _, p := range prefixes {
+		// 前缀只由 GeoHash 的 32 个字符组成，没有 LIKE 的通配符，不用转义。
+		args = append(args, p+"%")
+	}
+	args = append(args, box.MinLat, box.MaxLat, box.MinLng, box.MaxLng, cityID, limit)
+	// FORCE INDEX 的理由同 storeindex.GeoHash：该走哪个索引是确定的，不让优化器按统计信息去猜。
+	return `SELECT id, merchant_id, city_id, lat, lng FROM stores FORCE INDEX (idx_stores_geohash_cover)
+		WHERE (geohash LIKE ?` + strings.Repeat(" OR geohash LIKE ?", len(prefixes)-1) + `)
+		  AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ? AND city_id = ? LIMIT ?`, args
 }

@@ -505,7 +505,7 @@ func TestLocateManyTakesPartInTheBreaker(t *testing.T) {
 	}
 }
 
-// 运维地图的读（View、Extent）看开关和熔断器，但不参与熔断：它失败多少次熔断器都不打开，
+// 运维地图的读（View、Extent、PeekMany）看开关和熔断器，但不参与熔断：它失败多少次熔断器都不打开，
 // 熔断器不是闭合的时候它也不去碰 Redis、不占半开时的那一个探测名额。
 func TestMapReadsStayOutOfTheBreaker(t *testing.T) {
 	idx := &fakeIndex{err: errors.New("the query took too long")}
@@ -521,11 +521,14 @@ func TestMapReadsStayOutOfTheBreaker(t *testing.T) {
 	if _, err := riders.View(t.Context(), 9, box, 100, 100); !errors.Is(err, service.ErrUnknownCity) {
 		t.Errorf("unknown city: %v", err)
 	}
+	if _, err := riders.PeekMany(t.Context(), 9, []int64{1}); !errors.Is(err, service.ErrUnknownCity) {
+		t.Errorf("unknown city: %v", err)
+	}
 	if _, _, err := riders.Extent(t.Context(), 9); !errors.Is(err, service.ErrUnknownCity) || idx.calls.Load() != 0 {
 		t.Errorf("unknown city: %v, %d calls", err, idx.calls.Load())
 	}
 
-	// 失败 20 次（熔断器是连续 5 次失败就打开）：错误原样返回，不是降级，熔断器还是闭合的。
+	// 失败 30 次（熔断器是连续 5 次失败就打开）：错误原样返回，不是降级，熔断器还是闭合的。
 	for range 10 {
 		if _, err := riders.View(t.Context(), 1, box, 100, 100); err == nil || service.ErrDegraded(err) {
 			t.Fatalf("View: %v, want the index error itself", err)
@@ -533,9 +536,12 @@ func TestMapReadsStayOutOfTheBreaker(t *testing.T) {
 		if _, _, err := riders.Extent(t.Context(), 1); err == nil || service.ErrDegraded(err) {
 			t.Fatalf("Extent: %v, want the index error itself", err)
 		}
+		if _, err := riders.PeekMany(t.Context(), 1, []int64{1}); err == nil || service.ErrDegraded(err) {
+			t.Fatalf("PeekMany: %v, want the index error itself", err)
+		}
 	}
-	if br.State() != breaker.Closed || idx.calls.Load() != 20 {
-		t.Fatalf("after 20 failed map reads: breaker %s, %d calls", br.State(), idx.calls.Load())
+	if br.State() != breaker.Closed || idx.calls.Load() != 30 {
+		t.Fatalf("after 30 failed map reads: breaker %s, %d calls", br.State(), idx.calls.Load())
 	}
 
 	// 真正的请求把熔断器打开之后，地图不再碰索引。
@@ -549,6 +555,9 @@ func TestMapReadsStayOutOfTheBreaker(t *testing.T) {
 	before := idx.calls.Load()
 	if _, err := riders.View(t.Context(), 1, box, 100, 100); !service.ErrDegraded(err) {
 		t.Errorf("View while the breaker is open: %v", err)
+	}
+	if _, err := riders.PeekMany(t.Context(), 1, []int64{1}); !service.ErrDegraded(err) {
+		t.Errorf("PeekMany while the breaker is open: %v", err)
 	}
 	// 半开：那一个探测名额留给真正的请求。
 	now.Add(int64(breaker.DefaultCooldown + time.Second))

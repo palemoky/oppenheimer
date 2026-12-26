@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -746,4 +748,75 @@ func ignoreNotOffered(err error) error {
 		return nil
 	}
 	return err
+}
+
+// 运维地图上在途的派单：只有 OFFERED、ACCEPTED，门店或者收货点在视野里的，这个城市的。
+func TestUnderwayInBox(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, 5)
+	f.create(t, 1) // PENDING
+	f.create(t, 2) // OFFERED
+	f.offer(t, 2, 1, 2)
+	for _, id := range []int64{3, 4} { // 3 停在 ACCEPTED，4 送达
+		f.create(t, id)
+		f.offer(t, id, 1, id)
+		if _, _, err := f.st.Accept(t.Context(), id, id, 1, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := f.st.Complete(t.Context(), 4, 4, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.create(t, 5) // FAILED
+	if failed, err := f.st.Fail(t.Context(), 5, 1, dispatch.ReasonNoRider, t0.Add(10*time.Minute)); err != nil || !failed {
+		t.Fatalf("fail: %v, %v", failed, err)
+	}
+
+	// 门店在 (31.23, 121.47)，收货点在 (31.24, 121.48)。
+	around := func(lat, lng float64) geo.Box {
+		return geo.Box{MinLat: lat - 0.002, MaxLat: lat + 0.002, MinLng: lng - 0.002, MaxLng: lng + 0.002}
+	}
+	both := geo.Box{MinLat: 31.2, MaxLat: 31.3, MinLng: 121.4, MaxLng: 121.5}
+	for _, tc := range []struct {
+		name  string
+		city  int32
+		box   geo.Box
+		limit int
+		want  []int64
+	}{
+		{"both ends in view", testCity, both, 10, []int64{2, 3}},
+		{"only the store in view", testCity, around(31.23, 121.47), 10, []int64{2, 3}},
+		{"only the destination in view", testCity, around(31.24, 121.48), 10, []int64{2, 3}},
+		// 纬度是收货点的、经度是门店的：两端都不在里面，四个条件不能串起来用。
+		{"neither end in view", testCity, around(31.24, 121.47), 10, nil},
+		{"far away", testCity, around(39.9, 116.4), 10, nil},
+		{"another city", testCity + 1, both, 10, nil},
+		{"limit", testCity, both, 1, []int64{2}},
+	} {
+		got, err := f.st.UnderwayInBox(t.Context(), tc.city, tc.box, tc.limit)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var ids []int64
+		for _, d := range got {
+			ids = append(ids, d.OrderID)
+			if d.RiderID != d.OrderID {
+				t.Errorf("%s: order %d has rider %d, want %d", tc.name, d.OrderID, d.RiderID, d.OrderID)
+			}
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, tc.want) {
+			t.Errorf("%s: orders %v, want %v", tc.name, ids, tc.want)
+		}
+	}
+
+	query, args := dispatch.UnderwayInBoxQuery(testCity, both, 501)
+	var plan string
+	if err := f.db.QueryRowContext(t.Context(), "EXPLAIN FORMAT=TREE "+query, args...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "Index range scan on dispatches using idx_dispatches_offer") || strings.Contains(plan, "Table scan") {
+		t.Errorf("does not use a range of the status index:\n%s", plan)
+	}
+	t.Log(plan)
 }
