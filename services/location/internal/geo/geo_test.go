@@ -416,6 +416,46 @@ func TestCoverWholeWorldAtThePole(t *testing.T) {
 	}
 }
 
+// 矩形里（含边和角）的点都要被盖住，前缀的个数不超过上限，而且选的是放得下的最细的一档。
+func TestCoverBoxContainsTheWholeBox(t *testing.T) {
+	r := rand.New(rand.NewPCG(11, 11))
+	check := func(box Box) {
+		t.Helper()
+		prefixes := CoverBox(box, 32, 10)
+		if len(prefixes) == 0 || len(prefixes) > 32 {
+			t.Fatalf("CoverBox(%+v): %d prefixes", box, len(prefixes))
+		}
+		points := []Point{{box.MinLat, box.MinLng}, {box.MinLat, box.MaxLng}, {box.MaxLat, box.MinLng}, {box.MaxLat, box.MaxLng}}
+		for range 32 {
+			points = append(points, Point{
+				Lat: box.MinLat + r.Float64()*(box.MaxLat-box.MinLat),
+				Lng: box.MinLng + r.Float64()*(box.MaxLng-box.MinLng),
+			})
+		}
+		for _, p := range points {
+			if !coveredBy(p, prefixes) {
+				t.Fatalf("CoverBox(%+v) = %v misses %+v", box, prefixes, p)
+			}
+		}
+	}
+	for range 3000 {
+		// 边长从几米到几十度都要有，所以指数是均匀的。
+		sw, size := randPoint(r, 90), math.Pow(10, r.Float64()*6-4.5)
+		check(Box{MinLat: sw.Lat, MaxLat: min(sw.Lat+size, 90), MinLng: sw.Lng, MaxLng: min(sw.Lng+2*size, 180)})
+	}
+	check(Box{MinLat: -90, MaxLat: 90, MinLng: -180, MaxLng: 180})
+	check(Box{MinLat: 31.23, MaxLat: 31.23, MinLng: 121.47, MaxLng: 121.47})
+	check(Box{MinLat: -1, MaxLat: 1, MinLng: -1, MaxLng: 1})
+
+	// 上海一个城区大小的视野：5 位的格子（约 4.9 公里乘 4.2 公里）放得下，6 位的就太多了。
+	if got := CoverBox(Box{MinLat: 31.15, MaxLat: 31.3, MinLng: 121.4, MaxLng: 121.55}, 32, 10); len(got[0]) != 5 {
+		t.Errorf("a 15 km box is covered by %d-character cells, want 5: %v", len(got[0]), got)
+	}
+	if got := CoverBox(Box{MinLat: -90, MaxLat: 90, MinLng: -180, MaxLng: 180}, 31, 10); !slices.Equal(got, []string{""}) {
+		t.Errorf("no level fits: %v, want a single empty prefix", got)
+	}
+}
+
 func TestBoundingBoxContainsTheCircle(t *testing.T) {
 	r := rand.New(rand.NewPCG(10, 10))
 	for range 5000 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -292,6 +293,59 @@ func TestCheckIsConsistentWhileZonesChange(t *testing.T) {
 	if checks.Load() < rounds {
 		t.Errorf("readers made only %d checks during %d updates", checks.Load(), rounds)
 	}
+}
+
+func TestVerticesReturnsACopy(t *testing.T) {
+	_, st, c := newCache(t)
+	z := squareZone(1, center, 1000)
+	put(t, st, z)
+	refresh(t, c)
+	if got := c.Vertices(2); got != nil {
+		t.Errorf("a store without a zone: %v, want nil", got)
+	}
+	got := c.Vertices(1)
+	if !slices.Equal(got, z.Vertices) {
+		t.Fatalf("vertices %v, want %v", got, z.Vertices)
+	}
+	// 调用方改了拿到的切片，缓存里的范围不受影响。
+	clear(got)
+	if ok, _, found := c.Check(1, center); !ok || !found || !slices.Equal(c.Vertices(1), z.Vertices) {
+		t.Errorf("the cached zone changed with the returned slice: deliverable=%v found=%v vertices=%v", ok, found, c.Vertices(1))
+	}
+}
+
+// 一边换范围一边取顶点（取到的还要改掉）：每次取到的是某一版完整的形状，不会是两版拼起来的。要带 -race 跑。
+func TestVerticesWhileZonesRefresh(t *testing.T) {
+	_, st, c := newCache(t)
+	shapes := [2]store.Zone{squareZone(1, geo.Offset(center, 3000, 0), 500), squareZone(1, geo.Offset(center, -3000, 0), 500)}
+	put(t, st, shapes[0])
+	refresh(t, c)
+
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				got := c.Vertices(1)
+				if !slices.Equal(got, shapes[0].Vertices) && !slices.Equal(got, shapes[1].Vertices) {
+					t.Errorf("vertices %v are neither of the two shapes", got)
+					return
+				}
+				clear(got)
+			}
+		})
+	}
+	for i := range 100 {
+		put(t, st, shapes[(i+1)%2])
+		refresh(t, c)
+	}
+	close(stop)
+	readers.Wait()
 }
 
 func TestConcurrentRefreshes(t *testing.T) {

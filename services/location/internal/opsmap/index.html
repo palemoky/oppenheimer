@@ -37,6 +37,15 @@
   .keys span { font-variant-numeric: tabular-nums; }
   #ramp { height: 10px; border-radius: 2px; margin: 4px 0 2px; }
   .ends { display: flex; justify-content: space-between; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  #layers { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+  #layers label { display: flex; align-items: center; cursor: pointer; }
+  #layers input { margin: 0 6px 0 0; }
+  #layers .keys, #layers .hint { padding-left: 19px; }
+  #layers .hint { color: var(--text-secondary); }
+  #layers .hint.failed { color: var(--critical); }
+  .square { display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
+  .outline { display: inline-block; width: 10px; height: 8px; box-sizing: border-box; border: 1px solid; margin-right: 6px; }
+  .line { display: inline-block; width: 12px; height: 2px; margin-right: 6px; vertical-align: 3px; }
   .cell-count {
     background: none; border: 0; box-shadow: none; padding: 0; color: var(--text-primary);
     font: 600 11px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
@@ -63,6 +72,15 @@
   <div id="when"></div>
   <div id="error"></div>
   <div id="legend"></div>
+  <div id="layers">
+    <label><input type="checkbox" id="show-stores" checked><i class="square" style="background:#333333"></i>门店</label>
+    <div class="hint" id="hint-stores"></div>
+    <label><input type="checkbox" id="show-zones"><i class="outline" style="border-color:#5b6b7b"></i>配送范围</label>
+    <div class="hint" id="hint-zones"></div>
+    <label><input type="checkbox" id="show-dispatches" checked>在途的派单</label>
+    <div id="keys-dispatches"></div>
+    <div class="hint" id="hint-dispatches"></div>
+  </div>
 </div>
 <script src="/ops/map/static/leaflet.js"></script>
 <script>
@@ -71,6 +89,12 @@
 const RAMP = ['#cce3fd', '#b6d5f8', '#9dc8f7', '#84b9f3', '#6aabf1', '#519ced', '#338ced',
               '#257de0', '#2370cd', '#1b64be', '#1757ac', '#0f4a96', '#0e3d7e'];
 const IDLE = '#257de0', BUSY = '#f47230';
+const STORE = '#333333', ZONE = '#5b6b7b';
+// 派单的两种状态避开骑手用的蓝和橙。
+const STATUS = {
+  offered: { name: '等骑手接单', color: '#8a3fd1' },
+  accepted: { name: '配送中', color: '#12805c' },
+};
 // Redis GEO 存不了更靠近两极的坐标，地图也不用画到那里。
 const MAX_LAT = 85.05112878;
 
@@ -78,13 +102,24 @@ const $ = (id) => document.getElementById(id);
 const fmt = new Intl.NumberFormat('zh-CN');
 
 const map = L.map('map', {
-  preferCanvas: true, minZoom: 2, maxBounds: [[-MAX_LAT, -180], [MAX_LAT, 180]], maxBoundsViscosity: 1,
+  // 派单的线只有 2 像素宽，留几像素的余量才点得中。
+  renderer: L.canvas({ tolerance: 4 }), minZoom: 2, maxBounds: [[-MAX_LAT, -180], [MAX_LAT, 180]], maxBoundsViscosity: 1,
 }).setView([20, 0], 2);
-const layer = L.layerGroup().addTo(map);
+
+// 门店画成方块，和圆的骑手一眼分得开。Leaflet 的画布没有现成的方块：借 circleMarker 的定位和命中判断，只换掉画的那一步。
+// 不用 divIcon：那是 DOM 元素，永远压在画布上面，会挡住骑手的提示。
+const SquareMarker = L.CircleMarker.extend({
+  _updatePath() {
+    const r = this._renderer;
+    if (!r._drawing || this._empty()) return;
+    r._ctx.beginPath();
+    r._ctx.rect(this._point.x - this._radius, this._point.y - this._radius, 2 * this._radius, 2 * this._radius);
+    r._fillStroke(r._ctx, this);
+  },
+});
 
 let city = null;
 let timer = null;
-let inflight = null;   // 上一次还没回来的请求，视野变了就取消它
 let located = false;   // 定位完成之前不按视野取数据
 
 async function getJSON(url, signal) {
@@ -109,44 +144,152 @@ function clampedBounds() {
 
 async function locate() {
   located = false;
-  layer.clearLayers();
+  LAYERS.forEach(reset);
+  const wanted = city;
   try {
-    const ext = await getJSON(`/ops/map/extent?city=${city}`);
+    const ext = await getJSON(`/ops/map/extent?city=${wanted}`);
+    if (wanted !== city) return;   // 等的时候又换了城市
     showError('');
-    located = true;
     // 索引里没有这个城市的骑手时留在原来的视野。
     if (ext.found) {
       map.fitBounds([[ext.box.south, ext.box.west], [ext.box.north, ext.box.east]], { padding: [24, 24], animate: false });
     }
-    // fitBounds 会触发 moveend 去取数据，但视野正好没变时不会触发，所以这里也取一次（多出来的那次请求会被取消）。
-    refresh();
   } catch (e) {
+    if (wanted !== city) return;
+    // 位置索引不可用时没法定位，但门店和派单不靠它：留在原来的视野照常取，人可以自己放大。
     showError(e.message);
   }
+  // fitBounds 的 moveend 发生在 located 之前，不会去取，所以在这里取。
+  located = true;
+  refresh();
 }
 
-async function refresh() {
+// 每个图层各有一个接口、各自成败：一个接口失败只在它自己的图例旁边提示，别的照常刷新。
+//   on       现在要不要取
+//   groups   它画在哪些组里，关掉的时候清空
+//   ctl      上一次还没回来的请求，视野变了就取消它
+const RIDERS = {
+  url: '/ops/map/riders', on: () => true, groups: [L.featureGroup().addTo(map)], draw, fail: showError,
+};
+const STORES = {
+  // 配送范围跟着门店一起回来，两个开关有一个开着就要取。
+  url: '/ops/map/stores', on: () => $('show-stores').checked || $('show-zones').checked,
+  groups: [L.featureGroup().addTo(map), L.featureGroup().addTo(map)], draw: drawStores,
+  fail: (msg) => { hint('stores', $('show-stores').checked ? msg : '', true); hint('zones', $('show-zones').checked ? msg : '', true); },
+};
+const DISPATCHES = {
+  url: '/ops/map/dispatches', on: () => $('show-dispatches').checked,
+  groups: [L.featureGroup().addTo(map)], draw: drawDispatches, fail: (msg) => hint('dispatches', msg, true),
+};
+const LAYERS = [RIDERS, STORES, DISPATCHES];
+const layer = RIDERS.groups[0];
+const [storeGroup, zoneGroup] = STORES.groups;
+const dispatchGroup = DISPATCHES.groups[0];
+let cellsShown = false;   // 骑手现在画的是格子还是点，决定它在最下面还是最上面
+
+function hint(name, msg, failed = false) {
+  const el = $(`hint-${name}`);
+  el.textContent = failed && msg ? `⚠ ${msg}` : msg;
+  el.classList.toggle('failed', failed && msg !== '');
+}
+
+// 所有图层在同一块画布上，后画的在上面，而几个接口谁先回来不一定，所以每次画完都重排一遍。
+// 不给每个图层单独一块画布：上面的画布会吃掉鼠标事件，下面的图层就点不到了。
+function restack() {
+  const order = [zoneGroup, dispatchGroup, storeGroup];
+  if (cellsShown) order.unshift(layer); else order.push(layer);
+  for (const g of order) g.bringToFront();
+}
+
+// 取消还没回来的请求，清空图层。
+function reset(l) {
+  if (l.ctl) l.ctl.abort();
+  l.ctl = null;
+  for (const g of l.groups) g.clearLayers();
+}
+
+function refresh() {
   if (city === null || !located) return;
-  if (inflight) inflight.abort();
-  const ctl = inflight = new AbortController();
   const b = clampedBounds();
   if (b.south > b.north || b.west > b.east) return;
   const q = new URLSearchParams({ city, south: b.south, west: b.west, north: b.north, east: b.east });
+  for (const l of LAYERS) if (l.on()) load(l, q);
+}
+
+async function load(l, q) {
+  if (l.ctl) l.ctl.abort();
+  const ctl = l.ctl = new AbortController();
   try {
-    const view = await getJSON(`/ops/map/riders?${q}`, ctl.signal);
-    if (ctl !== inflight) return;
-    draw(view);
-    showError('');
+    const body = await getJSON(`${l.url}?${q}`, ctl.signal);
+    if (ctl !== l.ctl) return;
+    l.fail('');
+    l.draw(body);
+    restack();
   } catch (e) {
-    if (e.name !== 'AbortError') showError(e.message);
+    if (ctl === l.ctl && e.name !== 'AbortError') l.fail(e.message);
   }
 }
 
 function draw(view) {
   layer.clearLayers();
+  cellsShown = view.mode === 'cells';
   $('total').textContent = fmt.format(view.total);
   $('when').textContent = `更新于 ${new Date(view.as_of_ms).toLocaleTimeString('zh-CN', { hour12: false })}`;
-  if (view.mode === 'cells') drawCells(view); else drawRiders(view);
+  if (cellsShown) drawCells(view); else drawRiders(view);
+}
+
+function drawStores(view) {
+  storeGroup.clearLayers();
+  zoneGroup.clearLayers();
+  const stores = $('show-stores').checked, zones = $('show-zones').checked;
+  hint('stores', !stores ? '' : view.truncated ? '太多了，放大后显示门店' : `视野里 ${fmt.format(view.stores.length)} 家`);
+  hint('zones', !zones ? '' : view.truncated ? '放大后显示配送范围' : '只画视野里的门店的');
+  for (const s of view.stores) {
+    if (zones && s.zone.length) {
+      // 不接鼠标事件：命中判断按多边形的内部算，接了的话整片范围里的格子和线都点不到。
+      L.polygon(s.zone, { color: ZONE, weight: 1, opacity: 0.8, fill: false, interactive: false }).addTo(zoneGroup);
+    }
+    if (stores) {
+      new SquareMarker([s.lat, s.lng], {
+        radius: 4, stroke: true, color: '#ffffff', weight: 1, fillColor: STORE, fillOpacity: 1,
+      }).bindTooltip(`门店 ${s.id}${s.zone.length ? '' : '<br>没有配送范围'}`).addTo(storeGroup);
+    }
+  }
+}
+
+function drawDispatches(view) {
+  dispatchGroup.clearLayers();
+  const count = { offered: 0, accepted: 0 };
+  for (const d of view.dispatches) {
+    count[d.status]++;
+    const { name, color } = STATUS[d.status];
+    const at = (p) => [p.lat, p.lng];
+    const where = d.rider ? '' : view.riders_available ? '（不在线）' : '（位置读不到）';
+    const text = `订单 ${d.order_id}<br>${name}<br>骑手 ${d.rider_id}${where}`;
+    // 弹窗不绑在线上：线每次刷新都重画，绑着的话弹窗会跟着关掉。
+    const clickable = (shape) => shape.bindTooltip(text, { sticky: true })
+      .on('click', (e) => L.popup().setLatLng(e.latlng).setContent(text).openOn(map)).addTo(dispatchGroup);
+    // 门店→骑手→收货点。不知道骑手在哪时画门店→收货点的虚线。
+    clickable(L.polyline(d.rider ? [at(d.store), at(d.rider), at(d.dest)] : [at(d.store), at(d.dest)],
+      { color, weight: 2, opacity: 0.85, dashArray: d.rider ? null : '5 5' }));
+    // 收货点画成空心的圆，看得出线的哪一头是终点。
+    clickable(L.circleMarker(at(d.dest), { radius: 4, color, weight: 2, fillColor: '#ffffff', fillOpacity: 1 }));
+  }
+  $('keys-dispatches').innerHTML = Object.entries(STATUS).map(([k, { name, color }]) =>
+    `<div class="keys"><div><i class="line" style="background:${color}"></i>${name}</div><span>${fmt.format(count[k])}</span></div>`).join('');
+  const notes = [];
+  if (view.truncated) notes.push(`只画了 ${fmt.format(view.dispatches.length)} 单，放大后看全`);
+  if (!view.riders_available) notes.push('骑手的位置读不到，只连门店和收货点');
+  else if (view.dispatches.some((d) => !d.rider)) notes.push('虚线：骑手不在线');
+  hint('dispatches', notes.join('；'));
+}
+
+// 开关变了：关掉的马上清空，开着的马上取一次，不等下一轮。
+function toggled(l) {
+  reset(l);
+  l.fail('');
+  if (l === DISPATCHES) $('keys-dispatches').innerHTML = '';
+  refresh();
 }
 
 function drawCells(view) {
@@ -195,7 +338,7 @@ function drawRiders(view) {
 function schedule() {
   clearInterval(timer);
   const every = Number($('every').value);
-  // 页面不在前台时不刷新，免得开着一个没人看的标签页一直去读 Redis。
+  // 页面不在前台时不刷新，免得开着一个没人看的标签页一直去读 Redis 和 MySQL。
   if (every > 0) timer = setInterval(() => { if (!document.hidden) refresh(); }, every);
 }
 
@@ -214,6 +357,9 @@ async function init() {
     sel.value = city;
     sel.addEventListener('change', () => { city = Number(sel.value); locate(); });
     $('every').addEventListener('change', schedule);
+    $('show-stores').addEventListener('change', () => toggled(STORES));
+    $('show-zones').addEventListener('change', () => toggled(STORES));
+    $('show-dispatches').addEventListener('change', () => toggled(DISPATCHES));
     map.on('moveend', refresh);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     schedule();

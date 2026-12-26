@@ -31,7 +31,7 @@ const (
 	// 才打开，在那之前在途的请求会堆到几千个。正常时一次脚本是亚毫秒的，200 毫秒已经是出了问题。
 	DefaultRiderTimeout = 200 * time.Millisecond
 
-	// DefaultViewTimeout 是运维地图读一次位置索引的时限（View、Extent）。它不在请求的路径上，
+	// DefaultViewTimeout 是运维地图读一次位置索引的时限（View、Extent、PeekMany）。它不在请求的路径上，
 	// 一次要数几百个格子，给得比 DefaultRiderTimeout 宽；等于 Redis 客户端的读超时。
 	DefaultViewTimeout = time.Second
 )
@@ -246,7 +246,7 @@ func (r *Riders) LocateMany(ctx context.Context, cityID int32, riderIDs []int64)
 	return found, err
 }
 
-// 下面两个方法是给运维地图用的（internal/opsmap，ADR-0085）。
+// 下面几个方法是给运维地图用的（internal/opsmap，ADR-0085）。
 
 // peek 执行一次给人看的只读操作。它看开关和熔断器，但不参与熔断：
 //
@@ -287,6 +287,17 @@ func (r *Riders) Extent(ctx context.Context, cityID int32) (box geo.Box, ok bool
 		return err
 	})
 	return box, ok, err
+}
+
+// PeekMany 和 LocateMany 读的是同一样东西，但是给运维地图画派单的连线用：看开关和熔断器，不参与熔断（见 peek）。
+func (r *Riders) PeekMany(ctx context.Context, cityID int32, riderIDs []int64) (map[int64]rider.Located, error) {
+	var found map[int64]rider.Located
+	err := r.peek(ctx, cityID, func(ctx context.Context) error {
+		var err error
+		found, err = r.index.LocateMany(ctx, cityID, riderIDs)
+		return err
+	})
+	return found, err
 }
 
 // SweepLoop 返回定时清理过期骑手的后台任务。每个实例各跑一个（见 rider.Index.Sweep）。

@@ -263,6 +263,32 @@ func cover(center Point, radiusM float64, maxPrecision int, prune bool) []string
 	return out
 }
 
+// CoverBox 返回一组 GeoHash 前缀，它们的格子合起来盖住矩形 box：在前缀不超过 maxCells 个的前提下选最长的（格子最小的）那一档。
+// 运维地图按视野查门店用（ADR-0085）：视野是矩形，用 Cover 要先套一个外接圆，会多取出将近一倍的面积。
+//
+// box 必须是合法的、不跨 180 度经线的（MinLng 不大于 MaxLng）。maxCells 不到 32（一个字符的全部格子）时，
+// 大的矩形可能哪一档都放不下，这时返回一个空字符串，表示“所有格子”，和 Cover 一样。
+func CoverBox(box Box, maxCells, maxPrecision int) []string {
+	for p := min(maxPrecision, MaxPrecision); p >= 1; p-- {
+		// 行列号随坐标单调不减，所以矩形里的点的行列号一定在两个角的行列号之间。
+		sw := cellOf(Point{Lat: box.MinLat, Lng: box.MinLng}, p)
+		ne := cellOf(Point{Lat: box.MaxLat, Lng: box.MaxLng}, p)
+		// 行列号各不超过 30 位，乘起来不会溢出。
+		if (ne.lat-sw.lat+1)*(ne.lng-sw.lng+1) > uint64(max(maxCells, 0)) {
+			continue
+		}
+		var out []string
+		c := sw
+		for c.lat = sw.lat; c.lat <= ne.lat; c.lat++ {
+			for c.lng = sw.lng; c.lng <= ne.lng; c.lng++ {
+				out = append(out, c.String())
+			}
+		}
+		return out
+	}
+	return []string{""}
+}
+
 // boxesIntersect 报告格子 a 和矩形 b 有没有公共点。a 是 GeoHash 的格子，不跨 180 度经线；b 可能跨。
 // 边界相碰算相交：宁可多查。
 func boxesIntersect(a, b Box) bool {

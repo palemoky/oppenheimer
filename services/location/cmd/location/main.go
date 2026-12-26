@@ -235,8 +235,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	if err != nil {
 		return fmt.Errorf("create outbox relay: %w", err)
 	}
+	dispatches := dispatch.NewStore(db, dispatchTopic)
 	engine := dispatch.NewEngine(dispatch.Config{
-		Store:  dispatch.NewStore(db, dispatchTopic),
+		Store:  dispatches,
 		Riders: riders,
 		Logger: logger,
 		Now:    func() time.Time { return time.Now().UTC() },
@@ -272,9 +273,12 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	readiness := &app.Readiness{}
 	admin := app.AdminMux(serviceName, readiness)
 	switches.Register(admin)
-	// 运维看的骑手地图（/ops/map）。只读，和 /degrade 一样只在管理端口上。
+	// 运维看的地图（/ops/map）：骑手、门店、配送范围、在途的派单。只读，和 /degrade 一样只在管理端口上。
 	if err := opsmap.Register(admin, opsmap.Config{
 		Riders:          riders,
+		Stores:          st,
+		Zones:           zones,
+		Dispatches:      dispatches,
 		TileURL:         cfg.opsMapTileURL,
 		TileAttribution: cfg.opsMapTileAttribution,
 		Logger:          logger,

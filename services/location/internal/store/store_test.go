@@ -350,3 +350,81 @@ func TestConcurrentPutZonesNeverHideAChangeFromAnIncrementalReader(t *testing.T)
 		t.Errorf("sequence is at %d but the reader's watermark is %d", c.ZoneVersion, watermark)
 	}
 }
+
+func TestStoresInBox(t *testing.T) {
+	_, st := newDB(t)
+	box := geo.Box{MinLat: 31.2, MaxLat: 31.3, MinLng: 121.4, MaxLng: 121.5}
+	stores := []store.Store{
+		{ID: 1, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 31.25, Lng: 121.45}},
+		{ID: 2, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 31.2, Lng: 121.4}}, // 正好在角上
+		{ID: 3, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 31.3, Lng: 121.5}},
+		// 只差一点在外面：和里面的门店在同一个 GeoHash 格子里，要靠坐标的条件去掉。
+		{ID: 4, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 31.19999, Lng: 121.45}},
+		{ID: 5, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 31.25, Lng: 121.50001}},
+		{ID: 6, MerchantID: 10, CityID: 1, Pos: geo.Point{Lat: 39.9, Lng: 116.4}},
+		// 在视野里，但是别的城市的。
+		{ID: 7, MerchantID: 10, CityID: 2, Pos: geo.Point{Lat: 31.25, Lng: 121.45}},
+	}
+	if err := st.UpsertStores(t.Context(), stores); err != nil {
+		t.Fatal(err)
+	}
+	world := geo.Box{MinLat: -90, MaxLat: 90, MinLng: -180, MaxLng: 180}
+	for _, tc := range []struct {
+		name string
+		city int32
+		box  geo.Box
+		want []int64
+	}{
+		{"viewport", 1, box, []int64{1, 2, 3}},
+		{"another city", 2, box, []int64{7}},
+		{"whole world", 1, world, []int64{1, 2, 3, 4, 5, 6}},
+		{"nothing there", 1, geo.Box{MinLat: -10, MaxLat: -9, MinLng: 10, MaxLng: 11}, nil},
+	} {
+		got, err := st.StoresInBox(t.Context(), tc.city, tc.box, 100)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var ids []int64
+		for _, s := range got {
+			ids = append(ids, s.ID)
+			if s != stores[s.ID-1] {
+				t.Errorf("%s: got %+v, want %+v", tc.name, s, stores[s.ID-1])
+			}
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, tc.want) {
+			t.Errorf("%s: stores %v, want %v", tc.name, ids, tc.want)
+		}
+	}
+	if got, err := st.StoresInBox(t.Context(), 1, world, 4); err != nil || len(got) != 4 {
+		t.Errorf("limit 4: %d stores, %v", len(got), err)
+	}
+}
+
+// 门店表有十万行，按视野查不能扫全表。小的视野和整个地球（每个前缀都用上）都走 GeoHash 的覆盖索引上的范围。
+func TestStoresInBoxUsesTheGeoHashIndex(t *testing.T) {
+	db, st := newDB(t)
+	stores := make([]store.Store, 2000)
+	for i := range stores {
+		p := geo.Offset(geo.Point{Lat: 31.23, Lng: 121.47}, float64(i%50)*400-10000, float64(i/50)*500-10000)
+		stores[i] = store.Store{ID: int64(i + 1), MerchantID: 1, CityID: 1, Pos: p}
+	}
+	if err := st.UpsertStores(t.Context(), stores); err != nil {
+		t.Fatal(err)
+	}
+	for _, box := range []geo.Box{
+		{MinLat: 31.22, MaxLat: 31.24, MinLng: 121.46, MaxLng: 121.48},
+		{MinLat: 30, MaxLat: 33, MinLng: 119, MaxLng: 124},
+		{MinLat: -90, MaxLat: 90, MinLng: -180, MaxLng: 180},
+	} {
+		query, args := store.StoresInBoxQuery(1, box, 501)
+		var plan string
+		if err := db.QueryRowContext(t.Context(), "EXPLAIN FORMAT=TREE "+query, args...).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan, "Index range scan on stores using idx_stores_geohash_cover") || strings.Contains(plan, "Table scan") {
+			t.Errorf("%+v does not use a range of the geohash index:\n%s", box, plan)
+		}
+		t.Log(plan)
+	}
+}
