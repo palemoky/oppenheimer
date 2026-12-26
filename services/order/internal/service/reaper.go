@@ -33,6 +33,9 @@ const (
 )
 
 // reapCallTimeout 是回收任务每次访问 Redis 的时限。
+//
+// 不要放长到超过 Redis 客户端的读超时（redisx 默认 1 秒）：超过之后，回复超时的调用会被 go-redis 原样再发一遍，
+// ReturnIfUnclaimed 第二遍答的是“占用不在了”，回收的数就少记（ADR-0088）。
 const reapCallTimeout = time.Second
 
 // DefaultBacklogIndexHorizon 是背压的每条队列的索引里一个条目最多留多久（stockgate.BacklogLimit.IndexHorizon），

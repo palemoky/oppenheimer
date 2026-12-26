@@ -55,6 +55,8 @@ const (
 	// 300 毫秒容得下一次 TCP 重传，再长就是 Redis 卡住了，不如快点答“暂时不可用”。
 	gateTimeout = 300 * time.Millisecond
 	// landGateTimeout 是落库和回收任务对闸门一次调用的时限。没有人在等，可以宽一些。
+	// 但不要超过 Redis 客户端的读超时（redisx 默认 1 秒）：超过之后，回复超时的调用会被 go-redis 原样再发一遍，
+	// Reject 第二遍答的是“没有结束”，“闸门放了、库拒了”的那一笔就不计数也不打日志（ADR-0088）。
 	landGateTimeout = time.Second
 	// sendTimeout 是受理时发消息的时限。发不出去就撤销这次受理（见 undoAdmission）。
 	sendTimeout = time.Second

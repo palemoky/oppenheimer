@@ -14,64 +14,70 @@
 
 | | |
 |---|---|
-| 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。12-26 的一轮优化（PR #65）和 10d 的 SSE（[ADR-0087](adr/0087-delivery-stream-sse.md)，PR #66）**都合并了，也都在集群上**；SSE 在集群上只做了部署和冒烟，没有量连接数。**下一个阶段没有定** |
-| 分支 | `main` 在 `b46741e`（#66 的合并提交），它的 CI 通过了。这次的改动在 [#67](https://github.com/palemoky/oppenheimer/pull/67) `post-10d-sse-cluster`（base 是 `main`，**没有合并**）：gateway 的 `internal/httpapi/stream.go` 和 `stream_test.go`（慢客户端的测试和一处修复）、这次的文档。本地的 `post-10d-optimizations`、`phase-10d-sse`、`backup-all-20261226` 都已经在 `main` 里，可以删。提交时只 add 自己的文件 |
-| 没上集群的 | #67 里的那处修复（慢客户端被断开时原因记成 `client`）；看板（`monitoring.sh dashboards` 12-25 起没有下发过，location 看板上新加的那一块集群上没有）。**再往集群上放任何东西都要主人在当次会话里单独同意** |
-| 并行线 | `.claude/worktrees/phase-6c-approval`（另一个会话的检出，PR #58 早已合并）还在，没有动。本机 8097 上的 `track-demo` 是另一个会话起的旧二进制，没有动。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
+| 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。10d 的 SSE（[ADR-0087](adr/0087-delivery-stream-sse.md)）12-26 在集群上量过连接数了，阶段 10 的计划里那一项勾了。**下一个阶段没有定** |
+| 分支 | `main` 在 `631a4f6`（#67 的合并提交）。开着的 PR：[#68](https://github.com/palemoky/oppenheimer/pull/68) `redis-no-retry-and-warmup`（CI 41 个 job 全过，**没有合并**；分支名是动手时起的，内容没有关重试）。**工作区里有没提交的文档改动**（在 #68 的分支上：`PROGRESS.md`、`progress/phase-9.md`、`infra/cluster-state.md`、阶段 8 和阶段 10 的计划）。本机分支 `ops-map-overlays`（地图的三个图层，两个提交，**没有推送**），检出在 `.claude/worktrees/agent-aa6a84c26bba77a09`。别的本地分支和 `phase-6c-approval` 那个 worktree 12-26 删了（都已经在 `main` 里；远端的分支没有动）。提交时只 add 自己的文件 |
+| 集群上的代码 | gateway、inventory、order、coupon、risk、payment、location 是 `a52a86f-p4`（**#68 分支的头，#68 还没有合并**：集群上跑的比 `main` 新）。地图的三个图层没有上集群。**再往集群上放任何东西都要主人在当次会话里单独同意** |
+| 并行线 | 本机 8097 上的 `track-demo` 是另一个会话起的旧二进制，没有动。并行时的约定：各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前登记并问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-26 约 02:30 UTC。**主人说“根据 PROGRESS.md 继续”，然后对三个问题答了：两个 PR 都合并；SSE“部署并冒烟，不发压”；顺手做三件（查证两个 Redis 疑点、补 SSE 慢客户端的测试、查 901 的积压）。都做了；之后主人同意跑完全仓库的检查再提交、推送、开 PR，是 #67。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+**写于 2026-12-26 约 04:50 UTC。**这次会话主人最后一条消息定了六件事：#67、#68 的改动可以上集群；可以继续 SSE 剩下的测量；问加锁要不要改成幂等的；收拾留下的东西；`chaos.sh`、`bench.sh` 可以在集群上跑一遍；地图上叠门店、配送范围、派单的连线可以做。六件都做了或者答了，前几条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
 
-- **#65、#66 合并了**（01:57、01:58 UTC，先 #65，#66 的 base 改成 `main` 后合并）。`main` 上那一轮 CI 全部通过。
-- **SSE 上了集群**：location、gateway 换成 `b46741e-p4`（02:01、02:03 UTC）。滚动期间经入口每秒探测 341 轮全是 200；经入口走了一单配送，订阅收到 `offered`、`accepted` 和位置、新位置、心跳、`delivered`、`end`；入口上长连接那条规则的流量策略确实取代了路由的那一份。**发现**：新建的 `rule/1` 集群第一次滚动有 35 秒没有健康的上游（没走过流量的集群 60 秒才重试健康检查），当时没有人订阅。过程和数字在[阶段 10 计划](plan/phase-10-lbs.md)“上集群，量连接数和入口的行为”那一项下面，那一项没有勾（连接数没有量）。
-- **慢客户端的测试补了，查出一处错**：连接确实会被写的时限断开，但原因记成 `client` 而不是 `slow`（gin 的 `Flush` 把写错误吞了）。改了 `eventWriter`，变异检查过。全仓库的 `make lint`（17 个模块 0 个问题）、`make test`、`make test-faults`、`make e2e` 在这处改动之后都通过了。集群上的镜像没有这个修复。
-- **两个 Redis 疑点都属实**，结论和实测在 [notes/redisx-warmup-and-retry.md](notes/redisx-warmup-and-retry.md)，代码没有改：预建的 32 个连接里 31 个只有 TCP、没有握手；调用方的时限超过 1 秒时，回复超时的脚本会被 go-redis 再执行一遍而调用方看到成功。**顺着查到 inventory 对账的 `gate.Adjust`（时限 2 秒、加增量、不幂等）会碰到**：后果是闸门多减一份、少卖，不会多卖。
-- **901 不是卡住**：探针每秒下 1 单，关单的延迟消息要等 15 分钟（900 秒）才到期，积压就是 900 上下（6 小时里在 900 到 902 之间，8 个分区各 112 到 114，生产和消费都是每秒 1 条）。
+- **七个服务换成了 `a52a86f-p4`**（03:27 到 03:43 UTC），没有迁移，没有 5xx。退回用的标签在 [infra/cluster-state.md](infra/cluster-state.md) 最上面一条。
+- **SSE 的连接数量了**（03:32 到 03:48 UTC，过程和数在[阶段 10 计划](plan/phase-10-lbs.md)“量了”一条）：每条连接在 gateway 上约 70 KiB，一个副本到 2000 条上限约 180 MiB（上限 512 MiB）；入口上长连接全算在 `streams` 那条规则上，普通接口那条的在途一直是 0；2000 条开着时滚动 gateway，2110 次重连 2 到 5 秒内全部成功，没有 429、没有 503。客户端在 `tmp/sse-measure/`（不入库）。
+- **chaos、bench 各跑了一遍**（03:52 到 04:42 UTC，结果在[阶段 8 计划](plan/phase-8-coupon.md)第 4 项下面）：**全套副本放不下**（gateway 两个 Pod 排不上）；把 gateway、payment、orderindex 降到 1 个副本后 chaos 通过（删 21 个 Pod，对账 0 差异）；bench 带 `BENCH_LOAD_CPU=1 BENCH_1B_REPLICAS=1` 跑通，数不能和阶段 2 的比。
+- **地图的三个图层做了**（分支 `ops-map-overlays`，Opus 子 Agent 写、主会话验收；[ADR-0085](adr/0085-ops-rider-map.md) 的补充在那个分支上）。本机看过，没有推送，没有上集群。
+- **收拾**：本地 38 个已合并的分支和旧 worktree 删了（worktree 里没入库的 `tmp/remediation-kill` 先拷到了主检出的 `tmp/`）。集群上没有删任何东西，原因见“等主人定的”第 4 条。
+- **加锁要不要改成幂等的**：答的是建议改、不急（改动小，和 ADR-0088 的原则一致，不改的后果只是 Redis 停顿后晚一轮选出主），主人没有回话。
 
 ## 等主人定的
 
-1. **#67 合并不合并**（gateway 两个文件加文档）。合并之后要不要把带修复的 gateway 镜像放上集群是另一件，要单独同意。
-2. **Redis 那两件改不改**，三个选项在 [notes/redisx-warmup-and-retry.md](notes/redisx-warmup-and-retry.md) 最后一节（闸门一类的客户端不重试或者 `Adjust` 改成比较后再写；`Open` 真的预热；给两个 1 秒的时限加注释）。涉及库存，由主会话写。
-3. **SSE 剩下的测量**：2000 条连接时 gateway 的内存、入口的连接数、普通接口的在途上限、滚动时的重连。要发压，要单独同意。
-4. **看板和告警**：下发现有的看板（`monitoring.sh dashboards`）；SSE 的看板和告警建议等第 3 条有数之后再加。
-5. **入口的 60 秒窗口**：这次没有看到待命的 Envoy 出问题（两个都走过流量），但长连接那条规则在没有人订阅过的 Envoy 上每次滚动 gateway 都会有几十秒没有健康的上游。要不要开 EnvoyPatchPolicy 改 `no_traffic_interval`，仍然建议先不开：等真有人用推送、看到 503 再定。
-6. 收拾留下的东西（都要删东西，没有动）：本地已合并的分支（现在多了上面三个）和 `.claude/worktrees/phase-6c-approval`；集群命名空间里三个空的 `PodNetworkChaos`；仓库里没有部署过的镜像。
-7. 以前留下的：两条事件喂的规则什么时候从观察改成生效（建议先观察）；`chaos.sh`、`bench.sh` 在集群上跑一遍；抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）；地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个。
+1. **#68 合并不合并**（集群上已经是它的代码）；工作区里的文档改动提交不提交。
+2. **地图的分支 `ops-map-overlays` 推不推、开不开 PR**；要不要上集群（只换 location 的镜像）。它的已知不足在 ADR-0085 的补充里，最显眼的是门店超过 500 家就不画，市区要放大到 17 级。
+3. **加锁改成幂等的做不做**（上面最后一条）。
+4. **镜像仓库清不清、按什么规则**：约 600 个标签，“没有部署过的”没有现成的名单，文档里又记着好几层退回用的旧标签。建议的规则：留每个 release 的 helm 历史里出现过的、`cluster-state.md` 里点名的、`*-1a`，其余的删；删之前把名单给主人看。`redis` 命名空间里六个空的 `PodNetworkChaos`（属主是 `redis-cache` 的 Pod）也没有动。
+5. **chaos、bench 放不下怎么办**：现在只能降副本跑。要么就这样（把那层 values 入库、写进脚本的说明），要么跑之前先把长期运行的那一套缩一半。没有建议哪一个，看以后还跑不跑。
+6. 以前留下的：SSE 的看板和告警（现在有数了，可以做；注意 `gateway_stream_connections` 在 Pod 没了之后还留几分钟）；抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）；下一个阶段做哪个。
 
 主人已经定了的（更早的在 [progress/phase-9.md](progress/phase-9.md) 里）：
 
-- 12-26（第二次会话）：“两个都合并”“部署并冒烟，不发压”、三件顺手的事都做；跑完全仓库的检查后提交、推送、开 PR。都做完了；上集群的同意只对当次有效。
-- 12-26：“按照收益顺序做优化，然后把 10d 的 SSE 做一下”；提交和开 PR、路由那一处、告警规则、risk、coupon、order 的部署各答了一次“可以”。
-- 12-25：10c“先做运维的全局”、10d“先轮询，再加 SSE”。
+- 12-26（第三次）：上面那六件。
+- 12-26（第二次）“待定项可以都按建议做”：Redis 的修改（#68）；看板下发；**入口的 EnvoyPatchPolicy 先不开**；**两条事件喂的规则继续观察、不改成生效**。
+- 12-26：“两个都合并”“部署并冒烟，不发压”；“可以”（#67）；“合并 #67”；“按照收益顺序做优化，然后把 10d 的 SSE 做一下”。上集群的同意只对当次有效。
 
 ## 下一步
 
-1. **先 `gh pr view 67` 看 CI 和合并了没有，再问“等主人定的”第 1、2 条。**
-2. 再往集群上部署：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all <服务>` 构建，**部署时不带 `GO_TAGS`**（`IMAGE_TAG=<tag> scripts/cluster/services.sh deploy <服务>`），先 `services.sh render <服务>` 和 `helm get manifest` 比过；滚 gateway 时从操作端开着经入口的请求循环（要带 `Host: api.oppenheimer.test` 和 `X-User-Id`），并先经入口订阅一次，让 `rule/1` 在带地址的那个 Envoy 上走过流量。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**（余 45m）；动集群之前读 [infra/cluster-state.md](infra/cluster-state.md)。集群上走一单配送的做法在阶段 10 计划“走了一单”那一条。
-3. 以后再做压测或故障实验：风控的准备和收尾在[计划文件](plan/phase-9-risk.md)“压测的收尾”和“故障实验”两处，领券的在阶段 8 计划“阶段 8 留下的三个问题”的“三轮共用的”；脚本在 `tmp/9b-faults/`、`tmp/p8-left/`（不入库）；`wait-quiet`、`recon` 带 `LOADTEST_IMAGE_TAG=848a1ad-r9`。**领券的压测现在带着风控那一跳，和 12-21 之前的数不能直接比。故障注入和发压要主人在当次会话里明说同意**，记在这里的同意不算。
-4. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`，不只是 `up-core`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**；那时还要改的脚本清单在阶段 9 计划“骨架”一项。
-5. 集群上的 e2e：`make cluster-e2e`（约 6 分钟，另加构建十个镜像约 6 分钟；会停订单从库的应用线程，不要和对账同时跑）。换了 risk、coupon、order、location、gateway 之后都没有跑过。加一个服务时要改的：`scripts/cluster/e2e.sh` 的镜像清单、`e2e.Dockerfile`、`test-job.yaml` 的变量、需要基线数据的加进 `seed-job.yaml`。
-6. 模型分工：风控的决策、降级、规则集的替换由主会话（Fable）写或逐行看；表达式、过滤器、测试、脚本、chart 可以派出去（9a 就是这么分的）。
-7. 阶段 6 留下、没有排进去的：app 类为什么弱；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作。等主人有时间：抽查判分器（**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**）。
+1. **先 `git status`、`gh pr view 68`，再问“等主人定的”第 1、2 条。**#68 合并之后 `main` 才和集群上的代码一致。
+2. 再往集群上部署：`IMAGE_TAG=<提交号>-p4 GO_TAGS=faults scripts/cluster/images.sh all <服务>` 构建（Docker Hub 经代理常超时，失败了重试），**部署时不带 `GO_TAGS`**（`IMAGE_TAG=<tag> scripts/cluster/services.sh deploy <服务>`），先 `services.sh render <服务>` 和 `helm get manifest` 比过；滚 gateway 时从操作端开着经入口的请求循环（要带 `Host: api.oppenheimer.test` 和 `X-User-Id`）。**在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账**；动集群之前读 [infra/cluster-state.md](infra/cluster-state.md)。
+3. 集群上要很多在送的订单时照阶段 10 计划“量连接数（登记）”的做法：数据文件 `~/oppenheimer-k6/data/rider-cluster.json`，门店 81（商家 3）配 SKU 3001，骑手经 `kubectl port-forward svc/gateway` 上报和接单，量完送达、下线。
+4. 以后再做压测或故障实验：风控的准备和收尾在[计划文件](plan/phase-9-risk.md)“压测的收尾”和“故障实验”两处，领券的在阶段 8 计划“阶段 8 留下的三个问题”的“三轮共用的”；脚本在 `tmp/9b-faults/`、`tmp/p8-left/`（不入库）；`wait-quiet`、`recon` 带 `LOADTEST_IMAGE_TAG=848a1ad-r9`。**故障注入和发压要主人在当次会话里对具体做法明说同意**，记在这里的同意和笼统的“都做”不算。
+5. 提交前跑 `make lint test`、`make test-faults`、`make e2e`（e2e 要 `make up`）；改了告警规则跑 `make rules-test`；新加 runbook 要有固定的七节。**加一个服务或消费组时，`business.yaml` 里 `ServiceMetricsMissing` 和 `ConsumerNotConsuming` 的清单要跟着加**。测试里要造“命令执行了、回复晚到”用 `testredis.Proxy`。
+6. 集群上的 e2e：`make cluster-e2e`（约 6 分钟，另加构建镜像；会停订单从库的应用线程，不要和对账同时跑）。换了这七个服务之后没有跑过；它和 chaos、bench 一样要在 `oppenheimer-e2e` 起一套，全套副本可能同样放不下。
+7. 模型分工：风控的决策、降级、规则集的替换由主会话（Fable）写或逐行看；别的按 AGENTS.md 的表派出去。
+8. 阶段 6 留下、没有排进去的：app 类为什么弱；对照场景以后放最前；Kafka 和 Redis 工具、模型分层、多 Agent 对比、带确认的处置动作。等主人有时间：抽查判分器（**新会话不要替主人填，也不要先把判分器和主会话的标注告诉主人**）；盲测（**和主人说话时不要讲没揭晓的场景的内容**）。
 
 ## 集群现在
 
-**这次会话对集群做了两件，都在主人当次同意的“部署并冒烟”里；明细在 [infra/cluster-state.md](infra/cluster-state.md) 最上面一条，动集群之前先读。**
+**04:43 UTC 看的：三个节点 Ready，没有不在 Running 的 Pod，在响的只有 Watchdog（这次会话的 90 分钟里别的都没有响过），`oppenheimer-e2e` 不在。明细在 [infra/cluster-state.md](infra/cluster-state.md) 最上面一条，动集群之前先读。**这次会话对集群做的：
 
-1. 2026-12-26 02:01 UTC：location 换成 `b46741e-p4`。02:03 UTC：gateway 换成 `b46741e-p4`，路由多一条 `streams` 规则、多一份流量策略 `gateway-streams`。
-2. 02:05 到 02:07 UTC：冒烟走了一单配送（用户 88000004，订单 `924483041706180612`，已送达；骑手 660000 已下线），库里多这一单。
+1. 02:01、02:03 UTC：location、gateway 换成 `b46741e-p4`，路由多 `streams` 规则和流量策略 `gateway-streams`。冒烟走了一单。
+2. 03:01 UTC：`monitoring.sh dashboards`，9 个看板和仓库一致。
+3. 03:27 到 03:43 UTC：七个服务换成 `a52a86f-p4`。
+4. 03:32 到 03:48 UTC：量订阅，库里多 501 笔已送达的配送订单（用户 88200000 到 88200499、88199999，门店 81，SKU 3001）。
+5. 03:52 到 04:42 UTC：chaos 两遍、bench 一遍，只动 `oppenheimer-e2e` 和共用的中间件，都自己清理了。镜像仓库多了这次的标签。
 
-- 02:17 UTC 看的：三个节点 Ready，命名空间里没有不在 Running 的 Pod。镜像：location、gateway `b46741e-p4`，risk、coupon、order `54a41b4-p4`，payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`。在响的只有 Watchdog，没有 pending 的。
-- 这次起的探测循环和三个 `port-forward` 都停了。告警规则和仓库一致（12-25 20:16 UTC 下发的）；看板没有重新下发。
-- 延迟关单的消费组 `order.order-close-delay` 的积压在 900 上下是常态（见“上次做到哪”）。
+- 镜像：上面七个 `a52a86f-p4`，orderindex `289bbed-p4`，cdc、recon 没有动。
+- 延迟关单的消费组 `order.order-close-delay` 的积压在 900 上下是常态（探针每秒 1 单，900 秒后到期）。
+- 待命的那个入口 Envoy 上 `streams` 那个集群没走过流量，滚动 gateway 后它上面的新副本要 60 秒才健康；外面的流量不经过它。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。
 
 ## 阻塞项与待确认
 
-- **本机 `make test` 连的是 `mysql-test`（3307，内存盘）**，不是 `mysql`（3306）；手工设 `OPPENHEIMER_TEST_MYSQL_DSN` 的地方（比如 location 的 bench）照旧。为什么：每个用例各建一套库（order 一套 384 张表），落盘的实例上 order 一个包要 814 秒，原因和数在 compose 文件 `mysql-test` 的注释里。它的内存盘上限 4 GB，全仓库跑完用了约 370 MB。
-- **偶发失败的测试 12-26 修了一轮**（原来的七条记录在 [progress/phase-9.md](progress/phase-9.md) 里）。“没有再见到”不等于根治，再出现时先看没有动的几处：order 的 `reapCallTimeout`、coupon 的 `landGateTimeout` 都是 1 秒；`readdegrade_test.go` 里有一个“整轮清扫 400 毫秒内完成”的断言；`markTimeout` 500 毫秒。**那两个 1 秒不要直接放长**：超过 Redis 的 `ReadTimeout` 之后闸门的脚本会被 go-redis 再执行一遍（[notes/redisx-warmup-and-retry.md](notes/redisx-warmup-and-retry.md)）。
-- SSE 没有做的：看板和告警；集群上的连接数；`gateway_stream_polls_total` 数的是轮数不是调用数，做看板时注意。
+- **本机 `make test` 连的是 `mysql-test`（3307，内存盘）**，不是 `mysql`（3306）；手工设 `OPPENHEIMER_TEST_MYSQL_DSN` 的地方（比如 location 的 bench）照旧。原因和数在 compose 文件 `mysql-test` 的注释里。
+- **偶发失败的测试 12-26 修了一轮**（原来的七条记录在 [progress/phase-9.md](progress/phase-9.md) 里）。再出现时先看没有动的几处：order 的 `reapCallTimeout`、coupon 的 `landGateTimeout` 都是 1 秒；`readdegrade_test.go` 里“整轮清扫 400 毫秒内完成”的断言；`markTimeout` 500 毫秒。**那两个 1 秒不要直接放长**（原因在它们旁边的注释里和 ADR-0088）。
+- `redisx.Open` 多一步握手（#68）。本机到 Redis 的端口转发偶尔停顿 1 秒，这一步会跟着慢 1 秒（上限 2 秒，不算错误）。
+- **Docker Hub 经代理不稳**：12-26 构建镜像两次握手超时，重试就好。`make cluster-chaos`、`make cluster-bench` 自己构建时遇到了要整个重跑；已经推过的话带 `E2E_SKIP_IMAGES=1 IMAGE_TAG=<tag>`。
+- 放在会话临时目录里的脚本没有执行权限，要 `bash 脚本` 这样跑：12-26 六个服务滚动时探测因为这个没有起来。
 
 ## 设备状态（上次已知）
 

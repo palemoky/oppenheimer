@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/extra/redisotel/v9"
@@ -43,7 +44,11 @@ type Config struct {
 	// MinIdleConns 是始终保持的空闲连接数，默认等于 PoolSize（启动时建满，见 Open）。
 	MinIdleConns int
 	// MaxRetries 是一条命令失败后客户端自己重试的次数。0 用 go-redis 的默认值（3 次），-1 不重试。
-	// 非幂等的操作要先想清楚被执行两次的后果（设计文档 1d 的 4.16）。
+	//
+	// 重试的包括“读回复超时”，而回复超时不代表命令没有执行：调用方的时限比 ReadTimeout 长（或者没有时限）时，
+	// 一条其实已经执行、只是回复晚到的命令会在新连接上被原样再发一遍，调用方看到的是一次成功。
+	// 用例是 TestReplyTimeoutRunsACommandTwice，什么时候会碰到见 docs/notes/redisx-warmup-and-retry.md。
+	// 所以执行两遍结果不一样的操作要自己做成幂等的（设计文档 1d 的 4.16、ADR-0088），不要指望它只被执行一次。
 	MaxRetries int
 	// DialerRetries 是建连接失败后重试的次数，0 用 go-redis 的默认值。
 	DialerRetries int
@@ -128,16 +133,19 @@ func ParseAddr(s string) (Target, error) {
 
 // DefaultPoolSize 是默认的连接池大小。
 //
-// 比 go-redis 的默认值（10 × GOMAXPROCS）小，并且启动时就建满，原因是突发流量：
+// 比 go-redis 的默认值（10 × GOMAXPROCS）小，并且启动时就建满、握好手，原因是突发流量：
 // 秒杀开始的那一刻几百个请求同时到达，连接池是空的，客户端会同时新建几十上百个连接。
 // 新连接还没有往返时间的样本，第一个包丢了要等初始重传超时（1 秒）才重发，正好撞上
 // 1 秒的读超时，于是一批请求在同一时刻失败（端到端测试的偶发 503 就是这样）。
 // 已经建好的连接重传只要两百毫秒左右，不会超时。
 // 固定大小、预先建满之后，突发的请求排队等现成的连接，而不是各自去新建。
 // 一次 Lua 调用只要几十微秒，32 个连接每秒能处理十几万次调用，排队的代价可以忽略。
+//
+// “现成的”有两步（warm）：go-redis 按 MinIdleConns 预先建的只是 TCP 连接，HELLO、认证、SELECT 要到
+// 这条连接第一次被用的时候才做，算在那条命令的时限里。所以建满之后还要把每个连接各用一次。
 const DefaultPoolSize = 32
 
-// warmUpTimeout 是 Open 等连接池建满的上限。建不满不算错误，只是失去了预热的效果。
+// warmUpTimeout 是 Open 等连接池建满并握好手的上限。做不完不算错误，只是失去了预热的效果。
 const warmUpTimeout = 2 * time.Second
 
 // Open 创建客户端并用 PING 确认可达。调用方负责 Close。
@@ -153,7 +161,7 @@ func Open(ctx context.Context, cfg Config) (redis.UniversalClient, error) {
 		_ = client.Close()
 		return nil, fmt.Errorf("redisx: ping %s: %w", cfg.Addr, err)
 	}
-	waitWarm(ctx, client, minIdle)
+	warm(ctx, client, minIdle)
 	return client, nil
 }
 
@@ -177,7 +185,7 @@ func OpenLazy(ctx context.Context, cfg Config, logger *slog.Logger) (redis.Unive
 		logger.WarnContext(ctx, "redis is not reachable at startup, starting degraded", "addr", cfg.Addr, "error", err)
 		return client, nil
 	}
-	waitWarm(ctx, client, minIdle)
+	warm(ctx, client, minIdle)
 	return client, nil
 }
 
@@ -264,23 +272,55 @@ func cmp(v, def time.Duration) time.Duration {
 	return def
 }
 
-// waitWarm 等 go-redis 在后台建好 n 个空闲连接（它异步补齐 MinIdleConns），最多 warmUpTimeout。
-// 服务在健康检查通过之前就把连接建好，第一波流量用的都是现成的连接。
+// warm 让连接池里有 n 个握过手的连接，最多 warmUpTimeout。服务在健康检查通过之前做完，
+// 第一波流量用的都是现成的连接。
+//
+// 分两步：先等 go-redis 在后台建好 n 个空闲连接（它异步补齐 MinIdleConns，建的只是 TCP 连接），
+// 再把它们各用一次（handshake）。
 //
 // Cluster 模式下 PoolStats 是各节点的合计，节点的连接池在第一次用到那个节点时才建，
-// 所以这里等到的只是“合计有 n 个”，不保证每个节点都建满。
-func waitWarm(ctx context.Context, client redis.UniversalClient, n int) {
-	deadline := time.NewTimer(warmUpTimeout)
-	defer deadline.Stop()
+// 所以第一步等到的只是“合计有 n 个”，不保证每个节点都建满；第二步对当时知道的每个节点各做一遍。
+func warm(ctx context.Context, client redis.UniversalClient, n int) {
+	ctx, cancel := context.WithTimeout(ctx, warmUpTimeout)
+	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for int(client.PoolStats().IdleConns) < n {
 		select {
 		case <-ctx.Done():
 			return
-		case <-deadline.C:
-			return
 		case <-tick.C:
 		}
 	}
+	switch c := client.(type) {
+	case *redis.Client: // 单节点和 Sentinel
+		handshake(ctx, c, n)
+	case *redis.ClusterClient:
+		_ = c.ForEachShard(ctx, func(ctx context.Context, node *redis.Client) error {
+			handshake(ctx, node, n)
+			return nil
+		})
+	}
+}
+
+// handshake 把 c 的连接池里的 n 个连接各用一次，让它们都握过手。
+//
+// 同时占住 n 个连接再各发一个 PING。只发 n 个 PING 不行：一个连接可以连着接好几个，别的轮不到。
+// 失败的不管：连接坏了 go-redis 会把它从池里拿掉，之后用到时再建。
+func handshake(ctx context.Context, c *redis.Client, n int) {
+	release := make(chan struct{})
+	var pinged, closed sync.WaitGroup
+	pinged.Add(n)
+	for range n {
+		closed.Go(func() {
+			conn := c.Conn() // 第一次用的时候从池里取一个连接占住，Close 时还回去
+			defer func() { _ = conn.Close() }()
+			_ = conn.Ping(ctx).Err()
+			pinged.Done()
+			<-release
+		})
+	}
+	pinged.Wait()
+	close(release)
+	closed.Wait()
 }
