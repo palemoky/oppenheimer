@@ -25,7 +25,7 @@
 
 - **#68 合并了**（`b03d924`）。合并前把上一轮的文档提交推了上去；CI 第一次有一个 job 拉 Kafka 镜像被 Docker Hub 拒了，重跑通过。
 - **地图开了 PR #69**（两个提交：代码、ADR-0085 的补充和阶段 10 的计划）。CI 同样重跑了一次那个 job，全过。没有合并。
-- **加锁改成了幂等的，PR #70**：加锁的脚本在 `SET NX` 没成功、而键里的值就是这次调用的随机值时，返回 fencing 计数器现在的数，不答 0。go-redis 重发回复超时的加锁时，调用方拿到的是第一遍加上的锁，不再是“没抢到、锁却被自己占到过期”。为什么计数器的数就是第一遍的 token、为什么不延长过期，在 [ADR-0088](adr/0088-idempotent-gate-adjust-and-pool-handshake.md) 的补充里。测试改之前失败、改之后通过；`make lint test` 全仓库通过（17 个模块、127 个包）。用锁的四处调用方不用改。
+- **加锁改成了幂等的，PR #70**：加锁的脚本在 `SET NX` 没成功、而键里的值就是这次调用的随机值时，返回 fencing 计数器现在的数，不答 0。go-redis 重发回复超时的加锁时，调用方拿到的是第一遍加上的锁，不再是“没抢到、锁却被自己占到过期”。为什么计数器的数就是第一遍的 token、为什么不延长过期，在 [ADR-0088](adr/0088-idempotent-gate-adjust-and-pool-handshake.md) 的补充里。测试改之前失败、改之后通过；`make lint test` 全仓库通过（17 个模块、127 个包）；CI 第一遍 e2e 有一个偶发失败（见“阻塞项与待确认”），重跑全过。用锁的四处调用方不用改。
 
 ## 等主人定的
 
@@ -71,6 +71,7 @@
 
 - **本机 `make test` 连的是 `mysql-test`（3307，内存盘）**，不是 `mysql`（3306）；手工设 `OPPENHEIMER_TEST_MYSQL_DSN` 的地方（比如 location 的 bench）照旧。原因和数在 compose 文件 `mysql-test` 的注释里。
 - **偶发失败的测试 12-26 修了一轮**（原来的七条记录在 [progress/phase-9.md](progress/phase-9.md) 里）。再出现时先看没有动的几处：order 的 `reapCallTimeout`、coupon 的 `landGateTimeout` 都是 1 秒；`readdegrade_test.go` 里“整轮清扫 400 毫秒内完成”的断言；`markTimeout` 500 毫秒。**那两个 1 秒不要直接放长**（原因在它们旁边的注释里和 ADR-0088）。
+- **e2e 的 `TestFlashSaleNeverOversells` 12-26 在 CI 上又失败了一次**（#70 的第一遍，运行 51902238068，重跑通过）：300 个并发下单里 253 个拿到 503 `STOCK_GATE_UNAVAILABLE`，order 的日志是这 253 次 `Hold` 在 05:31:01.2 到 01.5 这 300 毫秒里一起超过 `gateTimeout`（300 毫秒），同一刻它对别的 Redis 调用（读占用、`readmark`）也超时。闸门的池子 32 条连接启动时就建满了，脚本平时不到 1 毫秒，所以是 Redis 或者 order 进程那一刻整体停顿，不是排队；CI 的产物里没有 Redis 和宿主机的数据，**停顿的是谁没有查到**。加锁不在这条路径上。上一次（12-21，21 个超时）也没有查到原因。再出现时先看 `e2e-logs` 产物里 order 的日志；要查下去得让失败时多收 `docker stats` 和 Redis 的 `SLOWLOG`、`LATENCY`。
 - `redisx.Open` 多一步握手（ADR-0088）。本机到 Redis 的端口转发偶尔停顿 1 秒，这一步会跟着慢 1 秒（上限 2 秒，不算错误）。
 - **Docker Hub 不稳**：12-26 本机构建镜像两次握手超时，重试就好；CI 上拉 `apache/kafka` 也被拒过一次（`gh run rerun <id> --failed`）。`make cluster-chaos`、`make cluster-bench` 自己构建时遇到了要整个重跑；已经推过的话带 `E2E_SKIP_IMAGES=1 IMAGE_TAG=<tag>`。
 - 放在会话临时目录里的脚本没有执行权限，要 `bash 脚本` 这样跑：12-26 六个服务滚动时探测因为这个没有起来。
