@@ -3,13 +3,19 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
+	"github.com/palemoky/oppenheimer/services/location/internal/geo"
 )
+
+// maxWatchers 是 TrackDispatches 一次最多问多少项。一批是一条 IN 查询加每个城市一次 Redis 往返，
+// 上限让一次调用的代价有界。
+const maxWatchers = 200
 
 // Server 实现 DispatchService：用户查配送的进展，骑手取单、接单、拒绝、送达。
 //
@@ -83,7 +89,7 @@ func (s *Server) GetDispatch(ctx context.Context, req *locationv1.GetDispatchReq
 	}
 	// 到这里已经确认是下单的人在问。别人的订单在上面就返回了，不会在位置索引上产生任何读。
 	out := &locationv1.GetDispatchResponse{Dispatch: toPB(d)}
-	if d.Status == StatusAccepted && d.RiderID != 0 {
+	if riderVisible(d) {
 		out.RiderLocation = s.riderLocation(ctx, d)
 		// 调用方自己放弃了（取消，或者它的时限到了）：那时答什么都没有人收，也不该把“没读到”当成“骑手不在线”答回去。
 		if err := ctx.Err(); err != nil {
@@ -93,12 +99,96 @@ func (s *Server) GetDispatch(ctx context.Context, req *locationv1.GetDispatchReq
 	return out, nil
 }
 
-// riderLocation 读接了这一单的骑手最新的位置。只在状态是 ACCEPTED 时调用：
+// TrackDispatches 实现 DispatchService：一批 GetDispatch，规则逐项相同，代价是一条 SQL 加每个城市一次 Redis 往返。
+//
+// 它是一批，不在 span 上记订单号和用户号。
+func (s *Server) TrackDispatches(ctx context.Context, req *locationv1.TrackDispatchesRequest) (*locationv1.TrackDispatchesResponse, error) {
+	watchers := req.GetWatchers()
+	if len(watchers) == 0 || len(watchers) > maxWatchers {
+		return nil, invalid("watchers must have 1 to %d entries, got %d", maxWatchers, len(watchers))
+	}
+	orderIDs := make([]int64, len(watchers))
+	for i, w := range watchers {
+		if w.GetOrderId() <= 0 || w.GetUserId() <= 0 {
+			return nil, invalid("order_id and user_id must be positive")
+		}
+		orderIDs[i] = w.GetOrderId()
+	}
+	found, err := s.e.st.GetMany(ctx, orderIDs)
+	if err != nil {
+		return nil, err
+	}
+	byOrder := make(map[int64]*Dispatch, len(found))
+	for _, d := range found {
+		byOrder[d.OrderID] = d
+	}
+
+	out := &locationv1.TrackDispatchesResponse{Tracked: make([]*locationv1.TrackedDispatch, 0, len(found))}
+	// 要读位置的那些，按城市分组：位置索引按城市分键，一个城市一次往返。
+	type pending struct {
+		riderID int64
+		entry   *locationv1.TrackedDispatch
+	}
+	byCity := map[int32][]pending{}
+	for _, w := range watchers {
+		d := byOrder[w.GetOrderId()]
+		// 没有这一单和别人的订单是同一个答案：结果里没有它。过不了这一关的不会在位置索引上产生任何读。
+		if d == nil || d.UserID != w.GetUserId() {
+			continue
+		}
+		// 一笔订单只有一个主人，同一项重复出现时只答一次，位置也只读一次、只计一次数。
+		delete(byOrder, d.OrderID)
+		entry := &locationv1.TrackedDispatch{UserId: d.UserID, Dispatch: toPB(d)}
+		out.Tracked = append(out.Tracked, entry)
+		if riderVisible(d) {
+			byCity[d.CityID] = append(byCity[d.CityID], pending{d.RiderID, entry})
+		}
+	}
+
+	for city, group := range byCity {
+		riderIDs := make([]int64, len(group))
+		for i, p := range group {
+			riderIDs[i] = p.riderID
+		}
+		located, err := s.e.riders.LocateMany(ctx, city, riderIDs)
+		// 同 GetDispatch：调用方放弃了就返回它的错误，不把“没读到”当成“骑手不在线”答回去，也不计数。
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
+			// 这个城市的都不带位置，进展照常答。降级和失败在 service.Riders 里已经计数、记日志了。
+			trackLocations.Add(ctx, int64(len(group)), trackUnavailable)
+			continue
+		}
+		for _, p := range group {
+			l, online := located[p.riderID]
+			if !online {
+				trackLocations.Add(ctx, 1, trackOffline)
+				continue
+			}
+			trackLocations.Add(ctx, 1, trackShown)
+			p.entry.RiderLocation = riderLocationPB(l.Pos, l.ReportedAt)
+		}
+	}
+	return out, nil
+}
+
+// riderVisible 报告下单的人现在能不能看到骑手的位置：只在骑手接了单、还没送达的时候。
 //
 //   - OFFERED 时骑手还没接，可能拒绝或者超时改派，不把一个不一定来的人的行踪给用户；
 //   - DELIVERED 之后这一单和骑手的关系结束了，他去了哪不关用户的事。
 //
 // “只在送这一单的时候可见”靠的是每次请求都重新读状态，不是发一个长期有效的凭证。
+func riderVisible(d *Dispatch) bool { return d.Status == StatusAccepted && d.RiderID != 0 }
+
+func riderLocationPB(pos geo.Point, at time.Time) *locationv1.RiderLocation {
+	return &locationv1.RiderLocation{
+		Position:     &locationv1.Point{Lat: pos.Lat, Lng: pos.Lng},
+		ReportedAtMs: at.UnixMilli(),
+	}
+}
+
+// riderLocation 读接了这一单的骑手最新的位置。只在 riderVisible 时调用。
 //
 // 位置是尽力而为的：位置索引降级、读失败、骑手不在线，都返回 nil（不带位置），不是错误。进展的事实在 MySQL，
 // 不能因为一个可选的依赖坏了就查不了。
@@ -120,10 +210,7 @@ func (s *Server) riderLocation(ctx context.Context, d *Dispatch) *locationv1.Rid
 		return nil
 	}
 	trackLocations.Add(ctx, 1, trackShown)
-	return &locationv1.RiderLocation{
-		Position:     &locationv1.Point{Lat: pos.Lat, Lng: pos.Lng},
-		ReportedAtMs: at.UnixMilli(),
-	}
+	return riderLocationPB(pos, at)
 }
 
 // GetRiderDispatch 实现 DispatchService。

@@ -75,6 +75,7 @@ var operations = [...]operation{
 	{http.MethodPost, "/api/v1/orders/:order_id/refunds", "requestRefund", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/refunds", "listRefunds", callerUser},
 	{http.MethodGet, "/api/v1/orders/:order_id/delivery", "getDelivery", callerUser},
+	{http.MethodGet, "/api/v1/streams/orders/:order_id/delivery", "streamDelivery", callerUser},
 	{http.MethodPost, "/api/v1/coupon-batches/:batch_id/claim", "claimCoupon", callerUser},
 	{http.MethodGet, "/api/v1/coupons", "listCoupons", callerUser},
 	{http.MethodPost, "/api/v1/coupons/quote", "quoteCoupons", callerUser},
@@ -145,6 +146,9 @@ var defaultUserLimits = map[string]ratelimit.Limit{
 	"checkDelivery": {Rate: 20, Burst: 40},
 	// 订单页轮询配送进展，比轮询下单结果慢得多（状态以分钟计变化）。
 	"getDelivery": {Rate: 10, Burst: 20},
+	// 订阅配送进展的推送：一次请求是一条开几分钟的连接，限的是“多久能开一条”。正常是打开页面一次、
+	// 断线后几秒重连一次；桶 5 容得下同时开几个页面和服务端发版时的那一次重连。
+	"streamDelivery": {Rate: 1, Burst: 5},
 	// 骑手的接口按骑手分桶（见 limitUserAndRoute）。上报位置：骑手端每隔几秒报一次，留出断网恢复后补报的余量。
 	"reportRiderLocation": {Rate: 2, Burst: 10},
 	// 骑手看到 has_dispatch 之后查一次，或者在派单页上轮询。

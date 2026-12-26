@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc/codes"
 
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
@@ -240,6 +241,10 @@ func (f *fakeIndex) Locate(ctx context.Context, _ int32, _ int64) (geo.Point, ti
 	return geo.Point{}, time.Time{}, false, f.call(ctx)
 }
 
+func (f *fakeIndex) LocateMany(ctx context.Context, _ int32, _ []int64) (map[int64]rider.Located, error) {
+	return nil, f.call(ctx)
+}
+
 // allThree 依次调用骑手的三个接口，返回各自的错误。
 func allThree(t *testing.T, svc *service.Service) [3]error {
 	t.Helper()
@@ -445,6 +450,58 @@ func TestLocateTakesPartInTheBreaker(t *testing.T) {
 	cancel()
 	if _, _, _, err := riders2.Locate(ctx, 1, 7); !errors.Is(err, context.Canceled) || br2.State() != breaker.Closed {
 		t.Errorf("Locate with a cancelled context: %v, breaker %s", err, br2.State())
+	}
+}
+
+// 批量读位置（LocateMany，ADR-0087）和 Locate 一样参与熔断：一批算一次成败，不按骑手数算。
+func TestLocateManyTakesPartInTheBreaker(t *testing.T) {
+	batch := []int64{7, 8, 9}
+	failed, _ := delta(t, "location.rider.degraded", attribute.String("op", "locate_many"), attribute.String("cause", "failed"))
+	idx := &fakeIndex{err: errors.New("redis is down")}
+	br := breaker.New(breaker.Config{Name: "test"})
+	switches := degrade.New("location", quiet)
+	riders := service.NewRiders(service.RidersConfig{Index: idx, Cities: []int32{1}, Switches: switches, Breaker: br, Logger: quiet})
+
+	for i := range breaker.DefaultFailures {
+		if br.State() != breaker.Closed {
+			t.Fatalf("breaker %s after %d failed batches, want closed", br.State(), i)
+		}
+		if _, err := riders.LocateMany(t.Context(), 1, batch); !service.ErrDegraded(err) {
+			t.Fatalf("LocateMany while the index fails: %v, want degraded", err)
+		}
+	}
+	if br.State() != breaker.Open {
+		t.Fatalf("breaker %s after %d failed LocateMany calls, want open", br.State(), breaker.DefaultFailures)
+	}
+	if n := failed(); n != int64(breaker.DefaultFailures) {
+		t.Errorf("degraded{op=locate_many,cause=failed} grew by %d, want %d", n, breaker.DefaultFailures)
+	}
+	before := idx.calls.Load()
+	if _, err := riders.LocateMany(t.Context(), 1, batch); !service.ErrDegraded(err) || idx.calls.Load() != before {
+		t.Errorf("LocateMany while the breaker is open: %v, %d more calls to the index", err, idx.calls.Load()-before)
+	}
+
+	// 开关关着：不碰位置索引。
+	idx2 := &fakeIndex{}
+	br2 := breaker.New(breaker.Config{Name: "test2"})
+	switches2 := degrade.New("location", quiet)
+	riders2 := service.NewRiders(service.RidersConfig{Index: idx2, Cities: []int32{1}, Switches: switches2, Breaker: br2, Logger: quiet})
+	if err := switches2.SetMode(service.SwitchRiderLocation, degrade.ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := riders2.LocateMany(t.Context(), 1, batch); !service.ErrDegraded(err) || idx2.calls.Load() != 0 {
+		t.Errorf("LocateMany while the switch is off: %v, %d calls to the index", err, idx2.calls.Load())
+	}
+	if err := switches2.SetMode(service.SwitchRiderLocation, degrade.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+
+	// 调用方自己取消了：不算失败，返回它的错误。
+	idx2.set(nil, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := riders2.LocateMany(ctx, 1, batch); !errors.Is(err, context.Canceled) || br2.State() != breaker.Closed {
+		t.Errorf("LocateMany with a cancelled context: %v, breaker %s", err, br2.State())
 	}
 }
 

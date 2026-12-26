@@ -580,6 +580,44 @@ func TestFailAfterTheDeadline(t *testing.T) {
 }
 
 // 推迟：下一次匹配的时间之前不在“该匹配了”的名单里；改派之后计数清零。
+func TestGetMany(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, 1)
+	for id := range int64(3) {
+		f.create(t, id+1)
+	}
+	f.offer(t, 2, 1, 1)
+
+	// 重复的只查一次，没有的不在结果里；每一条和 Get 读到的一样。
+	got, err := f.st.GetMany(t.Context(), []int64{3, 2, 404, 2, 3, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetMany returned %d dispatches, want orders 2 and 3 once each", len(got))
+	}
+	seen := map[int64]bool{}
+	for _, d := range got {
+		seen[d.OrderID] = true
+		if one := f.get(t, d.OrderID); *d != *one {
+			t.Errorf("GetMany order %d = %+v, Get = %+v", d.OrderID, d, one)
+		}
+	}
+	if !seen[2] || !seen[3] {
+		t.Errorf("GetMany returned orders %v, want 2 and 3", seen)
+	}
+
+	// 空的一批不发查询：连接池已经关了也不报错。
+	closed, err := sql.Open("mysql", "nobody@tcp(127.0.0.1:1)/none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	if got, err := dispatch.NewStore(closed, testTopic).GetMany(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Errorf("GetMany with no ids = %v, %v, want nothing and no query", got, err)
+	}
+}
+
 func TestDeferAndDuePending(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, 1)

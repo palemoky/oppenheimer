@@ -27,9 +27,29 @@ spec:
       backendRefs:
         - name: {{ include "service.name" . }}
           port: {{ .Values.ports.http }}
+    {{- with .Values.route.streams }}
+    # 长连接（SSE）的路径单独一条规则（ADR-0087 第 6 节）。同一个后端，但在入口的 Envoy 里是另一个上游集群，
+    # 有自己的并发上限和超时（templates/backendtrafficpolicy.yaml 的第二个资源，用规则的名字对上）：
+    # 几千条开着的流不占普通接口的在途请求上限，普通接口的 5 秒请求超时也不会把流掐断。
+    # 排在通往服务的那条后面（它的序号不能变，见上），排在 blockedPrefixes 前面（开关那一条不改这一条的序号）。
+    - name: streams
+      matches:
+        {{- range (required "route.streams.prefixes is required when route.streams is set" .prefixes) }}
+        - path:
+            type: PathPrefix
+            value: {{ . | trimSuffix "/" | quote }}
+        {{- end }}
+      # 流没有“答完”的时刻，请求超时关掉（Gateway API 里 0s 表示不设）。一条流最长多久、多久没有数据算死，
+      # 在 BackendTrafficPolicy 里。
+      timeouts:
+        request: 0s
+      backendRefs:
+        - name: {{ include "service.name" $ }}
+          port: {{ $.Values.ports.http }}
+    {{- end }}
     {{- if .Values.route.blockedPrefixes }}
     # 不对外的路径：前缀更长的规则优先于上面的 “/”（Gateway API 按最长前缀取，和书写的先后无关），入口直接答 404。
-    # 排在后面，开关它不改上面那条规则的序号。
+    # 排在后面，开关它不改上面两条规则的序号。
     - matches:
         {{- range .Values.route.blockedPrefixes }}
         - path:

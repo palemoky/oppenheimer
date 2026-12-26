@@ -52,6 +52,16 @@ route:
   # 谁都能遍历骑手号拿到收货坐标、替别人接单。加上接入层签发的令牌之前，入口对这个前缀直接答 404。
   # 集群里的调用方（探针、e2e 的 Job、压测）要用这些路由时连 gateway 的 Service，或者在各自那一层 values 里把它清空。
   blockedPrefixes: [/api/v1/rider/]
+  # 配送进展的推送（SSE，ADR-0087）。两个副本、每个最多 2000 条（STREAM_MAX_CONNECTIONS 的默认值）：入口的上限 4096
+  # 在 gateway 自己的上限之上，满了的时候是 gateway 答带原因码的 429，不是入口答裸的 503。副本数或者每个副本的上限
+  # 变了，这个数要跟着重算。连接数取它的两倍：流占着的连接之外还有闲着的（见下面 circuitBreaker 的说明）。
+  # 这几个数没有在集群上量过（阶段 10d 第二步的“在集群上量连接数和入口的行为”还没做）。
+  streams:
+    prefixes: [/api/v1/streams/]
+    maxParallelRequests: 4096
+    maxConnections: 8192
+    maxStreamDuration: 15m
+    streamIdleTimeout: 60s
   # 入口到 gateway 的连接上限（3b 第 3 轮的记录；2026-11-22 按扩容系数那一轮的记录第 4.1 节改过）。
   # 第 3 轮定 1024 时的算法是“入口到 gateway 是 HTTP/1.1，在途请求数就是连接数”。这个等式不成立：
   # maxConnections 数的是所有连接，闲着的也算；入口的连接池按“工作线程 × gateway 的 Pod”分开，互相借不到。

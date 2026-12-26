@@ -2,12 +2,13 @@
 //
 // 它只是 gateway 的一个客户端，不连数据库、不连 Redis，也不部署到集群：
 //
-//   - 页面（GET /）是用户看的那一面。它每隔几秒调真的用户接口 GET /api/v1/orders/{order_id}/delivery，
-//     把门店、收货地址和骑手画在地图上。页面自己不知道骑手在哪，看到的全是接口答的。
+//   - 页面（GET /）是用户看的那一面。它调真的用户接口，把门店、收货地址和骑手画在地图上：先每隔几秒查
+//     GET /api/v1/orders/{order_id}/delivery，有了派单之后换成推送（GET /api/v1/streams/orders/{order_id}/delivery，
+//     SSE，ADR-0087），推送连不上就接着轮询。页面自己不知道骑手在哪，看到的全是接口答的。
 //   - 在地图上点一下（POST /demo/orders）会让这个程序替你走一遍前面的流程：找一家能送到那里的门店、下单、付款，
 //     然后扮演一名骑手：上线、接单、骑到门店、再骑到收货地址、送达。骑手的每一步也都是调 gateway 的骑手接口。
-//   - /api/ 下只转发页面要用的两个只读接口（配送进展、附近的门店）。这个程序听在局域网上，不能变成一个
-//     谁都能借来写数据的代理。
+//   - /api/ 下只转发页面要用的三个只读接口（配送进展的查询和推送、附近的门店）。这个程序听在局域网上，
+//     不能变成一个谁都能借来写数据的代理。
 //
 // 用法（本机，先 make up、make run、make seed，再用 location-seed 灌门店和骑手，见 test/k6/README.md 的 rider 一节）：
 //
@@ -151,25 +152,35 @@ type pageConfig struct {
 	ViewerUserID string `json:"viewer_user_id"`
 }
 
-// proxied 报告 /api/ 下的一个请求能不能转发：只有页面要用的两个只读接口。
-func proxied(r *http.Request) bool {
+// streamUserParam 是页面订阅推送时带用户号的查询参数。浏览器的 EventSource 不能带自定义的请求头，
+// 而 gateway 的身份是接入层填的 X-User-Id；这个程序在这里扮演接入层，把参数换成头再转发。
+// 真的接入层是从登录态（cookie、令牌）里得到用户号的，不会让客户端自己报。
+const streamUserParam = "user_id"
+
+// proxied 报告 /api/ 下的一个请求能不能转发：只有页面要用的三个只读接口。stream 为 true 表示它是推送的那一个。
+func proxied(r *http.Request) (ok, stream bool) {
 	if r.Method != http.MethodGet {
-		return false
+		return false, false
 	}
 	p := r.URL.Path
 	if p == "/api/v1/stores/nearby" {
-		return true
+		return true, false
 	}
-	rest, ok := strings.CutPrefix(p, "/api/v1/orders/")
-	if !ok {
-		return false
+	rest, isOrder := strings.CutPrefix(p, "/api/v1/orders/")
+	if !isOrder {
+		rest, stream = strings.CutPrefix(p, "/api/v1/streams/orders/")
+		if !stream {
+			return false, false
+		}
 	}
-	id, ok := strings.CutSuffix(rest, "/delivery")
-	if !ok || id == "" {
-		return false
+	id, isDelivery := strings.CutSuffix(rest, "/delivery")
+	if !isDelivery || id == "" {
+		return false, false
 	}
-	_, err := strconv.ParseInt(id, 10, 64)
-	return err == nil
+	if _, err := strconv.ParseInt(id, 10, 64); err != nil {
+		return false, false
+	}
+	return true, stream
 }
 
 func newMux(cfg config, sim *simulator, logger *slog.Logger) (*http.ServeMux, error) {
@@ -209,12 +220,23 @@ func newMux(cfg config, sim *simulator, logger *slog.Logger) (*http.ServeMux, er
 		},
 	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		if !proxied(r) {
+		ok, stream := proxied(r)
+		if !ok {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error": map[string]string{"code": "NOT_PROXIED", "message": "the demo only forwards the delivery and nearby-stores queries"},
 			})
 			return
 		}
+		if stream {
+			// 见 streamUserParam。参数不往后传：gateway 的接口没有它。
+			q := r.URL.Query()
+			if uid := q.Get(streamUserParam); uid != "" {
+				r.Header.Set("X-User-Id", uid)
+			}
+			q.Del(streamUserParam)
+			r.URL.RawQuery = q.Encode()
+		}
+		// 推送的响应是 text/event-stream，ReverseProxy 认得它，每写一次就冲给页面，不用另外设 FlushInterval。
 		proxy.ServeHTTP(w, r)
 	})
 	return mux, nil

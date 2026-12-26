@@ -58,7 +58,7 @@
   <div class="muted" id="hint">在地图上点一下，就在那里下一单。</div>
 
   <div class="section">
-    <h2>用户的接口答的（每 <span id="every">5</span> 秒查一次）</h2>
+    <h2>用户的接口答的（<span id="mode">每 5 秒查一次</span>）</h2>
     <div id="status">还没有订单</div>
     <div id="detail" class="muted"></div>
     <div id="fresh" class="muted"></div>
@@ -90,7 +90,9 @@
   const $ = id => document.getElementById(id);
 
   const cfg = await (await fetch('/demo/config')).json();
-  $('every').textContent = String(Math.round(cfg.poll_ms / 1000));
+  const POLLING = '每 ' + Math.round(cfg.poll_ms / 1000) + ' 秒查一次';
+  const PUSHED = '服务端推送，变了才发';
+  $('mode').textContent = POLLING;
 
   const map = L.map('map', { preferCanvas: true, zoomControl: true }).setView([cfg.center.lat, cfg.center.lng], 14);
   L.tileLayer(cfg.tile_url, { attribution: cfg.tile_attribution, maxZoom: 19 }).addTo(map);
@@ -111,6 +113,7 @@
   let lastLocation = null;     // 接口最近一次给的骑手位置是什么时候上报的：{ at: Date }
   let lastDelivery = null;     // 接口最近一次答的配送进展
   let pollTimer = null;
+  let source = null;           // 开着的推送连接（EventSource），没有时在轮询
 
   const STATUS = {
     pending: '在找骑手',
@@ -126,6 +129,7 @@
   }
 
   function clearOrder() {
+    closeStream();
     orderLayer.clearLayers();
     marks = null;
     lastLocation = null;
@@ -237,12 +241,71 @@
         showError(session && session.state === 'failed' ? '演示没有走完：' + session.error : '');
         render(body);
         if (body.status === 'delivered' || body.status === 'failed') w.done = true;
+        // 有派单了：换成推送。派单建立之前订阅会被答 404，而 EventSource 遇到非 200 不会自己重连，所以先轮询到这里。
+        else if (!w.noStream && subscribe(w)) return;
       }
     } catch (e) {
       showError('配送进展查不到：' + e.message);
     }
     if (!w.done) pollTimer = setTimeout(poll, cfg.poll_ms);
     else loadStores();   // 这一单结束了，把附近的门店重新画出来，方便再点一单
+  }
+
+  // ---- 看这一单：推送（SSE，ADR-0087）----
+  function closeStream() {
+    if (source) source.close();
+    source = null;
+    $('mode').textContent = POLLING;
+  }
+
+  // backToPolling 放弃推送，这一单接着用轮询看。
+  function backToPolling(w, why) {
+    closeStream();
+    if (w !== watching || w.done) return;
+    w.noStream = true;
+    console.warn('delivery stream given up, polling instead:', why);
+    poll();
+  }
+
+  // subscribe 订阅这一单的推送。浏览器不支持时返回 false，调用方接着轮询。
+  function subscribe(w) {
+    if (!window.EventSource) return false;
+    // EventSource 带不了 X-User-Id，用户号放在查询参数里，由演示程序的代理换成头（它在这里扮演接入层）。
+    const es = new EventSource('/api/v1/streams/orders/' + w.orderId + '/delivery?user_id=' + encodeURIComponent(w.userId));
+    source = es;
+    $('mode').textContent = PUSHED;
+    const mine = () => source === es && w === watching;
+
+    es.addEventListener('delivery', e => {
+      if (!mine()) return;
+      const body = JSON.parse(e.data);
+      $('raw').textContent = 'event: delivery\n' + JSON.stringify(body, null, 2);
+      showError(session && session.state === 'failed' ? '演示没有走完：' + session.error : '');
+      render(body);
+    });
+    es.addEventListener('degraded', e => {
+      if (!mine()) return;
+      showError(JSON.parse(e.data).degraded ? '位置服务暂时问不通，下面的状态暂时不再更新' : '');
+    });
+    es.addEventListener('end', e => {
+      if (!mine()) return;
+      const reason = JSON.parse(e.data).reason;
+      // 收到 end 就关掉：不关的话 EventSource 会把服务端关连接当成断线，自己重连。
+      closeStream();
+      if (reason === 'done') {
+        w.done = true;
+        loadStores();
+      } else {
+        backToPolling(w, 'end: ' + reason);
+      }
+    });
+    es.onerror = () => {
+      if (!mine()) return;
+      // CLOSED：服务端答的不是 200（404、429、503），浏览器不会再连，退回轮询。
+      // CONNECTING：连接断了（服务端 10 分钟一换、发版），浏览器按 retry 给的间隔自己重连，连上先收到一份当前的状态。
+      if (es.readyState === EventSource.CLOSED) backToPolling(w, 'the stream was refused');
+    };
+    return true;
   }
 
   function render(d) {

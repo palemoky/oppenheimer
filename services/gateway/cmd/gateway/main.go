@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	inventoryv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/inventory/v1"
@@ -22,6 +23,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
 	"github.com/palemoky/oppenheimer/services/gateway/internal/httpapi"
+	"github.com/palemoky/oppenheimer/services/gateway/internal/stream"
 )
 
 const serviceName = "gateway"
@@ -143,6 +145,29 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	rateLimit, rlReporter, closeRateLimit := newRateLimit(ctx, logger, rlCfg)
 	defer closeRateLimit()
 
+	// 配送进展的推送（SSE，ADR-0087）：hub 记着这个副本上谁在看哪一单，每 2 秒攒成批问一次 location。
+	// 没有 location 就没有 hub，推送的接口答 503 FEATURE_DISABLED。
+	var hub *stream.Hub
+	if dispatch != nil {
+		maxStreams, err := streamMaxConnections(os.Getenv(streamMaxConnectionsEnv))
+		if err != nil {
+			return err
+		}
+		hub, err = stream.New(stream.Config{
+			Tracker:        httpapi.NewDeliveryTracker(dispatch),
+			Logger:         logger,
+			MaxConnections: maxStreams,
+		})
+		if err != nil {
+			return fmt.Errorf("build stream hub: %w", err)
+		}
+		unregister, err := hub.Observe()
+		if err != nil {
+			return fmt.Errorf("observe stream connections: %w", err)
+		}
+		defer unregister()
+	}
+
 	// 降级开关（设计文档 1d 的 6.9）：非核心接口的开关由 httpapi.New 登记，登记完之后再读 DEGRADE 里的初始值。
 	switches := degrade.New(serviceName, logger)
 	api := httpapi.New(httpapi.Deps{
@@ -154,7 +179,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Dispatch:   dispatch,
 		Coupon:     coupon,
 		Risk:       risk,
-	}, httpapi.Config{Logger: logger, RateLimit: rateLimit, Degrade: switches, RiskFailPolicy: &riskPolicy})
+	}, httpapi.Config{
+		Logger: logger, RateLimit: rateLimit, Degrade: switches, RiskFailPolicy: &riskPolicy,
+		Stream: httpapi.StreamConfig{Hub: hub},
+	})
 	// 名字写错就拒绝启动：被悄悄忽略的话，人以为关了其实没关。
 	if err := switches.Apply(os.Getenv(degrade.Env)); err != nil {
 		return fmt.Errorf("apply %s: %w", degrade.Env, err)
@@ -199,14 +227,35 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 停止顺序与列出的顺序相反：
 	//  0. 收到退出信号后先摘流（设计文档 1d 的 6.11）：/readyz 变成 503，继续正常服务 DRAIN_DELAY 这么久，
 	//     让负载均衡把流量挪走，然后才开始下面的停止。本机默认 0。
-	//  1. 对外的 HTTP：不再接新请求，等在途的请求做完。
-	//  2. 限流的汇总日志：在 HTTP 停下之后才停，把停止前最后一段的拒绝次数也记下来。
-	//  3. 内部端口最后停：停止过程中探测和 /degrade 一直可用。调试端口（开了的话）在它之后停。
+	//  1. 推送的 hub：先把长连接都断开（客户端会重连到别的副本）。它必须先于 HTTP 停：
+	//     http.Server.Shutdown 等在途的请求结束，而一条流不被断开就不会结束，会一直等到停止的总时限。
+	//     这之后到 HTTP 停下之间新来的订阅答 503。
+	//  2. 对外的 HTTP：不再接新请求，等在途的请求做完。
+	//  3. 限流的汇总日志：在 HTTP 停下之后才停，把停止前最后一段的拒绝次数也记下来。
+	//  4. 内部端口最后停：停止过程中探测和 /degrade 一直可用。调试端口（开了的话）在它之后停。
 	// 下游连接和限流的 Redis 由 defer 在 RunWith 返回后关闭，此时已没有组件在用。
 	components := []app.Component{adminServer}
 	if rlReporter != nil {
 		components = append(components, rlReporter)
 	}
 	components = append(components, httpServer)
+	if hub != nil {
+		components = append(components, hub)
+	}
 	return app.RunWith(ctx, logger, app.Options{Readiness: readiness, DrainDelay: drainDelay}, app.WithDebug(debugServer, components...)...)
+}
+
+// streamMaxConnectionsEnv 是一个副本上最多多少条推送的连接。没设时用 stream.DefaultMaxConnections。
+const streamMaxConnectionsEnv = "STREAM_MAX_CONNECTIONS"
+
+// streamMaxConnections 解析 STREAM_MAX_CONNECTIONS。写错了就不启动：被悄悄忽略的话，人以为调了上限其实没调。
+func streamMaxConnections(raw string) (int, error) {
+	if raw == "" {
+		return stream.DefaultMaxConnections, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", streamMaxConnectionsEnv, raw)
+	}
+	return n, nil
 }

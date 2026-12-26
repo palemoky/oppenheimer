@@ -1270,6 +1270,9 @@ type ServerInterface interface {
 	// CheckDelivery 判断收货地址在不在门店的配送范围里
 	// (GET /api/v1/stores/{store_id}/deliverable)
 	CheckDelivery(c *gin.Context, storeId StoreId, params CheckDeliveryParams)
+	// StreamDelivery 订阅订单的配送进展（SSE）
+	// (GET /api/v1/streams/orders/{order_id}/delivery)
+	StreamDelivery(c *gin.Context, orderId OrderId)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -2095,6 +2098,31 @@ func (siw *ServerInterfaceWrapper) CheckDelivery(c *gin.Context) {
 	siw.Handler.CheckDelivery(c, storeId, params)
 }
 
+// StreamDelivery operation middleware
+func (siw *ServerInterfaceWrapper) StreamDelivery(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "order_id" -------------
+	var orderId OrderId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "order_id", c.Param("order_id"), &orderId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StreamDelivery(c, orderId)
+}
+
 // GinServerOptions provides options for the Gin server.
 type GinServerOptions struct {
 	BaseURL      string
@@ -2131,6 +2159,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/orders/:order_id/pay", wrapper.PayOrder)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/payment", wrapper.GetPayment)
 	router.GET(options.BaseURL+"/api/v1/orders/:order_id/delivery", wrapper.GetDelivery)
+	router.GET(options.BaseURL+"/api/v1/streams/orders/:order_id/delivery", wrapper.StreamDelivery)
 	router.POST(options.BaseURL+"/api/v1/coupon-batches/:batch_id/claim", wrapper.ClaimCoupon)
 	router.POST(options.BaseURL+"/api/v1/risk/verify", wrapper.VerifyRisk)
 	router.GET(options.BaseURL+"/api/v1/coupons", wrapper.ListCoupons)

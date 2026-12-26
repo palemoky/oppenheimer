@@ -51,6 +51,7 @@ type RiderIndex interface {
 	View(ctx context.Context, cityID int32, box geo.Box, maxCells, maxPoints int) (rider.View, error)
 	Extent(ctx context.Context, cityID int32) (geo.Box, bool, error)
 	Locate(ctx context.Context, cityID int32, riderID int64) (geo.Point, time.Time, bool, error)
+	LocateMany(ctx context.Context, cityID int32, riderIDs []int64) (map[int64]rider.Located, error)
 }
 
 // Riders 把位置索引包上降级的三样东西：人工开关、熔断器、每次调用的时限。
@@ -179,7 +180,7 @@ func (r *Riders) checkCity(ctx context.Context, cityID int32) error {
 	return nil
 }
 
-// 下面五个方法是给派单用的（dispatch.Riders），和对外的接口走同一套开关、熔断器、时限。
+// 下面这些方法是给派单用的（dispatch.Riders），和对外的接口走同一套开关、熔断器、时限。
 // 降级时返回的错误不带原因码：派单是后台的流程，没有调用方要看它，它只需要知道“这一次做不了”。
 
 // ErrDegraded 报告 err 是不是“位置索引降级了（开关关着、熔断器开着、或者这一次调用失败了）”。
@@ -230,6 +231,19 @@ func (r *Riders) Locate(ctx context.Context, cityID int32, riderID int64) (pos g
 		return err
 	})
 	return pos, reportedAt, online, err
+}
+
+// LocateMany 一次读同一个城市里一批骑手的位置，不在结果里的不在线，见 rider.Index.LocateMany。给 gateway 的推送用（ADR-0087）。
+//
+// 和 Locate 一样走 do、参与熔断。一批是一次往返，在熔断器那里算一次成败，不按骑手数算。
+func (r *Riders) LocateMany(ctx context.Context, cityID int32, riderIDs []int64) (map[int64]rider.Located, error) {
+	var found map[int64]rider.Located
+	err := r.do(ctx, opLocateMany, func(ctx context.Context) error {
+		var err error
+		found, err = r.index.LocateMany(ctx, cityID, riderIDs)
+		return err
+	})
+	return found, err
 }
 
 // 下面两个方法是给运维地图用的（internal/opsmap，ADR-0085）。

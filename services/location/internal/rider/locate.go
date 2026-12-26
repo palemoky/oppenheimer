@@ -2,7 +2,6 @@ package rider
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -12,44 +11,68 @@ import (
 	"github.com/palemoky/oppenheimer/services/location/internal/geo"
 )
 
+// Located 是一名在线骑手最新的位置和它的上报时间。
+type Located struct {
+	Pos        geo.Point
+	ReportedAt time.Time
+}
+
 // Locate 返回一名骑手最新的位置和它的上报时间，给“用户看自己这一单的骑手在哪”用（ADR-0086）。
 //
-// online 为 false 表示他不在线：索引里没有他（没上报过、下线了、被清理了），或者上报时间早于过期的界线。
+// online 为 false 表示他不在线，判断的规则见 LocateMany。
+func (x *Index) Locate(ctx context.Context, cityID int32, riderID int64) (pos geo.Point, reportedAt time.Time, online bool, err error) {
+	found, err := x.LocateMany(ctx, cityID, []int64{riderID})
+	if err != nil {
+		return geo.Point{}, time.Time{}, false, err
+	}
+	l, online := found[riderID]
+	return l.Pos, l.ReportedAt, online, nil
+}
+
+// LocateMany 一次往返读同一个城市里一批骑手最新的位置，给批量的推送用（ADR-0087）。结果里只有在线的骑手。
+//
+// 不在结果里表示他不在线：索引里没有他（没上报过、下线了、被清理了），或者上报时间早于过期的界线。
 // 过期的界线和 Nearby 是同一条：后台的清理每 10 秒一轮，不在这里过滤的话，断了线的骑手会在用户的图上
 // 多停十几秒再突然消失。
 //
-// 位置和上报时间是在一个事务里读的（MULTI），和上报的脚本不会交错，读到的是同一次上报的两样东西。
-// 两个键带同一个哈希标签，在 Redis Cluster 里是同一个槽。
-func (x *Index) Locate(ctx context.Context, cityID int32, riderID int64) (pos geo.Point, reportedAt time.Time, online bool, err error) {
+// 位置和上报时间是在一个事务里读的（MULTI），和上报的脚本不会交错，每名骑手读到的是同一次上报的两样东西。
+// 两个键带同一个哈希标签，在 Redis Cluster 里是同一个槽。两条命令都是每名骑手 O(1) 或 O(log N)，一批多大由调用方限制。
+func (x *Index) LocateMany(ctx context.Context, cityID int32, riderIDs []int64) (map[int64]Located, error) {
+	if len(riderIDs) == 0 {
+		return nil, nil
+	}
 	keys := x.keys(cityID)
-	member := strconv.FormatInt(riderID, 10)
+	members := make([]string, len(riderIDs))
+	for i, id := range riderIDs {
+		members[i] = strconv.FormatInt(id, 10)
+	}
 	var (
 		posCmd  *redis.GeoPosCmd
-		seenCmd *redis.FloatCmd
+		seenCmd *redis.FloatSliceCmd
 	)
-	// 骑手不在索引里时 ZSCORE 答空，TxPipelined 把它当成错误（redis.Nil）返回；那不是失败，下面按每条命令各自的结果看。
 	if _, err := x.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		posCmd = p.GeoPos(ctx, keys[0], member)
-		seenCmd = p.ZScore(ctx, keys[1], member)
+		posCmd = p.GeoPos(ctx, keys[0], members...)
+		seenCmd = p.ZMScore(ctx, keys[1], members...)
 		return nil
-	}); err != nil && !errors.Is(err, redis.Nil) {
-		return geo.Point{}, time.Time{}, false, fmt.Errorf("locate rider: %w", err)
+	}); err != nil {
+		return nil, fmt.Errorf("locate %d riders: %w", len(riderIDs), err)
 	}
-	seen, err := seenCmd.Result()
-	if errors.Is(err, redis.Nil) {
-		return geo.Point{}, time.Time{}, false, nil
+	positions, seen := posCmd.Val(), seenCmd.Val()
+	if len(positions) != len(riderIDs) || len(seen) != len(riderIDs) {
+		return nil, fmt.Errorf("locate %d riders: got %d positions and %d report times", len(riderIDs), len(positions), len(seen))
 	}
-	if err != nil {
-		return geo.Point{}, time.Time{}, false, fmt.Errorf("locate rider: read reported_at: %w", err)
+	cutoff := x.cutoff()
+	out := make(map[int64]Located, len(riderIDs))
+	for i, id := range riderIDs {
+		// 有序集合的分数是浮点数，毫秒时间戳在 2^53 以内，是精确的整数。不在集合里的骑手这一位是 0，早于界线。
+		seenMs := int64(seen[i])
+		if seenMs < cutoff || positions[i] == nil {
+			continue
+		}
+		out[id] = Located{
+			Pos:        geo.Point{Lat: positions[i].Latitude, Lng: positions[i].Longitude},
+			ReportedAt: time.UnixMilli(seenMs),
+		}
 	}
-	found, err := posCmd.Result()
-	if err != nil {
-		return geo.Point{}, time.Time{}, false, fmt.Errorf("locate rider: read position: %w", err)
-	}
-	// 有序集合的分数是浮点数，毫秒时间戳在 2^53 以内，是精确的整数。
-	seenMs := int64(seen)
-	if seenMs < x.cutoff() || len(found) != 1 || found[0] == nil {
-		return geo.Point{}, time.Time{}, false, nil
-	}
-	return geo.Point{Lat: found[0].Latitude, Lng: found[0].Longitude}, time.UnixMilli(seenMs), true, nil
+	return out, nil
 }

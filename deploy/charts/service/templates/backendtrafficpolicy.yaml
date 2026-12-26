@@ -103,4 +103,70 @@ spec:
       maxEjectionPercent: 50
     {{- end }}
   {{- end }}
+{{- with .Values.route.streams }}
+---
+# 长连接（SSE）那条规则自己的一份（ADR-0087 第 6 节）。用 sectionName 对着 HTTPRoute 里名叫 streams 的规则；
+# 对着规则的策略整个取代对着路由的那一份（不是合并），所以连接超时和健康检查要在这里再写一遍。
+#
+# 和上面那一份的区别：
+#   maxParallelRequests   一条开着的流就是一个在途请求。这里数的是“同时开着多少条流”，和普通接口的 1024 分开算：
+#                         合在一起的话，一千个人开着追踪页，下单就开始被入口拒绝（503 UO）。
+#                         取值要不小于“gateway 的副本数 × 每个副本的连接上限（STREAM_MAX_CONNECTIONS）”，
+#                         让 gateway 先拒绝（带原因码的 429），而不是入口先拒绝（裸的 503）。
+#   requestTimeout: 0s    关掉。流没有“答完”的时刻。
+#   maxStreamDuration     一条流最长多久。gateway 自己 10 分钟上下就断开让客户端重连，这里是它不断时的兜底。
+#   streamIdleTimeout     流上多久没有数据算死。gateway 每 15 秒发一行心跳，60 秒是四次。gateway 卡住、
+#                         或者中间的网络断了而两边都没收到断开时，靠它回收连接。
+# 不配重试：流断了由客户端（EventSource）自己重连。
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ include "service.name" $ }}-streams
+  labels:
+    {{- include "service.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "service.name" $ }}
+      sectionName: streams
+  circuitBreaker:
+    maxParallelRequests: {{ required "route.streams.maxParallelRequests is required" .maxParallelRequests }}
+    maxConnections: {{ required "route.streams.maxConnections is required" .maxConnections }}
+    maxPendingRequests: {{ $.Values.route.circuitBreaker.maxPendingRequests }}
+  timeout:
+    {{- with $.Values.route.connectTimeout }}
+    tcp:
+      connectTimeout: {{ . }}
+    {{- end }}
+    http:
+      {{- with $.Values.route.circuitBreaker.connectionIdleTimeout }}
+      connectionIdleTimeout: {{ . }}
+      {{- end }}
+      requestTimeout: 0s
+      maxStreamDuration: {{ required "route.streams.maxStreamDuration is required" .maxStreamDuration }}
+      streamIdleTimeout: {{ required "route.streams.streamIdleTimeout is required" .streamIdleTimeout }}
+  {{- with $.Values.route.healthCheck }}
+  healthCheck:
+    panicThreshold: 0
+    active:
+      type: HTTP
+      http:
+        path: {{ required "route.healthCheck.path is required" .path }}
+        expectedStatuses: [200]
+      interval: {{ .interval | default "1s" }}
+      timeout: {{ .timeout | default "1s" }}
+      unhealthyThreshold: {{ .unhealthyThreshold | default 3 }}
+      healthyThreshold: {{ .healthyThreshold | default 1 }}
+    {{- with .localOriginFailures }}
+    passive:
+      splitExternalLocalOriginErrors: true
+      consecutiveLocalOriginFailures: {{ . }}
+      consecutive5XxErrors: 100000000
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+    {{- end }}
+  {{- end }}
+{{- end }}
 {{- end }}

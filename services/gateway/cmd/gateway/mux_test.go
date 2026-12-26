@@ -110,9 +110,9 @@ func TestAdminMux(t *testing.T) {
 			t.Errorf("switch %s mode = %s after PUT stock_query off", v.Name, v.Mode)
 		}
 	}
-	// 十六个开关都登记在 gateway 的集合上：商家订单列表、用户订单列表、查库存，
-	// 加上由 location 回答的九个、由 coupon 回答的三个、风控一个。
-	if n, want := len(set.Snapshot()), 3+len(httpapi.LocationSwitches())+len(httpapi.CouponSwitches())+1; n != want || want != 16 {
-		t.Errorf("gateway registers %d switches, want %d (16)", n, want)
+	// 十七个开关都登记在 gateway 的集合上：商家订单列表、用户订单列表、查库存，
+	// 加上由 location 回答的十个（含配送进展的推送）、由 coupon 回答的三个、风控一个。
+	if n, want := len(set.Snapshot()), 3+len(httpapi.LocationSwitches())+len(httpapi.CouponSwitches())+1; n != want || want != 17 {
+		t.Errorf("gateway registers %d switches, want %d (17)", n, want)
 	}
 }

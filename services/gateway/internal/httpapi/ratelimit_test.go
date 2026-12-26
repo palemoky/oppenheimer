@@ -328,6 +328,7 @@ func TestRateLimitKeysUseOperationID(t *testing.T) {
 		"listNearbyStores":   {http.MethodGet, "/api/v1/stores/nearby?lat=31.23&lng=121.47&radius_m=1000"},
 		"checkDelivery":      {http.MethodGet, "/api/v1/stores/1/deliverable?lat=31.23&lng=121.47"},
 		"getDelivery":        {http.MethodGet, "/api/v1/orders/1/delivery"},
+		"streamDelivery":     {http.MethodGet, "/api/v1/streams/orders/1/delivery"},
 		"claimCoupon":        {http.MethodPost, "/api/v1/coupon-batches/1/claim"},
 		"listCoupons":        {http.MethodGet, "/api/v1/coupons"},
 		"quoteCoupons":       {http.MethodPost, "/api/v1/coupons/quote"},

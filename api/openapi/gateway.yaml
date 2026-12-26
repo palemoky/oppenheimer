@@ -490,6 +490,74 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/v1/streams/orders/{order_id}/delivery:
+    get:
+      operationId: streamDelivery
+      tags: [orders]
+      summary: 订阅订单的配送进展（SSE）
+      description: |
+        和 `GET /api/v1/orders/{order_id}/delivery` 是同一份数据，换成服务端推送（`text/event-stream`）：
+        连上之后先收到一份当前的状态，之后**只在状态或者骑手的位置变了的时候**再收到新的一份，不用每 5 秒查一次。
+        浏览器里用 `EventSource`。能不能连、能看到什么，和轮询的接口完全一样（只有下单的人，骑手的位置只在 `accepted` 时有）。
+        注意 `EventSource` 不能带自定义的请求头：`X-User-Id` 要由前面的接入层从登录态里填上，这个接口不从查询参数里读身份。
+
+        `/api/v1/streams/` 下面都是长连接的接口，入口对这个前缀不设请求超时。
+
+        事件（`event:` 一行是种类，`data:` 一行是 JSON）：
+
+        - `delivery`：整份配送进展，结构是 `Delivery`。每一份都是完整的，不是增量：只用最新的一份，中间漏了几份没有关系。
+          状态最多比实际晚 2 秒，骑手的位置最多晚“上报间隔 5 秒加 2 秒”。
+        - `degraded`：`{"degraded": true}` 表示位置服务暂时问不通，连接留着，页面上的状态暂时不再更新；
+          恢复之后收到 `{"degraded": false}`，随后是最新的一份 `delivery`。
+        - `end`：这条连接到此为止，**收到之后关掉 `EventSource`，不要重连**。`reason` 是原因：
+          `done`（订单送达或者派单失败了，前面那份 `delivery` 是最后的状态）、`gone`（这一单查不到了）、
+          `disabled`（推送被暂时关掉了，改用轮询的接口）。
+
+        另外每 15 秒有一行以冒号开头的注释，只为让连接保持活动，`EventSource` 会忽略它。
+
+        重连：连接没有收到 `end` 就断了（最长 10 分钟服务端会主动断开一次，服务端发版时也会断），`EventSource`
+        会按响应里 `retry:` 给的间隔自动重连。重连和第一次连上一样，先收到一份当前的状态；不支持也不需要
+        `Last-Event-ID`，因为每一份都是完整的。
+
+        连不上时照普通接口返回 JSON 的错误（`EventSource` 遇到非 200 不会自动重连），客户端应当退回轮询：
+        404 的含义同轮询的接口；429 `TOO_MANY_STREAMS` 是同一个用户同时开着的连接太多（上限 4 条），
+        429 `STREAMS_BUSY` 是这台服务器的连接满了；503 `FEATURE_DISABLED` 是推送被关掉了。
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: 事件流。连接一直开着，直到收到 `end`、连接到了最长时间或者客户端断开。
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/TraceId'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE 的文本流，事件的种类和内容见接口说明。
+              example: |
+                retry: 3000
+
+                event: delivery
+                data: {"order_id":"923400000000000001","status":"accepted","rider_location":{"position":{"lat":39.9087,"lng":116.3975},"report_time":"2026-12-26T03:00:05Z"}}
+
+                : keep-alive
+
+                event: end
+                data: {"reason":"done"}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/v1/coupon-batches/{batch_id}/claim:
     post:
       operationId: claimCoupon
@@ -1305,7 +1373,7 @@ components:
             $ref: '#/components/schemas/Error'
     TooManyRequests:
       description: |
-        请求被拒绝，没有产生任何效果（没有创建或修改任何东西）。原因码有三种，客户端的处理不同：
+        请求被拒绝，没有产生任何效果（没有创建或修改任何东西）。原因码有下面几种，客户端的处理不同：
 
         - `RATE_LIMITED`：调用方自己太快了，超出了配额。按 `Retry-After` 等待之后再重试，不要立刻重试。
           `message` 里说明是哪一维的限制：`ip`（同一个客户端地址的所有请求）、`user`（同一个用户对这个接口；
@@ -1317,6 +1385,9 @@ components:
         - `READ_BUSY`：只在查询订单时出现（查单个订单、订单列表，以及创建支付单时对订单的检查）。
           订单服务同时处理的查询已经到了上限，这个上限是为了给下单的落库留出数据库和库存闸门的连接。
           与调用方自己的速率无关，按 `Retry-After` 等待之后重试。轮询订单状态时遇到它，说明轮询得太密了。
+        - `TOO_MANY_STREAMS`、`STREAMS_BUSY`：只在订阅推送（`/api/v1/streams/`）时出现。前者是同一个用户同时开着的
+          长连接到了上限，关掉别的页面再连；后者是这台服务器的长连接满了，与调用方无关。两种都应当退回对应的轮询接口，
+          按 `Retry-After` 等待之后可以再试着订阅。
       headers:
         X-Trace-Id:
           $ref: '#/components/headers/TraceId'

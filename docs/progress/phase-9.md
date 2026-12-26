@@ -4,6 +4,49 @@
 
 ## 按时间的断点
 
+### 2026-12-25 约 16:30 UTC 写的，12-26 补过（10d 第一步轮询做完；PR #63、#64 合并）
+
+**写于 2026-12-25 约 16:30 UTC。**主人看过集群上的运维地图之后问“现在能做用户看骑手在哪吧”，更新的方式选了“先轮询，再加 SSE”。这次做的是第一步。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10d”，取舍在 [ADR-0086](adr/0086-user-rider-tracking.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（集群上配着压测看运维地图的经过和数字）。
+
+- **第一步（轮询）写完了，提交 `bd5467e`，PR [#64](https://github.com/palemoky/oppenheimer/pull/64)，CI 43 项全过，2026-12-26 主人说“先合并 #63，再合并 #64”，都合并了（`main` 在 `15e1663`）。合并之后 `main` 上的那一轮 CI 写这一条时在排队，接手时先 `gh run list --branch main --limit 1`。**内容：`GET /api/v1/orders/{order_id}/delivery` 多了 `store_position`、`destination`，状态是 `accepted` 时多 `rider_location`（位置和上报时间）。没有加路由。归属的判断没变（不是下单人的答 404，而且不读位置索引）；位置索引降级或者骑手 30 秒没上报时照常 200、不带位置。location 里：位置索引多 `Locate`（一个事务里 `GEOPOS` 加 `ZSCORE`），`service.Riders.Locate` 参与熔断，指标 `dispatch.track.locations`。**改了 10b“用户的接口里没有坐标”的约定**；日志里仍然没有坐标。
+- **给主人看的演示**：`services/location/cmd/track-demo`（本机的小工具，不部署）。在地图上点一下就下一单，它扮演骑手，页面每 5 秒调真的用户接口。Leaflet 的文件挪到了 `services/location/internal/leaflet`，运维地图和它共用。
+- **验证过的**：location、gateway、`test/e2e`、`api` 四个模块的 `make lint` 0 个问题；location、gateway 的 `make test` 通过；`make e2e` 通过；本机在浏览器里走了三单，包括骑到一半关掉开关 `rider_location` 再恢复（计划“10d”里有看到了什么）。全仓库的 `make lint test` 通过（17 个模块 lint 0 个问题）。**`make test-faults` 没有跑；集群上没有部署这一版；看板上新加的那一块没有下发，表达式没有在集群上核对过。**
+- **本机现在起着的（主会话起的）**：compose 全套（`make up`）、九个服务（`make run`，后台任务，日志在 `tmp/logs/`）、演示程序（`http://192.168.50.19:8097/`，进程号在 `/private/tmp/claude-501/s/456700783217/scratchpad/run/track-demo.pid`）。本机 `location_db` 灌了 2000 家门店、2000 名骑手（商家 1、2；之前是空的）。**发压之前先停这三样再 `make down`。**
+
+- 知道的小毛病：`RiskBlockedTrailLost` 在 12-23 的压测里响过一段，没有查。命名空间里留着三个空的 `PodNetworkChaos`（Chaos Mesh 的痕迹，没有删）。`tmp/p8-left/lock-probe3.sh` 里读 `innodb_trx` 的那一条在有流量时大多报错。`BreakerOpen` 在领券的断库几轮里没有响，没有查。Agent 的 webhook 仍然关着。本机的 MCP server `oppenheimer` 连不上，没有用到。`loadtest.sh recon` 不带券的库。`loadtest.sh preflight` 的消费延迟一条过不了，各轮带 `ROUND_SKIP_PREFLIGHT=1`。骑手场景的数据文件只在 `~/oppenheimer-k6/data/rider-cluster.json`，仓库的 `tmp/k6data/` 里没有了，跑的时候带 `DATA_FILE=`。
+
+那时“等主人定的”：
+
+1. **10d 第一步要不要上集群**（location 和 gateway 都要换镜像；gateway 的滚动前两次各有约 41 秒 503）。第二步 SSE 什么时候做（动工前先补设计）。地图上叠门店、配送范围、派单的连线做不做；下一个阶段做哪个（`docs/ROADMAP.md`）。
+2. **清扫任务的创建超时要不要也看“落库跟不上”的记号**：建议不急着改。只影响断库那一刻正好做到一半的订单（每条 lane 最多一张），用户看到明确的失败。要改的话是 order 的 `Sweeper` 里加一次和回收任务一样的检查，涉及订单状态，由主会话写。
+3. 两条事件喂的规则什么时候从观察改成生效：建议不变，先观察几天。
+4. `chaos.sh`、`bench.sh` 在集群上跑一遍确认资源放得下；bench 的 1b 要不要关掉风控那一跳。都不急。
+5. 抽查 12 份判分（材料在 `tmp/agent-eval/judge-spotcheck.md`，不入库）：推后了。
+
+那时“主人已经定了的”（12-25 到 12-18 的几条；12-26 起 `PROGRESS.md` 里只留最近的）：
+
+- 12-25：“先做运维的全局”（骑手地图，ADR-0085）；对“另开分支提交并开 PR、重新构建 location 的镜像部署到集群”说了“可以”，都做了；对“跑一次 1.2 万名骑手、10 分钟的上报压测在集群上看地图”的五步说了“可以”，做了；问“现在能做用户看骑手在哪吧”，更新的方式选了“先轮询，再加 SSE”（ADR-0086），第一步写完了，主人说可以提交、开 PR（#64）；12-26 说“先合并 #63，再合并 #64”，合并了。同一天另一个会话里：升级宿主机的包并重启、把八个服务和探针起回来（经过在 [progress/phase-9.md](progress/phase-9.md) 最上面那条断点里）。
+- 12-23（第五次）：“接下来可以做下 Rust 优化”；对“不用长期分支、两种实现都留在 `main` 上用开关对比”说了“可以”；PR #62 主人自己合并了。看了 ADR-0084 之后：“看起来阶段 11 收益不大，先不用做了”。
+- 12-23（第四次）：“可以合并 PR61，故障实验可以做”。都做了。
+- 12-23（第三次）：“都按建议”（合并 PR #60；order 上集群；改两个工作节点的 kubelet、重启 `k3s-agent`、滚动重启三组 MySQL；再做一次断库实验）。都做了。
+- 12-23（第二次）：“都按建议”（实验的记录提交开 PR；背压的索引保留时间改长；MySQL 加 `tcp_retries2`；order 的回收任务照做）。都做了。
+- 12-23：“都按建议，可以合并 PR59”、“都可以按建议做”。都做了，逐条在 [progress/phase-9.md](progress/phase-9.md) 的断点里。
+- 12-22：“可以做阶段 8 留下的三个问题”“做下小项”“同步下文档”。都做完了。
+- 12-22：6c 对比实验的四件事都按建议（另一个会话，PR #58 已合并；[设计](design/6c-remediation-approval.md)第 8 节）：ADR-0081 采纳；实验的代码留在仓库里；CI 不起 Temporal 的开发版 server；**不接 Langfuse**，改成给模型调用打 OpenTelemetry 的 GenAI span 进 Tempo（没有做，登记在阶段 6 计划的 6c）。
+- 12-21 定的事（阶段 8 的压测、故障实验、闸门的内存、测试用的 MySQL、告警）在 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。阶段 9 的各件（12-21、12-22）都做完了，逐条的原话在 [progress/phase-9.md](progress/phase-9.md) 各条断点里。
+- 12-20 定的事（分片、压测、第二版的设计）、12-19 定的事在 [progress/phase-8.md](progress/phase-8.md) 的“主人定过的事”。
+- 12-18 及更早定的事（R1 到 R3 期间的）在 [progress/phase-6.md](progress/phase-6.md) 的“主人定过的事”。
+
+那时“阻塞项与待确认”里偶发失败的测试（12-26 修了一轮，见 `PROGRESS.md`；原文留在这里）：
+
+- **`pkg/ratelimit` 的 `TestBurstThenDeny/redis` 在 CI 的 `faults` job 上偶发失败过一次**（2026-12-20，PR #42 的 `ef96271`，只重跑这个 job 通过）：`RetryAfter = 317ms, want about 500ms`。Redis 那个变体的令牌桶按真实时钟走，前 5 次请求在 CI 上花了约 180 毫秒，第 6 次算出来的等待时间就少了这么多，测试只容 ±50 毫秒。那次没有改这个包。和下一条在同一个 job 里前后脚出现，像是那段时间 CI 的机器偏慢（没有证实）。再出现时把容差改成按实际流逝的时间算。
+- **order 的 `TestSweeperSlotTimeoutSkipsHungDB` 在 CI 的 `faults` job 上偶发失败过一次**（2026-12-20，PR #42 的 `b65e130`）：健康库上那一条关单语句自己超过了 100 毫秒的时限（`close expired order failed ... context deadline exceeded`），订单没被关掉。那次没有改扫描器，本机带标签通过。没有改，再出现时查（和下一条是同一类：真实时间的短时限）。 **2026-12-20 本机又各见一次同一类**：`make test` 里 inventory 的 `TestAppliersKeepUpWithSteadyWrites`（最慢的一次 `ApplyPending` 1.98 秒，上限 1.5 秒）、`make test-faults` 里 order 的 `TestSweeperHungReplicaFallsBackInTime`；那次没有改这两个服务，重跑都通过。
+- **order 的两个带故障标签的用例在 CI 上偶发失败过一次**（2026-12-19，PR #35 的 `faults` job，`af79972`，重跑通过）：`TestSubmitResumesAfterLandingDropsReapedOrder`、`TestLandingHealthIgnoresMessagesThatExerciseNothing`，都是认领闸门占用的那一次 Redis 调用超过了 `gateTimeout`（300 毫秒，真实时间）。出错在券的逻辑之前；本机整包带标签跑通过。这次给这个包加了 17 个券的用例（几组是并发的），包变重可能让它更容易出现。没有改，再出现时查。 **2026-12-20 本机带标签又见到同一类**：`TestCouponConcurrentSameCoupon`（`claim hold ... context deadline exceeded`）、`TestSweeperHungReplicaFallsBackInTime`、`readmark` 的 `TestStampConcurrent` 和 `TestStampOnlyMovesForward`（连本机 Redis `i/o timeout`，卡 1 秒），各一次，都出在连着跑了二十多分钟测试之后；那次没有改 order，单独重跑 5 遍都过。
+- **`pkg/stockgate` 的 `TestReturnIsIdempotent` 在本机 `make test-faults` 里失败过一次**（2026-12-23，`return hold 1001: i/o timeout`，`make up` 刚起完全套容器时跑的，重跑通过）：和下面几条一样是本机 Redis 忙的时候超时。
+- **order 的 `TestDisplayReadGateLimitDoesNotTripBreaker` 在本机偶发失败过一次**（2026-12-02，`open redis: redisx: ping 127.0.0.1:6379: i/o timeout`，本机 compose 刚起来几分钟、同时在跑全仓库的测试；那一轮没有改 order 的代码，重跑通过）。没有查，再出现时再说。2026-12-21 coupon 的 `TestGatedConcurrentNoOversell` 出过同样的一次（也是全模块一起跑的时候，重跑两遍没有再出现）。
+- **`TestLandConcurrentRedeliveredShuffled` 在 CI 上偶发失败过一次**（2026-11-22，`0db0499`，重跑通过）：主人定了暂时不改，再出现时再说，见“3b 收尾”一段。 **2026-12-23 本机 `make test` 又见一次**，同一个包里还有 `TestLandConcurrentSameIdempotencyKey`：认领闸门占用的 Redis 调用超时、熔断器跟着打开（`claim hold ... context deadline exceeded`、`stock gate: breaker: open`），全仓库连着跑了十几分钟之后出的；那次只给 `pkg/stockgate` 加了两个方法，从 order 起重跑全过。
+- **`pkg/cache` 的 `TestConcurrentColdKeyLoadsOnceInProcess` 在本机带 `-race` 时偶发失败**（2026-11-24 发现，`loaded 2 times, want 1`，和当天的改动无关）。**直接原因查到了（2026-11-24 09:10 UTC，用一份带日志的临时用例，已删）**：每次失败都恰好有一个 `Get` 开头那次读 Redis 超过了 200 毫秒的短时限（`readTimeout`，日志 `cache read failed, loading from source ... context deadline exceeded`）。它被当成“Redis 不可用”，不再碰 Redis、直接回源；这时第一趟回源（100 毫秒）已经结束，singleflight 里没有可搭的，于是多回源一次。**这是代码按设计在走**（1d 的 6.18：Redis 挂住时不让请求等），不会读到错的值；用例断言的“恰好 1 次”默认了没有一次读会超过 200 毫秒。失败率：机器空闲时 30 次里 3 次，有别的编译在跑时 40 次里 6 次；先用 100 个并发的 `PING` 把连接池预热之后降到 100 次里 2 次、150 次里 2 次（仍然是同一条日志）。**没有查到的**：预热之后为什么还会有读超过 200 毫秒（连接池 32 个连接、100 个并发，带 `-race`；失败的那几轮里同时有 5 到 10 个 `Get` 慢到 190 毫秒以上，像是一批连接一起卡了一下，没有再往下查）；不带 `-race` 会不会出现没有试。**主人定了按建议改（2026-11-24）**：`Config.ReadTimeout`（默认仍是 200 毫秒）加了，这个用例把它设成 5 秒，并且先用并发的 `PING` 把连接池建满（`warmPool`）。**改完失败率从约一成降到 300 次里 2 次，没有清零**：剩下的失败每次都卡整整 1 秒，日志是 go-redis 自己的读超时（`i/o timeout`）。继续查到的：新建的 go-redis 客户端上 100 个并发的首次 `GET`，约 9% 超过 150 毫秒，集中在 1 秒，最长 4 秒（像 TCP 握手重传的间隔）；8 个并发时一次都没有；不经过 go-redis、直接 TCP 连 8 个并发也没有。**推断（没有证实）**：一下子建几十条连接时，本机经容器端口转发（OrbStack）偶尔有连接卡住，是本机环境的事，不是缓存的逻辑；连续跑几百遍时前一遍留下的大量建连断连 让它更容易出现。CI（Linux）上这个用例有没有失败过没有专门查。再出现时先看是不是卡 1 秒。
+
 ### 2026-12-25 约 15:50 UTC 写的（在集群上配着 1.2 万名骑手的上报压测看了运维地图，量了耗时，都恢复了）
 
 **写于 2026-12-25 约 15:50 UTC。**主人对“在集群上跑一次 1.2 万名骑手、10 分钟的上报压测来看地图”的五步说了“可以”，做完了。过程和数字在[阶段 10 计划](plan/phase-10-lbs.md)“10c”的最后一项，取舍在 [ADR-0085](adr/0085-ops-rider-map.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（地图怎么做的、PR、location 上集群）。

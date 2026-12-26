@@ -379,7 +379,7 @@ func TestDemoRejectsBadBodies(t *testing.T) {
 }
 
 // 演示程序听在局域网上：/api/ 下只转发页面要用的两个只读接口，别的一律不转发。
-func TestProxyForwardsOnlyTheTwoReadOnlyQueries(t *testing.T) {
+func TestProxyForwardsOnlyTheReadOnlyQueries(t *testing.T) {
 	var (
 		mu  sync.Mutex
 		got []string
@@ -432,16 +432,34 @@ func TestProxyForwardsOnlyTheTwoReadOnlyQueries(t *testing.T) {
 		{http.MethodGet, "/api/v1/rider/dispatch"},
 		{http.MethodPost, "/api/v1/rider/location"},
 		{http.MethodDelete, "/api/v1/orders/5/delivery"},
+		{http.MethodPost, "/api/v1/streams/orders/5/delivery"},
+		{http.MethodGet, "/api/v1/streams/orders/abc/delivery"},
+		{http.MethodGet, "/api/v1/streams/orders/5"},
+		{http.MethodGet, "/api/v1/streams/anything"},
 	} {
 		if code := do(tt.method, tt.path); code != http.StatusForbidden {
 			t.Errorf("%s %s: status %d, want 403", tt.method, tt.path, code)
 		}
+	}
+	// 推送：EventSource 带不了头，用户号在查询参数里；代理把它换成头，参数不往后传。
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, demo.URL+"/api/v1/streams/orders/77/delivery?user_id=43", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET the stream: status %d, want 200", resp.StatusCode)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	want := []string{
 		"GET /api/v1/orders/9007199254741994/delivery user=42 host=api.oppenheimer.test",
 		"GET /api/v1/stores/nearby?lat=31.2&lng=121.4&radius_m=3000&limit=50 user=42 host=api.oppenheimer.test",
+		"GET /api/v1/streams/orders/77/delivery user=43 host=api.oppenheimer.test",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the gateway saw %v, want %v", got, want)

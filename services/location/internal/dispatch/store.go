@@ -16,6 +16,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -500,6 +502,20 @@ func attemptIs(ctx context.Context, tx *sql.Tx, orderID int64, attempt int32, ri
 // Get 读一笔订单的派单。没有时返回 ErrNotFound。
 func (s *Store) Get(ctx context.Context, orderID int64) (*Dispatch, error) {
 	return scan(s.db.QueryRowContext(ctx, "SELECT "+dispatchColumns+" FROM dispatches WHERE order_id = ?", orderID))
+}
+
+// GetMany 一条查询读一批订单的派单，和 Get 读的是同一个库。重复的订单号只查一次，没有派单的不在结果里，顺序不保证。
+// 一批多大由调用方限制。
+func (s *Store) GetMany(ctx context.Context, orderIDs []int64) ([]*Dispatch, error) {
+	if len(orderIDs) == 0 {
+		return nil, nil
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(orderIDs)))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return s.list(ctx, "SELECT "+dispatchColumns+" FROM dispatches WHERE order_id IN (?"+strings.Repeat(", ?", len(ids)-1)+")", args...)
 }
 
 // OfRider 读骑手正在进行的派单（OFFERED 或 ACCEPTED）。他空闲时返回 ErrNotFound。

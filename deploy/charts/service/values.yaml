@@ -148,6 +148,16 @@ route:
   # 集群里的调用方连的是 Service，不经过入口，不受影响。不写就不建。
   #   blockedPrefixes: [/api/v1/rider/]
   blockedPrefixes: []
+  # 长连接（SSE）的路径前缀：入口给它们单独一条规则和一份流量策略，不设请求超时，并发上限和普通接口分开算
+  # （templates/httproute.yaml、templates/backendtrafficpolicy.yaml，ADR-0087 第 6 节）。不写就不建。
+  # 要先有 circuitBreaker（排队的上限、连接超时、健康检查沿用那一份的）。五个数都要给：
+  #   streams:
+  #     prefixes: [/api/v1/streams/]
+  #     maxParallelRequests: 4096   # 同时开着的流的上限，不小于“副本数 × 每个副本的连接上限”
+  #     maxConnections: 8192        # 连接总数的上限，闲着的也算，要大于上一个数
+  #     maxStreamDuration: 15m      # 一条流最长多久（兜底，服务自己应该更早断开让客户端重连）
+  #     streamIdleTimeout: 60s      # 流上多久没有数据算死，要长于服务的心跳间隔
+  streams: {}
 
 # 阶段 4 的“重启后还在”的那条路（设计 4b）：打开后，Pod 把命名空间里名为 startup-overrides 的 Secret（可以不存在）
 # 作为目录只读挂到 /etc/startup-overrides，并设 STARTUP_OVERRIDES_FILE 指向其中的 enabled 文件。
