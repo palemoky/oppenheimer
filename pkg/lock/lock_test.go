@@ -12,6 +12,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/palemoky/oppenheimer/pkg/redisx"
 	"github.com/palemoky/oppenheimer/pkg/testredis"
 )
 
@@ -562,4 +563,82 @@ func TestLeaderRecompetesAfterLoss(t *testing.T) {
 	if ok, err := a.Allow(ctx); err != nil || !ok {
 		t.Fatalf("a.Allow after b.Close = %v, %v; want true", ok, err)
 	}
+}
+
+// Redis 客户端把回复超时的加锁原样再发一遍时，调用方拿到的是第一遍加上的那把锁。
+//
+// 加锁的时限是锁的 TTL，比客户端的读超时（1 秒）长：Redis 停顿之后第一遍其实执行了、只是回复晚到，
+// go-redis 关掉连接、在新连接上重发同样的参数。脚本不认自己的话第二遍看到键已经在了，答“被占用”，
+// 而占着它的正是这次调用：没有人持有、没有人续期、也没有人释放，要等 TTL 过去才有下一个主。
+// 这里用把回复扣住的转发造出这个局面：读超时 100 毫秒、回复扣 400 毫秒、TTL 3 秒。见 ADR-0088。
+func TestAcquireReturnsItsOwnLockWhenTheClientResendsIt(t *testing.T) {
+	ctx := testCtx(t)
+	client, prefix := testredis.New(t)
+
+	p := testredis.NewProxy(t, 400*time.Millisecond)
+	slow, err := redisx.Open(ctx, redisx.Config{Addr: p.Addr(), PoolSize: 2, ReadTimeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	l := newLocker(t, slow, prefix, func(o *Options) { o.TTL = 3 * time.Second })
+	// 先加一次别的锁把脚本装进去：EVALSHA 找不到脚本再 EVAL 是另一回事，不要混进来。
+	warm, err := l.TryAcquire(ctx, "warm")
+	if err != nil {
+		t.Fatalf("TryAcquire(warm): %v", err)
+	}
+	mustRelease(ctx, t, warm)
+
+	before, _ := p.Conns()
+	p.HoldNextReply()
+	k, err := l.TryAcquire(ctx, "res")
+	if err != nil {
+		t.Fatalf("TryAcquire with a late reply: %v; want the lock the first send took", err)
+	}
+	if after, _ := p.Conns(); after <= before {
+		t.Fatalf("connections through the proxy %d -> %d: the client did not resend, the test proves nothing", before, after)
+	}
+	// 两遍只发了一个 token：第二遍返回的是第一遍的，不是又加了一次。
+	if k.Token() != 1 {
+		t.Errorf("token = %d, want 1", k.Token())
+	}
+	if n, err := client.Get(ctx, l.fenceKey("res")).Int64(); err != nil || n != 1 {
+		t.Errorf("fencing counter = %d, %v; want 1", n, err)
+	}
+	// 这把锁确实是它的：别人拿不到，它自己放得掉，放掉之后下一个拿到更大的 token。
+	other := newLocker(t, client, prefix)
+	if _, err := other.TryAcquire(ctx, "res"); !errors.Is(err, ErrNotAcquired) {
+		t.Fatalf("second holder while held: err = %v, want ErrNotAcquired", err)
+	}
+	mustRelease(ctx, t, k)
+	next, err := other.TryAcquire(ctx, "res")
+	if err != nil {
+		t.Fatalf("TryAcquire after release: %v", err)
+	}
+	if next.Token() != 2 {
+		t.Errorf("next token = %d, want 2", next.Token())
+	}
+	mustRelease(ctx, t, next)
+}
+
+// 认出自己靠的是这次调用的随机值：值不同的调用方（包括同一个 Locker 的另一次调用）仍然被挡住，
+// token 也不动。
+func TestAcquireDoesNotMistakeAnotherHolderForItself(t *testing.T) {
+	ctx := testCtx(t)
+	client, prefix := testredis.New(t)
+	l := newLocker(t, client, prefix)
+
+	k, err := l.TryAcquire(ctx, "res")
+	if err != nil {
+		t.Fatalf("TryAcquire: %v", err)
+	}
+	for range 3 {
+		if _, err := l.TryAcquire(ctx, "res"); !errors.Is(err, ErrNotAcquired) {
+			t.Fatalf("same locker, second call: err = %v, want ErrNotAcquired", err)
+		}
+	}
+	if n, err := client.Get(ctx, l.fenceKey("res")).Int64(); err != nil || n != k.Token() {
+		t.Errorf("fencing counter = %d, %v; want %d", n, err, k.Token())
+	}
+	mustRelease(ctx, t, k)
 }

@@ -46,9 +46,24 @@ var ErrLost = errors.New("lock: lost")
 //
 // 计数器 key 不设过期：一旦过期重置，新的 token 会从 1 重新开始，比旧持有者的 token 还小。
 // 返回 0 表示锁被占用（token 从 1 开始，不会与之冲突）。
+//
+// 键里的值就是这次调用的随机值时，返回现在的计数，不答 0。这是同一次调用被客户端发了第二遍：
+// 加锁的时限是 TTL，比 go-redis 的读超时长，Redis 停顿之后第一遍执行了、回复晚到，客户端关掉
+// 连接、在新连接上原样重发（ADR-0088）。答 0 的话调用方以为没抢到，占着键的却正是它自己：
+// 没有人续期也没有人释放，要等一个 TTL 才有下一个持有者。
+//
+// 这时计数器里的数就是第一遍发出的 token：计数器只在上面那个分支里加，那个分支要求键不存在；
+// 键里一直是这个值，说明第一遍之后没有别人加锁成功过。随机值每次调用新生成，别的调用
+// （包括同一个 Locker 的下一次）不会走到这个分支。
+//
+// 第二遍不延长过期时间：过期仍然从第一遍执行的那一刻算起，调用方本地用的起点是发第一遍之前，
+// 仍然只会比真实的过期早。
 var acquireScript = redis.NewScript(`
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
 	return redis.call('INCR', KEYS[2])
+end
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+	return tonumber(redis.call('GET', KEYS[2]))
 end
 return 0
 `)
@@ -137,8 +152,9 @@ func (l *Locker) fenceKey(name string) string { return l.prefix + "lockfence:" +
 // TryAcquire 尝试加锁，不等待。被别人持有时返回 ErrNotAcquired。
 // 成功后启动看门狗自动续期，直到 Release 或锁丢失。
 //
-// 加锁请求超时或出错时，服务端可能已经执行了 SET，此时锁在 Redis 里但调用方不知道，
-// 它会在 TTL 后自动过期。
+// 加锁请求出错时，服务端可能已经执行了 SET，此时锁在 Redis 里但调用方不知道，
+// 它会在 TTL 后自动过期。客户端自己重发、重发的那一遍成功的不在此列：脚本认得出是同一次调用，
+// 返回的就是第一遍加上的锁（见 acquireScript）。
 func (l *Locker) TryAcquire(ctx context.Context, name string) (*Lock, error) {
 	if name == "" {
 		return nil, errors.New("lock: empty name")
