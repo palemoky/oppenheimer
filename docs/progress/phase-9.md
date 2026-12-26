@@ -4,6 +4,19 @@
 
 ## 按时间的断点
 
+### 2026-12-25 约 21:05 UTC 写的（12-26 的一轮优化和 10d 的 SSE；PR #65、#66；#65 的三个服务上了集群）
+
+**写于 2026-12-25 约 21:05 UTC（北京时间 12-26 清晨）。**主人问“项目基本做完了？有什么需要优化的”，对主会话按收益排的清单说“按照收益顺序做优化，然后把 10d 的 SSE 做一下”。做完之后主人逐步同意了四件：提交并开两个 PR（#65、#66）；上集群第一步，只下发路由那一处（19:55 UTC）；下发告警规则（20:16 UTC）；构建并部署 risk、coupon、order（20:52 到 20:56 UTC）。最后主人说“做完这个后可以达到新会话开始的状态”，**所以停在这里：SSE 那一半没有上集群，也没有问过主人要不要上**。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面。
+
+- **入口滚动时的 41 秒 503 查清了**：12-20 那两次滚动同时改了路由里的规则条数，Envoy Gateway 按规则的序号给上游集群起名，入口看到的是一个新集群，健康检查失败后要等 60 秒才重试。chart 把通往服务的规则固定在第一条。顺带发现 `IngressGateway5xxHigh` 和几份 runbook 里的查询写死了 `rule/0`，而集群上从 12-20 起是 `rule/1`，**这条告警现在是瞎的，部署这次的 chart 之后才恢复**。待命的那个入口 Envoy 的 60 秒窗口没有解决（要开 EnvoyPatchPolicy）。见 [ADR-0054](adr/0054-ingress-connect-timeout-and-active-health-check.md) 的第二个补充、[runbook](runbooks/ingress-gateway-5xx.md)。
+- **两条告警的疑点**：`RiskBlockedTrailLost` 是误报（两条留痕都在库里），留痕的结果多了 `sent_late`；领券断库时 `BreakerOpen` 不响是设计如此（gated 的路径不碰 MySQL），但那几分钟每秒上千次 503 没有任何告警，加了 `CouponClaimUnavailable`。见两份 runbook 的“历史”。
+- **order 的清扫任务**置失败之前也看“落库跟不上”的记号（[ADR-0082](adr/0082-coupon-reaper-waits-for-landing.md) 的 12-26 补充）。主会话写的，变异检查过（去掉判断两个新用例都失败）。
+- **偶发失败的测试修了一轮**（Opus 子 Agent，主会话看过 diff）：见“阻塞项与待确认”。
+- **10d 第二步 SSE 在本机做完了**：`GET /api/v1/streams/orders/{order_id}/delivery`。连接留在 gateway，每个副本每 2 秒把在看的订单攒成批问 location（新的 `TrackDispatches`），只发变化；入口给 `/api/v1/streams/` 单独一条规则和流量策略。做了什么、测了什么、没做什么在[阶段 10 计划](plan/phase-10-lbs.md)“10d”的第二步，取舍在 ADR-0087。`make e2e` 通过（含新的 `TestDeliveryStream`）；演示页在浏览器里走了一单。
+- **#65 的三个服务上了集群**（镜像 `54a41b4-p4`，从 `post-10d-optimizations` 构建，带 `faults` 标签）：部署前渲染结果和集群上的 release 除了镜像标签逐行相同；三个都是 20 秒左右滚完，新 Pod 就绪，日志里只有 order 启动时那条原来就有的连接池提示（配置算出来的，不是新的）。order 滚动前后集群内探针一直在下单：`POST /api/v1/orders` 180 次全是 202，gateway 上没有一个非 2xx，下单的 5 分钟错误率是 0；经入口每秒一次的探测三轮全是 200。**没有验证的**：三处改动各自的新行为在集群上都没有被触发过（没有 `sent_late`、没有 `COUPON_UNAVAILABLE`、清扫任务没有遇到过“落库跟不上”，新计数器还没有序列），要看到它们得做断库那一类实验，那要主人另外同意。退回：三个都没有迁移，用原来的标签重新部署（risk `e50dbfc-p4`、coupon `203bb57-p4`、order `3dd027c-p4`）。
+- **验证**：全仓库的 `make lint`（17 个模块 0 个问题）、`make proto-lint`、`make test`、`make test-faults`、`make rules-test`、`make check-faults`、`make e2e`（47 个用例）在最后的代码上都通过了（e2e 之后只改过一条测试的注释和接口规范里的一句说明）。`helm` 渲染看过 gateway 的三条规则和两份流量策略。**没有做的**：`make cluster-e2e`（换了 risk、coupon、order 之后没有跑）；SSE 在集群上的任何验证。
+- **文档**：`PROGRESS.md` 里“集群现在”和“本机开发环境”的明细搬到了 [infra/cluster-state.md](infra/cluster-state.md)、[infra/local-dev.md](infra/local-dev.md)（原文没有删改）；`ROADMAP.md` 阶段 10 那一行补了 10c、10d。
+
 ### 2026-12-25 约 16:30 UTC 写的，12-26 补过（10d 第一步轮询做完；PR #63、#64 合并）
 
 **写于 2026-12-25 约 16:30 UTC。**主人看过集群上的运维地图之后问“现在能做用户看骑手在哪吧”，更新的方式选了“先轮询，再加 SSE”。这次做的是第一步。过程在[阶段 10 计划](plan/phase-10-lbs.md)的“10d”，取舍在 [ADR-0086](adr/0086-user-rider-tracking.md)。上一条断点在 [progress/phase-9.md](progress/phase-9.md) 最上面（集群上配着压测看运维地图的经过和数字）。
