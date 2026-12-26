@@ -669,6 +669,25 @@
     - **资源多半放不下**：chaos、bench 把 inventory、payment、orderindex 调成 2 个副本，再加发压的 Pod，而两个工作节点按内存 requests 只剩约 1.7 GiB（e2e 那一层已经把每个服务降到 32Mi，这一条要到跑的时候才知道）。
     - bench 的 1a、1b 对比里 1b 多了风控这一跳，文件头“两边不对等的地方”没有写；要不要在 bench 里关掉 `RISK_ADDR` 没有定。
     - `chaos.sh` 的受害者清单（`DEPLOYS`）还是原来六个；它的 `wait-quiet`、`verify` 盖不盖新服务的消费组没有核对。
+    - **在集群上各跑一遍（登记，2026-12-26；主人当次说“chaos.sh 和 bench.sh 可以在集群上跑一遍”）**：`make cluster-chaos`、`make cluster-bench`，都用脚本的默认参数（chaos：120 秒、50 个虚拟用户、每 5 秒正常删一个 gateway、order、inventory、payment 的 Pod；bench：先 1a 后 1b，并发 50、200、800 各两轮 60 秒），都只动 `oppenheimer-e2e`（跑完脚本自己删掉）和共用的中间件，发压的 Pod 在集群里。一个跑完再跑下一个，不和 SSE 的测量同时。放不下时只用 `CHAOS_EXTRA_OVERLAY`、`BENCH_1B_REPLICAS=1` 这类脚本已有的开关把副本数调小，不动长期运行的那一套。
+    - **chaos 跑了（2026-12-26 03:52 到 04:19 UTC）：全套副本放不下，降了三个服务的副本数之后通过。**
+      - 第一次（03:49）没有碰到集群：构建镜像时 Docker Hub 握手超时。重跑。
+      - 第二次（run `1798257154`，默认参数）：九个服务里前八个都起来了，**最后部署的 gateway 两个 Pod 一直 Pending**（`0/3 nodes are available: 1 Insufficient cpu, 1 Insufficient memory`，优先级类不抢占），`helm --wait` 等满 10 分钟失败，脚本收了日志、删了命名空间和 `e2e_*` 库。当时长期运行的那一套是每个服务 2 个副本，两个工作节点的内存 requests 已经是 91%、94%，CPU 75%、72%。也就是子 Agent 当初说的“资源多半放不下”属实：差的正好是最后两个 Pod。
+      - 第三次（run `1798258374`，`CHAOS_EXTRA_OVERLAY` 把 gateway、payment、orderindex 降到 1 个副本，那层 values 在 `tmp/cluster-runs-20261226/overlay-small/`，不入库；镜像用第二次推上去的 `a52a86f-dirty-20261226035234`）：**通过**。120 秒里正常删了 21 个 Pod（order 7、inventory 7、gateway 4、payment 3），没有意外重启；受理 451 单、落库 451 单（PAID 180、CLOSED 163、CANCELLED 108），三个 SKU 各卖完 60 件；`recon` 0 差异，`verify` 第 1 到 22 项通过（21 按设计跳过），死信 0，闸门修正 0。gateway 只有 1 个副本、被删了 4 次，所以 5xx 多（下单 22014 次），判定标准是数据一致不是零报错。脚本自己清了现场（`redis-risk` 里清掉 500 个 `e2e-*` 的键，说明带风控那一跳是通的）。
+      - 没有核对的还是原来那一条：受害者清单仍是四个服务，coupon、location、risk 的 Pod 没有被删过。
+    - **bench 跑了（2026-12-26 04:19 到 04:42 UTC，run `1798258775`）：跑通了，条件和以前不一样，数不能和阶段 2 的比。**
+      - 带了两个脚本已有的开关，都是因为放不下：`BENCH_LOAD_CPU=1`（发压 Pod 默认要 2 核 requests、钉在 `k3s-agent-1` 上，那个节点只剩约 1.8 核）、`BENCH_1B_REPLICAS=1`（上面 chaos 已经看到全套副本排不下）。其余默认：先 1a 后 1b，并发 50、200、800 各两轮 60 秒，经入口。镜像同 chaos。
+      - 结果（每档两轮的平均；1a、1b 都是每个服务 1 个副本，长期运行的那一套每个服务 2 个副本同时在同样的节点上）：
+
+        | 并发 | 1a 下单/秒 | 1a p50/p99（毫秒） | 1b 受理/秒 | 1b p50/p99（毫秒） | 1b 落库/秒 | 积压排空（秒） |
+        |---|---|---|---|---|---|---|
+        | 50 | 216.6 | 200 / 652 | 320.1 | 58 / 134 | 272.5 | 10.7 |
+        | 200 | 260.1 | 647 / 2757 | 289.3 | 92 / 249 | 235.2 | 14.1 |
+        | 800 | 266.3 | 1693 / 4868 | 264.2 | 285 / 623 | 215.1 | 14.1 |
+
+        吞吐上两边差不多（1b 的落库在高并发时是 1a 的八到九成），差别在延迟：1a 的并发一高，p99 到几秒，1b 靠受理和背压把 p99 留在几百毫秒。阶段 2 的结论（没有数量级的提升、短板在落库）在这组条件下没有变。1b 的 800 并发第一轮有 9 单受理了没有落库在统计窗口里（16087 对 16078），没有查。
+      - 1b 带着风控那一跳（`redis-risk` 里清掉 6.4 万个 `e2e-*` 的键），“bench 里要不要关掉 `RISK_ADDR`”仍然没有定，文件头“两边不对等的地方”也还没有写这一条。
+      - 原始输出在 `tmp/cluster-bench/1798258775/`、`tmp/cluster-runs-20261226/`（不入库）。跑完脚本自己删了命名空间、`e2e_*` 和 `bench1a_*` 库、topic、消费组和键。这三次跑的前后，长期运行的那一套没有告警（90 分钟里只有 Watchdog）。
   - [x] **3. 回收任务在落库跟不上时不回收**（[ADR-0082](../adr/0082-coupon-reaper-waits-for-landing.md)，设计 8b（五）的 4.5；主会话写的）。
     - 做法：落库的一批没落成（重试可能成功的那种），或者手里的消息已经排了超过 `CLAIM_MAX_WAIT`，就在闸门里记一个带时刻的记号（`stockgate.MarkLandingBehind`，键 `gate:behind_at`）；回收任务看到最近 60 秒里有记号，这一轮不回收（`GateReaper.landingBehind`）。读不到记号也不回收。新指标 `coupon.gate.reap.deferred`（按原因分）。
     - 测试：`pkg/stockgate` 两个；coupon 三个，其中 `TestGatedReaperWaitsWhileLandingFails` 是断库实验的缩小版（40 个人排着、消费者连不上分片库、时钟走过 3 分钟，一个都不能被回收；恢复后全部落库；安静 60 秒后真正的孤儿照样回收）。把回收任务的改动拿掉，两个用例失败（1 分 01 秒时还掉 36 个），说明用例测的是这件事。
