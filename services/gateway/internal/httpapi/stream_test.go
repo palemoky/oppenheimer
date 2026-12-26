@@ -6,15 +6,19 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 
@@ -657,5 +661,89 @@ func TestStreamDeliveryLeavesTheConnectionUsable(t *testing.T) {
 	}
 	if !reused {
 		t.Skip("the client opened a new connection, the reuse path was not exercised")
+	}
+}
+
+// socketBuffer 返回一个在套接字建好、还没有监听或连接之前把缓冲区（SO_SNDBUF 或 SO_RCVBUF）设成 size 的 Control。
+// 要在握手之前设：连上之后再调小，macOS 的回环上不起作用（实测要压进 500 KB 才卡住）。
+// 监听的套接字上设的发送缓冲区，接进来的连接会继承。
+func socketBuffer(opt, size int) func(network, address string, c syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, opt, size) }); err != nil {
+			return err
+		}
+		return serr
+	}
+}
+
+// 客户端连上之后一个字节也不收：两头的缓冲区满了，Write 就卡住。写的时限到了要把这条连接断开，
+// hub 里不再留着它，原因记成 slow。没有时限的话，这条连接的协程和它在 hub 里的位置会一直占着，
+// 直到客户端那头的 TCP 连接消失。
+//
+// 用真的 TCP 连接而不是假的 ResponseWriter：要验的正是“时限穿过 gin 的 ResponseWriter 落到了连接上”。
+// 落不到的话 SetWriteDeadline 报 ErrNotSupported，而 eventWriter 是忽略这个错误的。
+func TestStreamDeliveryCutsAClientThatDoesNotRead(t *testing.T) {
+	e := newStreamEnv(t, streamOpts{
+		// 一毫秒一轮：下面每毫秒改一次这一单，推得越快缓冲区满得越快（macOS 的回环上调小了也还有三百多 KB）。
+		hub:    func(c *stream.Config) { c.Interval = time.Millisecond },
+		stream: func(c *httpapi.StreamConfig) { c.WriteTimeout = 50 * time.Millisecond },
+	})
+	// 另起一个监听，两头的缓冲区都调小，不然要压进几百 KB 才卡得住。
+	ln, err := (&net.ListenConfig{Control: socketBuffer(syscall.SO_SNDBUF, 4<<10)}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(e.srv.Config.Handler)
+	_ = srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	e.dispatch.put(5, 7, accepted, 1000, riderAt(31.25, 121.5, 1000))
+	slow := attribute.String("reason", "slow")
+	before := counter(t, "gateway.stream.closed", slow)
+
+	conn, err := (&net.Dialer{Control: socketBuffer(syscall.SO_RCVBUF, 4<<10)}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 后登记的先执行：用例失败时先关掉客户端这一头，卡着的 Write 才会返回，srv.Close 才不会一直等。
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := io.WriteString(conn, "GET /api/v1/streams/orders/5/delivery HTTP/1.1\r\nHost: gateway\r\nX-User-Id: 7\r\nAccept: text/event-stream\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the stream to open", func() bool { return e.hub.Connections() == 1 })
+
+	// 不停地改这一单，每一轮都有一份新的状态要推。客户端不收，推出去的都压在两头的缓冲区里。
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for ms := int64(1001); ; ms++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				e.dispatch.put(5, 7, accepted, ms, riderAt(31.25, 121.5, ms))
+			}
+		}
+	})
+	eventually(t, "the stream of a client that does not read to be cut", func() bool { return e.hub.Connections() == 0 })
+	close(stop)
+	wg.Wait()
+
+	if got := counter(t, "gateway.stream.closed", slow) - before; got != 1 {
+		t.Errorf("gateway.stream.closed{reason=slow} grew by %d, want 1", got)
+	}
+	// 服务端把连接关了：把压着的读完就到头。写到一半断的，没有 end。
+	if err := conn.SetReadDeadline(time.Now().Add(eventTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(conn)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection is still open after the stream was cut (read %d bytes)", len(rest))
+	}
+	if strings.Contains(string(rest), "event: end") {
+		t.Error("a stream cut for being slow got an end event, the client would not reconnect")
 	}
 }

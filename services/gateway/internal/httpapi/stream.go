@@ -317,10 +317,34 @@ func (e *eventWriter) write(b []byte) error {
 	if _, err := e.w.Write(b); err != nil {
 		return fmt.Errorf("write event: %w", err)
 	}
-	if err := e.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := e.flush(); err != nil {
 		return fmt.Errorf("flush event: %w", err)
 	}
 	return nil
+}
+
+// flush 把写进去的冲到连接上，并把写不出去的错误带回来。
+//
+// 不用 ResponseController.Flush：它先认 http.Flusher，而 gin 的 ResponseWriter 实现了没有返回值的 Flush，
+// 于是错误在那里被吞掉。一个事件只有两百来字节，Write 只是放进 net/http 的缓冲区，真正往连接上写是在这里；
+// 吞掉之后“写的时限到了”这件事 handler 看不到，只能等 net/http 因为写失败取消请求的 ctx，
+// 连接照样断，原因却记成了 client（2026-12-26 补慢客户端的测试时发现的）。
+// 所以自己往里找：先找能报错的 FlushError（net/http 的 response 有），一层层 Unwrap，都没有再退回 Flush。
+func (e *eventWriter) flush() error {
+	var rw http.ResponseWriter = e.w
+	for {
+		switch t := rw.(type) {
+		case interface{ FlushError() error }:
+			return t.FlushError()
+		case interface{ Unwrap() http.ResponseWriter }:
+			rw = t.Unwrap()
+		case http.Flusher:
+			t.Flush()
+			return nil
+		default:
+			return nil
+		}
+	}
 }
 
 // release 清掉写的时限。这条 TCP 连接在流结束之后可能被复用给下一个请求（keep-alive），
