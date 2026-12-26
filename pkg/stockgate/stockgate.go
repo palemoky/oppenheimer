@@ -21,6 +21,7 @@ package stockgate
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -1081,17 +1082,23 @@ func (g *Gate) SKUs(ctx context.Context) ([]int64, error) {
 }
 
 // adjustScript 给 avail 加上一个增量，结果限制在 [0, cap]。
+//
+// ARGV[5] 是这一次修正的操作号，记在 SKU 的 adj 字段里；带着同一个操作号再来的不再加，直接返回现在的数量。
+// 加增量不是幂等的，而 Redis 客户端会把回复超时的调用原样再发一遍（见 Adjust）。
 var adjustScript = redis.NewScript(`
 local sk = ARGV[1] .. 'gate:sku:' .. ARGV[2]
 local cur = redis.call('HGET', sk, 'avail')
 if not cur then
   return -1
 end
+if redis.call('HGET', sk, 'adj') == ARGV[5] then
+  return tonumber(cur)
+end
 local v = tonumber(cur) + tonumber(ARGV[3])
 local cap = tonumber(ARGV[4])
 if v > cap then v = cap end
 if v < 0 then v = 0 end
-redis.call('HSET', sk, 'avail', v)
+redis.call('HSET', sk, 'avail', v, 'adj', ARGV[5])
 return v
 `)
 
@@ -1102,11 +1109,21 @@ return v
 //
 // 结果不会超过 maxAvail（传 MySQL 的可售数量）：闸门比 MySQL 的可售还大一定是错的。
 // SKU 未装载时返回 false。
+//
+// 一次调用最多加一遍。对账给它的时限是 2 秒，比 Redis 客户端的读超时（1 秒）长：Redis 停顿一秒以上时，
+// 第一遍其实执行了、只是回复晚到，go-redis 会在新连接上把同样的参数再发一遍，而调用方看到的是一次成功。
+// 没有操作号的话增量就加了两遍（往下修时闸门比 MySQL 小、少卖，要等对账再数够轮数才修回来）。
+// 每次调用生成一个新的操作号，脚本只认最后一个：两个对账进程在同一秒修同一个 SKU 时挡不住重发的那一遍，
+// 对账是带锁的单个进程，不为这个再记更多。见 ADR-0088。
 func (g *Gate) Adjust(ctx context.Context, skuID, delta, maxAvail int64) (int64, bool, error) {
+	return g.adjust(ctx, skuID, delta, maxAvail, rand.Text())
+}
+
+func (g *Gate) adjust(ctx context.Context, skuID, delta, maxAvail int64, op string) (int64, bool, error) {
 	if maxAvail < 0 {
 		return 0, false, errors.New("stockgate: max avail must not be negative")
 	}
-	n, err := adjustScript.Run(ctx, g.rdb, nil, g.prefix, skuID, delta, maxAvail).Int64()
+	n, err := adjustScript.Run(ctx, g.rdb, nil, g.prefix, skuID, delta, maxAvail, op).Int64()
 	if err != nil {
 		return 0, false, fmt.Errorf("stockgate: adjust sku %d: %w", skuID, err)
 	}

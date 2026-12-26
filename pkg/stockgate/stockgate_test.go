@@ -1,6 +1,7 @@
 package stockgate_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/palemoky/oppenheimer/pkg/redisx"
 	"github.com/palemoky/oppenheimer/pkg/stockgate"
 	"github.com/palemoky/oppenheimer/pkg/testredis"
 )
@@ -679,6 +681,44 @@ func TestAdjust(t *testing.T) {
 	wg.Go(func() { adjust(-10, 1000) })
 	wg.Wait()
 	e.assertStock(1, 40, 50)
+}
+
+// Redis 客户端把回复超时的 Adjust 原样再发一遍时，增量只加一遍。
+//
+// 对账给 Adjust 的时限（2 秒）比客户端的读超时长：Redis 停顿之后第一遍其实执行了、只是回复晚到，
+// go-redis 在新连接上重发，调用方看到的是一次成功。这里用一个把回复扣住的转发造出这个局面：
+// 读超时 100 毫秒、回复扣 400 毫秒、调用方的时限 3 秒。没有操作号的话结果是 80 不是 90。
+func TestAdjustIsAppliedOnceWhenTheClientResendsIt(t *testing.T) {
+	e := newEnv(t)
+	e.load(1, 100, 0)
+
+	p := testredis.NewProxy(t, 400*time.Millisecond)
+	slow, err := redisx.Open(t.Context(), redisx.Config{Addr: p.Addr(), PoolSize: 2, ReadTimeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	gate := stockgate.New(slow, e.prefix)
+	// 先调一次把脚本装进去：EVALSHA 找不到脚本再 EVAL 是另一回事，不要混进来。
+	if v, ok, err := gate.Adjust(t.Context(), 1, 0, 1000); err != nil || !ok || v != 100 {
+		t.Fatalf("adjust by 0 = %d, %v, %v; want 100", v, ok, err)
+	}
+
+	p.HoldNextReply()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	v, ok, err := gate.Adjust(ctx, 1, -10, 1000)
+	if err != nil || !ok || v != 90 {
+		t.Errorf("adjust -10 with a late reply = %d, %v, %v; want 90", v, ok, err)
+	}
+	// 等被扣住的那份回复过去，再看闸门里的数。
+	time.Sleep(500 * time.Millisecond)
+	e.assertStock(1, 90, 0)
+
+	// 下一次调用是新的操作号，照常加。
+	if v, ok, err := gate.Adjust(t.Context(), 1, -10, 1000); err != nil || !ok || v != 80 {
+		t.Errorf("the next adjust = %d, %v, %v; want 80", v, ok, err)
+	}
 }
 
 // 防止：Redis 丢过数据后，旧订单的归还把还没重新装载的 SKU 凭空创建出来（之后会被当作已装载）。

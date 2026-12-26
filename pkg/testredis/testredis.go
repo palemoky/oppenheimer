@@ -17,12 +17,9 @@ import (
 // AddrEnv 是指定测试用 Redis 地址的环境变量，例如 127.0.0.1:6379。
 const AddrEnv = "OPPENHEIMER_TEST_REDIS_ADDR"
 
-// New 返回一个客户端和本次测试专用的 key 前缀（形如 "t:3f9a1c:"）。
-// 被测代码的所有 key 都必须带这个前缀；测试结束时删除该前缀下的全部 key。
-//
-// 未设置 AddrEnv 时跳过测试；但在 CI 里（CI 环境变量非空）视为失败，
+// Addr 返回测试用 Redis 的地址。未设置 AddrEnv 时跳过测试；但在 CI 里（CI 环境变量非空）视为失败，
 // 避免集成测试因为配置遗漏而悄悄不跑。
-func New(t testing.TB) (client redis.UniversalClient, prefix string) {
+func Addr(t testing.TB) string {
 	t.Helper()
 	addr := os.Getenv(AddrEnv)
 	if addr == "" {
@@ -31,6 +28,16 @@ func New(t testing.TB) (client redis.UniversalClient, prefix string) {
 		}
 		t.Skipf("%s is not set; run `make up` and `make test`", AddrEnv)
 	}
+	return addr
+}
+
+// New 返回一个客户端和本次测试专用的 key 前缀（形如 "t:3f9a1c:"）。
+// 被测代码的所有 key 都必须带这个前缀；测试结束时删除该前缀下的全部 key。
+//
+// 未设置 AddrEnv 时的处理见 Addr。
+func New(t testing.TB) (client redis.UniversalClient, prefix string) {
+	t.Helper()
+	addr := Addr(t)
 
 	// 读写超时放长到 5 秒。默认的 1 秒正好等于丢包后的初始重传时间：连接池里的连接在第一次使用时才握手，
 	// 本机到 Redis 的端口转发停顿 1 秒，开头的 PING 就报 i/o timeout（go-redis 不重试握手的超时），
