@@ -73,6 +73,8 @@
 
 Pod 生命周期与探针；Service、kube-proxy、Ingress 的流量路径；调度（亲和、污点、优先级）；requests 与 limits 对调度和 OOM 的影响；StatefulSet 与 Deployment 的区别；Operator 模式；HPA 工作原理；滚动发布如何做到零中断；gRPC 负载均衡；etcd 与控制面组件职责。
 
+节点维护的补充（2026-12-26 逐台重启，[runbooks/node-reboot.md](../runbooks/node-reboot.md) 的“历史”）：卷在节点本地的有状态 Pod，drain 挪不走它，只是换一种方式停；逐台重启时“上一台回来了”不等于“可以动下一台”，要看的是每一组的主库和多数票现在落在哪：Redis Cluster 的从库在主库所在节点重启时被提升，节点回来后主库不会自己换回去，两个主库挤在一个节点上时再重启它就丢了多数票；MySQL 没有自动切换时主库所在的节点重启就是这一组的写入中断；PDB 只管自愿的驱逐，管不了重启。
+
 2c 补充（设计文档 [2c-services.md](../design/2c-services.md)，ADR-0028）：
 
 - 雪花算法的节点号在多副本下怎么分配；为什么“持有者在本地判断租约有效”不够（时钟、进程停顿），怎么用“每一任一段互不重叠的区间”把对时钟的依赖去掉；这和 fencing token 是什么关系。

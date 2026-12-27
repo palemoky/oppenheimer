@@ -69,4 +69,4 @@
 - **没有变的**：重发的那一遍也失败（调用方的 ctx 先到，或者三次重试用完）时，调用方看到的是错误，那把锁仍然没有主、等 TTL 过期。这是“不知道成没成”的那一类，只能靠 TTL。
 - 测试 `TestAcquireReturnsItsOwnLockWhenTheClientResendsIt` 用 `testredis.Proxy` 把回复扣住：改之前答 `ErrNotAcquired`，改之后拿到 token 1、计数器是 1、别人拿不到、它自己放得掉、下一个拿到 2。
 
-用这把锁的地方（order 的转发和定时任务、inventory 的对账、payment 的任务）都不用改。解锁和续期的脚本本来就是按值比较的，执行两遍结果一样。**没有上集群。**
+用这把锁的地方（order 的转发和定时任务、inventory 的对账、payment 的任务）都不用改。解锁和续期的脚本本来就是按值比较的，执行两遍结果一样。2026-12-26 09:11 到 09:12 UTC 上了集群（inventory、order、payment 的 `f1a822f-p4`）：滚动之后七把锁都有持有者、在续期，探针没有多一次失败。重发的那条路径在集群上没有触发过，作证的仍然只有测试。
