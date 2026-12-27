@@ -277,7 +277,7 @@ round-3 第 4 节的案例：k6 记到 1472 个 `503 ORDER_LANDING_UNAVAILABLE`�
 - 限流的 Redis（`evalsha`，20 毫秒时限）超时一次，那个请求就退回进程内的桶，限额放宽 1 秒（ADR-0019）。round-4：混合读写最高档每秒超时 8.6 次，秒杀四档分别每秒 6.2、3.3、0.3、15.3 次，和负载同涨，是节点 CPU 最高的两档；**原因是节点 CPU 到顶，不是 Redis 自己慢**，所以系统最忙的时候恰好是限流最松的时候（round-4 第 1.3、2.2 节）。这一轮没有造成后果（被放宽的是按用户的限额）。
 - 保护机制自己的降级路径要在高负载下看，不能只在“Redis 停了”的故障注入里看（round-4 第 5 节）。
 - round-8 里只调服务 requests 之后，1907 档 gateway 问限流 Redis 超时每秒 2.2 到 11.8 次（占请求的 0.6%），都调之后 4.7（round-8 第 3、6.2 节）。
-- **退回时为什么变宽，端到端测试为什么因此偶发失败**（`PROGRESS.md` 的“搬到 Mac mini”一段，2026-11-21 查的；验收时主会话补的）：Redis 里有一个桶，每个 gateway 进程里还有一个本地的桶，平时本地的桶没人用、一直是满的。问 Redis 超过 20 毫秒的时限时，`ratelimit.Fallback` 按设计退回本地的桶，于是那一刻能放行的是“Redis 的桶加本地的桶”。CI 上 `TestRateLimitCreateOrder` 偶发失败就是这个：30 个并发请求里有一次问 Redis 超时，受理了 14 个（上限 12）。这是 ADR-0019 写明的行为，不是缺陷；改的是测试的环境（`scripts/e2e.sh` 给 gateway 设 `RATE_LIMIT_REDIS_TIMEOUT=500ms`，让这条用例测的确实是 Redis 那条路径），断言和生产的默认值都没有动。
+- **退回时为什么变宽，端到端测试为什么因此偶发失败**（2026-11-21 查的；验收时主会话补的）：Redis 里有一个桶，每个 gateway 进程里还有一个本地的桶，平时本地的桶没人用、一直是满的。问 Redis 超过 20 毫秒的时限时，`ratelimit.Fallback` 按设计退回本地的桶，于是那一刻能放行的是“Redis 的桶加本地的桶”。CI 上 `TestRateLimitCreateOrder` 偶发失败就是这个：30 个并发请求里有一次问 Redis 超时，受理了 14 个（上限 12）。这是 ADR-0019 写明的行为，不是缺陷；改的是测试的环境（`scripts/e2e.sh` 给 gateway 设 `RATE_LIMIT_REDIS_TIMEOUT=500ms`，让这条用例测的确实是 Redis 那条路径），断言和生产的默认值都没有动。
 
 ---
 

@@ -778,12 +778,12 @@ recon CronJob ──▶ Job 成功或失败 ──▶ kube-state-metrics ──�
 
 | 问题 | 改了什么 | 在哪 | 生效了吗 |
 |---|---|---|---|
-| 限流一次超时就退回 1 秒 | 连续失败 5 次才打开；半开的试探失败马上重新打开 | `pkg/ratelimit/fallback.go`，加了两条测试（零星失败不打开、并发） | 见 `PROGRESS.md` |
+| 限流一次超时就退回 1 秒 | 连续失败 5 次才打开；半开的试探失败马上重新打开 | `pkg/ratelimit/fallback.go`，加了两条测试（零星失败不打开、并发） | — |
 | 延迟关单每秒最多约 140 条 | topic 8 个分区：新建时按 `eventx.CloseDelayPartitions`，已有的用 `middleware.sh kafka-topics` 加 | `api/eventx/eventx.go`、`services/order/cmd/order/main.go`、`scripts/cluster/middleware.sh` | 同上 |
 | 落库延迟 p99 到 57 秒 | `ADMIT_MAX_QUEUE` 2500 改成 1250（30 秒 × 单个分区的落库速率）；`ADMIT_MAX_STALE` 100 改成 20 | `deploy/cluster/services/order.yaml` | 同上 |
 | 过载时链路留得太多 | gRPC 客户端的拒绝不算出错（Collector 里改状态）；“出错”“慢”各加每秒 800、600 个 span 的上限 | `deploy/cluster/monitoring/otel-gateway.yaml` | 同上 |
 
-- 验证到哪：`pkg/ratelimit` 的测试带 `-race` 跑了 3 遍通过；Collector 的配置用 `otel/opentelemetry-collector-contrib:0.165.0 validate` 校验过语法（只校验了这两个 processor，行为没有验证）；`shellcheck` 过了；`make lint` 11 个模块 0 issues；完整的 `make test` 见 `PROGRESS.md`。**四处都没有在过载下重新验证。**
+- 验证到哪：`pkg/ratelimit` 的测试带 `-race` 跑了 3 遍通过；Collector 的配置用 `otel/opentelemetry-collector-contrib:0.165.0 validate` 校验过语法（只校验了这两个 processor，行为没有验证）；`shellcheck` 过了；`make lint` 11 个模块 0 issues；**四处都没有在过载下重新验证。**
 - 没有改的：延迟消费者的并发、按分区计数的队列上限、`NodeCPUHigh` 的抖动。
 
 **主人 2026-11-23 定的规则改动（“等主人定的”第 2 条的七件事；规则都已下发，`make rules-test` 通过）**
@@ -796,7 +796,7 @@ recon CronJob ──▶ Job 成功或失败 ──▶ kube-state-metrics ──�
 | `CDCLagging` 的文字、两条通知里的分钟数 | `humanizeDuration`；时间尽可能准确 | `CDCLagging`、`CDCLaggingTooLong` 除以 1000 按秒比，通知是“落后 6m 5s”；`ConsumerNotConsuming` 写“至少 20 分钟”，`CDCPipelineMissing` 写“至少 15 分钟” | 单元测试钉了 `CDCLagging` 的文字 |
 | `NodeCPUHigh` 抖 | 问好不好解决 | 加 `keep_firing_for: 10m` | 单元测试（掉下去 5 分钟不恢复，掉下去 10 分钟多恢复） |
 | 两个抑制源恢复时会不会先撤 | 先验证 | Kafka 的做了实验（第 18 项），MySQL 的只按机制和配置核对，都没有改规则，见下 | 见下 |
-| 从库 NotReady 时自带的两条说同一件事 | 没看懂，问怎么改 | 没有改，解释和建议在 `PROGRESS.md` | 无 |
+| 从库 NotReady 时自带的两条说同一件事 | 没看懂，问怎么改 | 没有改 | 无 |
 
 - **按退出码拆的做法，和事先想的不一样的两处。** (1) 第 15 项里写的“kube-state-metrics 里没有退出码可用”是对的（`last_terminated_exitcode` 只在容器原地重启之后才有），但不需要退出码：Job 的 `podFailurePolicy` 能让“退出码 1”的失败带上不同的失败原因。在集群上用两个一次性的 Job 核对过 kube-state-metrics v2.20.0 给出的序列：退出码 1（`FailJob`）是 `kube_job_failed{condition="true"}` 1、`kube_job_status_failed` 三种认识的原因（`BackoffLimitExceeded`、`DeadlineExceeded`、`Evicted`）都是 0、另有一条不带 `reason` 的是 1；重试耗尽是 `reason="BackoffLimitExceeded"` 1。它只认识这三种原因，所以规则写成“失败了，并且不是这三种”算有差异：认不出的原因一律报成重的那一条。(2) 原来的规则用 `kube_job_status_failed > 0` 判断失败，有了重试之后不能再用：重试途中失败的 Pod 数已经大于 0 而 Job 还没有失败。改成看 `kube_job_failed{condition="true"}`。
 - **`RedisDown` 排除 Sentinel 之后多做的一步。** 只排除的话，3 个 Sentinel 掉到 2 个就没有任何告警了（`RedisSentinelBelowQuorum` 只在剩 1 个时响，以前这一档靠 `RedisDown`），三个全不在也没有（没有活着的 Sentinel 来报）。所以加了 warning 的 `RedisSentinelDown`，少一个就报。先写的是只管“三个全不在”的一条，子 Agent 改 runbook 时指出掉一个没人报，换成了这一条。
@@ -902,7 +902,7 @@ k6 一侧：下单请求 503168，受理 366946，失败比例 0.033%（上一�
    - order 等连接池的次数是上一轮的 4 倍，关单的 handler 慢了一倍。延迟关单现在同时关 32 张（上一轮 4 张），而连接池在过载时本来就贴着上限，这是最可疑的原因，没有核对。
    - `InventoryGateDrift` 响了（08:51）。
    - 查订单被读名额拒绝的多了一倍多：等落库的订单多了、等得久了，轮询跟着多（3b 记过的正反馈）。
-7. **告警**：critical 只有 `SLOOrderPersistDelayBurnFast` 一条发了 Telegram。`NodeCPUHigh` 这一轮没有抖（agent-2 08:50 响、agent-1 09:00 加进同一组，没有出现“恢复又触发”），`keep_firing_for` 3 分钟够不够只有这一个样本。`OrderQueueNearWaitLimit` 的情况见 `PROGRESS.md`。
+7. **告警**：critical 只有 `SLOOrderPersistDelayBurnFast` 一条发了 Telegram。`NodeCPUHigh` 这一轮没有抖（agent-2 08:50 响、agent-1 09:00 加进同一组，没有出现“恢复又触发”），`keep_firing_for` 3 分钟够不够只有这一个样本。
 
 **第 4a 项：payment 缩到 0（真实触发；2026-11-23 09:25:24 到 09:51:16 UTC，26 分钟，探针不停）**
 

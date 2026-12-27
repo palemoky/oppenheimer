@@ -9,7 +9,7 @@
 ### 1.1 集群现状
 
 - 三个节点都是 Ready，没有不正常的 Pod。内存：server 10 GiB 用了 40%（requests 2.6 GiB），agent-1、agent-2 各 16 GiB 用了 28%、29%（requests 6.5、5.8 GiB）。磁盘：server 剩 52 GB，两个 agent 各剩 138 GB。
-- 存储只有 `local-path` 一个 StorageClass（数据在节点本地盘，Pod 因此钉在那个节点上）；NAS 的 NFS 实测同步写只有 20 MB/s（2026-11-17 的会话日志）。
+- 存储只有 `local-path` 一个 StorageClass（数据在节点本地盘，Pod 因此钉在那个节点上）；NAS 的 NFS 实测同步写只有 20 MB/s（2026-11-17）。
 - 集群上的六个服务**现在不导出任何链路和指标**：chart 和 values 里没有 `OTEL_EXPORTER_OTLP_ENDPOINT`，`pkg/otelx` 处于“不导出”状态（span 照常产生，日志里有 trace id）。
 - k3s 的 server 已经开了 `etcd-expose-metrics`（2a 时预留的）。k3s 把 apiserver、scheduler、controller-manager、kube-proxy 编在一个进程里，kube-prometheus-stack 默认按 kubeadm 的布局去找这几个组件，要改 values（安装时验证）。
 - Istio：`accessLogFile` 是空的（不出访问日志），边车没有配链路追踪，只原样转发 `traceparent`。边车和 istiod 的统计在 15020、15014 端口上，没有人抓。

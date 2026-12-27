@@ -10,7 +10,7 @@
 
 设计规格见 [design/1a-order-flow.md](../design/1a-order-flow.md)。
 
-基础（主会话串行完成）：
+基础（串行完成）：
 
 - [x] 接口契约：`api/proto/oppenheimer/{inventory,order,payment}/v1/`
 - [x] 数据模型：各服务 `migrations/00001_init.sql`，每个服务独立的库
@@ -21,14 +21,14 @@
 - [x] `pkg/testdb`：每个测试一个隔离的库；CI 增加 MySQL 服务
 - [x] 设计文档
 
-服务（派给子 Agent 在各自的 worktree 并行实现，主会话评审后合并）：
+服务（并行实现）：
 
 - [x] inventory：Reserve、Confirm、Release（含空回滚与防悬挂）、GetStock
 - [x] order：CreateOrder（幂等、可推进）、GetOrder、CancelOrder、HandlePaymentResult、结清与后台任务
 - [x] payment：CreatePayment、GetPayment、出结果与回调重试的后台任务
 - [x] gateway：HTTP 路由、JSON 约定、错误映射
 
-集成（主会话）：
+集成：
 
 - [x] 合并四个服务，`make lint test` 通过
 - [x] `make seed` 准备示例 SKU；`make run` 一键启动四个服务；`make e2e` 跑端到端测试
@@ -44,9 +44,8 @@
 
 把 gateway 手写的 HTTP 接口改为规范先行，决定和理由见 [ADR-0005](../adr/0005-openapi-spec-first.md)。
 
-在 1a 合并到 `main` 之后、1b 开始之前做，从 `main` 新开分支。这是一次不改变对外行为的重构，不和 1a 的 PR 混在一起。原计划把 gateway 重构派给子 Agent。实际由主会话直接完成：验证 ADR 里的四个细节本身就需要把重构做出来，改动只有三个文件，再派出去是重复劳动。
-
-基础（主会话串行完成，属于共享部分）：
+在 1a 合并到 `main` 之后、1b 开始之前做，从 `main` 新开分支。这是一次不改变对外行为的重构，不和 1a 的 PR 混在一起。
+基础（串行完成，属于共享部分）：
 
 - [x] `Makefile`：`make tools` 安装 `oapi-codegen` v2.8.2；新增 `make openapi`；版本登记到 `docs/infra/versions.md`
 - [x] 写 `api/openapi/gateway.yaml`（OpenAPI 3.1）：现有 6 个路由、`Idempotency-Key` 和 `X-User-Id` 请求头、统一的错误结构、各接口可能返回的状态码
@@ -74,25 +73,25 @@
 
 ### 步骤一：公共库
 
-基础（主会话串行完成）：
+基础（串行完成）：
 
 - [x] 设计文档、ADR-0007（客户端选型）、ADR-0008（outbox 与事件）
 - [x] 事件契约 `api/proto/oppenheimer/event/v1/events.proto`
 - [x] 引入依赖；`pkg/redisx`、`pkg/testredis`；`pkg/kafkax` 的 `NewClient` 和 `EnsureTopics`
 - [x] `make test` 导出 Redis 和 Kafka 的测试地址
 
-公共库（派给子 Agent 并行实现，互不依赖，主会话评审后合并）：
+公共库（并行实现，互不依赖）：
 
-- [x] `pkg/retry`、`pkg/worker`：重试与退避、周期任务（Sonnet）
-- [x] `pkg/kafkax` 的生产者、消费者、延迟消费者，`pkg/testkafka`（Opus）
-- [x] `pkg/lock`：加锁、Lua 解锁、看门狗续期、fencing token，含两个锁失效实验（Opus）
-- [x] `pkg/outbox`：`Add` 与中继（主会话编写）
-- [x] `pkg/outbox` 的测试（Sonnet）。测试发现并修复了两处缺陷：`Add` 不接受 nil 的 key 或消息体（列是 NOT NULL）；`Flush` 在 Sender 只通过 errs 报失败时返回成功
+- [x] `pkg/retry`、`pkg/worker`：重试与退避、周期任务
+- [x] `pkg/kafkax` 的生产者、消费者、延迟消费者，`pkg/testkafka`
+- [x] `pkg/lock`：加锁、Lua 解锁、看门狗续期、fencing token，含两个锁失效实验
+- [x] `pkg/outbox`：`Add` 与中继
+- [x] `pkg/outbox` 的测试。测试发现并修复了两处缺陷：`Add` 不接受 nil 的 key 或消息体（列是 NOT NULL）；`Flush` 在 Sender 只通过 errs 报失败时返回成功
 
 ### 步骤二：事件化（outbox 加 Kafka 替换同步调用与轮询）
 
-- [x] `order.proto` 删除 `HandlePaymentResult`；事件编解码辅助包 `api/eventx`；本机脚本传入 Kafka 配置（主会话串行）。各服务的迁移 `00002` 由各自的子 Agent 按设计文档添加
-- [x] order：状态转换写事件、消费 `payment.events`、删除结清逻辑（Fable 编写或逐行评审）
+- [x] `order.proto` 删除 `HandlePaymentResult`；事件编解码辅助包 `api/eventx`；本机脚本传入 Kafka 配置。各服务的迁移 `00002` 按设计文档添加
+- [x] order：状态转换写事件、消费 `payment.events`、删除结清逻辑
 - [x] payment：出结果写事件、消费 `order.events` 的答复、删除回调轮询
 - [x] inventory：消费 `order.events` 做 Confirm、Release
 - [x] 三处重复的死锁重试、后台循环换成 `pkg/retry`、`pkg/worker`
@@ -115,7 +114,7 @@
   - 不用在库存扣减主链路上：那里用 Lua 原子操作和条件更新，比加锁更快也更安全，写清楚为什么（设计文档 7.1 末尾）
   - 对比 etcd 锁与 Redlock 的争议，写入面试考点（笔记 4.4 节）
 - [x] 缓存问题：穿透、击穿、雪崩各做一次针对性处理（`pkg/cache`；库存查询缓存和订单终态缓存，独立的 `redis-cache` 实例）
-- [x] 一致性测试升级：压测中途随机杀进程，恢复后对账零差异（`make chaos` 可用，修掉两个可用性问题后连续 2 次 19 项检查全过、死信为零，结果在设计文档 7.3.4；吞吐对比已做（`make bench`），验收项“数量级提升”没有达到，受理吞吐是 1a 的 1.7 到 3.7 倍。主人决定：积压与回收的冲突在 1b 修掉（受理端背压，设计文档 6.4.1）；吞吐结论挂到阶段 2 在集群上重测；落库串行、轮询拖垮落库、压测工具开环模式挂到 1d）
+- [x] 一致性测试升级：压测中途随机杀进程，恢复后对账零差异（`make chaos` 可用，修掉两个可用性问题后连续 2 次 19 项检查全过、死信为零，结果在设计文档 7.3.4；吞吐对比已做（`make bench`），验收项“数量级提升”没有达到，受理吞吐是 1a 的 1.7 到 3.7 倍。积压与回收的冲突在 1b 修掉（受理端背压，设计文档 6.4.1）；吞吐结论挂到阶段 2 在集群上重测；落库串行、轮询拖垮落库、压测工具开环模式挂到 1d）
 - [x] 把 1b 的面试考点整理到 `docs/notes/1b-*.md`（[notes/1b-high-concurrency.md](../notes/1b-high-concurrency.md)，含 Redlock 与 etcd、ZooKeeper 的对比；压测数字待补）
 
 **验收**：本机压测下单接口吞吐相对 1a 有数量级提升；杀进程测试后订单、库存、支付三方对得上。

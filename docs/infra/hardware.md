@@ -1,13 +1,13 @@
 # 设备与角色
 
-只写现状。怎么变成这样的（换盘、换网卡、加内存、挪插槽）在 `docs/PROGRESS.md` 的会话日志里。
+只写现状，不记怎么变成这样的。
 
 ## 清单
 
 | 设备 | 配置 | 架构 | 角色 |
 |---|---|---|---|
 | MacBook Pro | M5，32GB，1TB | arm64 | 备用的开发机和操作端（2026-11-21 之前是主要的）；平时只用来远程连到 Mac mini |
-| Ubuntu（3900X） | 12 核 24 线程，MSI MPG X570 GAMING PLUS，48GB，1TB 系统盘加 500GB 的 Windows 盘，GTX 1660 | x86_64 | 集群宿主机：KVM 虚拟机跑 k3s |
+| Ubuntu（3900X） | 12 核 24 线程，48GB，1TB，GTX 1660 | x86_64 | 集群宿主机：KVM 虚拟机跑 k3s |
 | Mac mini | M4，16GB，256GB（`ssh mini`） | arm64 | 开发机；OrbStack 跑本地 compose；集群操作端；压测发起机（k6）；诊断 Agent 运行机 |
 | DS218+ | 12TB | x86_64 | NFS、镜像仓库存储、MySQL 备份 |
 | R2S | OpenWrt | — | 网关、DNS、DHCP、出网代理 |
@@ -31,41 +31,36 @@
 
 ## 开发机和操作端（Mac mini）
 
-仓库在 `~/code/personal/Oppenheimer`（和 MacBook 上同一个路径，Claude Code 的项目记忆按路径找）。这些东西在仓库之外，换一台机器要重新准备：
+仓库在 `~/Workspace/oppenheimer`。下面这些在仓库之外，换一台机器要重新准备：
 
-- **工具**：Homebrew 装 go、golangci-lint、helm、kubernetes-cli、mysql-client（要自己加进 `PATH`，见 `~/.zshrc`）、shellcheck、jq、gh、k6；`./bin` 用 `make tools` 生成。版本以 `docs/infra/versions.md` 为准。
-- **OrbStack**：`~/.orbstack/config/docker.json` 的 `insecure-registries` 里要有集群的镜像仓库（`192.168.50.50:5000`，它是 HTTP 的），否则 `make images` 推不上去。内存上限 8GB（OrbStack 的默认，物理内存的一半），留着不调大：剩下的要给 k6。
-- **ssh**：`~/.ssh/config` 里 `ubt` 指向宿主机（192.168.50.7）；这台机器的公钥在宿主机和三台虚拟机的 `authorized_keys` 里。**虚拟机的那一份是手工加的**：`vm.sh create` 只写入发起那台机器的公钥（`on-host.sh` 传过去的），从哪台机器重建集群，另一台就要重新加。
-- **`mini` 这个别名在 Mac mini 上指向 `127.0.0.1`**（自己的公钥在自己的 `authorized_keys` 里）。`scripts/cluster/k6.sh` 固定经 `ssh mini` 跑 k6，这样在哪台机器上发起都是同一条代码路径，脚本不用区分。
+- **工具**：Homebrew 装 go、golangci-lint、helm、kubernetes-cli、mysql-client（要自己加进 `PATH`）、shellcheck、jq、gh、k6；`./bin` 用 `make tools` 生成。版本以 `docs/infra/versions.md` 为准。
+- **OrbStack**：`~/.orbstack/config/docker.json` 的 `insecure-registries` 里要有集群的镜像仓库（`192.168.50.50:5000`，它是 HTTP 的），否则 `make images` 推不上去。内存上限留在默认的 8GB，剩下的给 k6。
+- **ssh**：`~/.ssh/config` 里 `ubt` 指向宿主机，`nas` 指向 NAS；这台机器的公钥在宿主机和三台虚拟机的 `authorized_keys` 里。虚拟机的那一份是手工加的：`vm.sh create` 只写入发起那台机器的公钥，重建集群之后别的机器要重新加。
+- **`mini` 这个别名在 Mac mini 上指向 `127.0.0.1`**。`scripts/cluster/k6.sh` 固定经 `ssh mini` 跑 k6，在哪台机器上发起都是同一条代码路径。
 - **kubeconfig**：`scripts/cluster/k3s.sh kubeconfig` 取到 `~/.kube/oppenheimer.yaml`。
-- **`gh`**：要 `gh auth login`（令牌不随机器搬）。
-- **`tmp/`** 不入库。历次压测、对账的原始数据从 MacBook 复制过来了（`tmp/k6`、`tmp/recon`、`tmp/cluster-bench` 等）；1d 的压测、本机 bench 和 chaos 的日志（共约 3.7GB）留在 MacBook 上没有搬。
-- **本地 compose 的数据是新的**：MacBook 上那套扩成 4 个订单库、带 500 万归档订单的环境没有搬（`docs/PROGRESS.md` 的“本机开发环境”一节写的是 MacBook）。Mac mini 上是干净的 2 库环境，`make test`、`make e2e` 不受影响；要重做 1c 的扩容和归档演练，回 MacBook 或者重新灌数。
-- **Mac mini 上有 Little Snitch**，新装或升级过的可执行文件第一次出站要主人在图形界面里放行。没放行时的样子：Go 程序报 `connect: bad file descriptor`，kubectl 报 `read tcp ...: connection reset`，而 `curl` 是通的。用 Homebrew 装或升级 go、kubectl、helm、golangci-lint、k6 之后，以及 `make build`、`make tools` 生成了新的二进制要连局域网或外网时，先想到它。不要换一个已放行的程序去绕。（2026-11-18 记的“macOS 本地网络权限挡住 k6”多半也是它，没有回头核对。）
-- 经 ssh 的非交互命令不读 `~/.zshrc`，`PATH` 里没有 Homebrew。远程执行 make 时用登录的交互 shell，或者先导出 `PATH`。
+- **`gh`**：要 `gh auth login`。
+- **`tmp/`** 不入库，历次压测、对账的原始数据在里面。
 
-- **会话放在 zellij 里、ssh 断开重连之后，这个会话里的 kubectl、helm 连不上局域网**（2026-11-21 遇到）。样子：`dial tcp 192.168.50.40:6443: connect: no route to host`，而同一时刻 `curl`、`nc`、`ping` 是通的，集群也是好的；从一条新的 ssh 会话里跑同一个 `/opt/homebrew/bin/kubectl` 正常。和上一条的 Little Snitch 不是一回事（那个是按可执行文件拦，报的错也不一样）：这是 macOS 的本地网络权限，按“谁启动的”算，启动 zellij 的那条 ssh 连接没了之后，它里面的非系统程序就没有了访问局域网的权限。正在跑的压测脚本会在下一次调 kubectl 时失败（k6 自己经 `ssh mini` 跑，不受影响）。办法：在新的 ssh 会话里重开 zellij 和 Claude Code；来不及时把命令包一层 `ssh mini "zsh -lc 'export PATH=/opt/homebrew/bin:\$PATH; cd ~/Workspace/oppenheimer && ...'"`（非交互的 ssh 里 `PATH` 没有 Homebrew）。
-- **换了终端程序也会这样**（2026-12-15，在 Rex 里开的会话）：kubectl、`ssh`、`nc`、`ping` 对局域网一律 `no route to host`，`arp -an` 里却看得到集群 MetalLB 地址的应答。在“系统设置 → 隐私与安全性 → 本地网络”里看那个终端程序有没有被允许。
+三个连不上局域网的坑，样子相似，原因不同：
+
+- **Little Snitch**：新装或升级过的可执行文件第一次出站要主人在图形界面里放行。没放行时 Go 程序报 `connect: bad file descriptor`，kubectl 报 `read tcp ...: connection reset`，而 `curl` 是通的。用 Homebrew 升级 go、kubectl、helm、k6 之后，或者 `make build`、`make tools` 生成了新的二进制之后，先想到它。不要换一个已放行的程序去绕。
+- **macOS 的本地网络权限**：按“谁启动的”算。会话放在 zellij 里、ssh 断开重连之后，里面的 kubectl、helm 报 `no route to host`，而 `curl`、`ping` 是通的。办法是在新的 ssh 会话里重开 zellij 和 Claude Code。换了终端程序也会这样，到“系统设置 → 隐私与安全性 → 本地网络”里看它有没有被允许。
+- **经 ssh 的非交互命令不读 `~/.zshrc`**，`PATH` 里没有 Homebrew。远程执行 make 时用登录的交互 shell，或者先导出 `PATH`。
 
 ## 宿主机
 
-- **内存**：金士顿 16GB×2 加威刚 8GB×2，XMP 关闭，2400MHz。memtest86+ 完整跑过两轮没有错误。
-- **磁盘**：1TB 上是 EFI、`/boot` 和 LVM（根分区；600G 的 `ubuntu-vg/vmpool` 挂在 `/var/lib/libvirt/images` 放虚拟机磁盘）。
-- **双系统**：GRUB 菜单显示 5 秒，默认进 Ubuntu，第三项是 `Windows`。这一项是手工写在宿主机的 `/etc/grub.d/15_windows` 里的，不在仓库的脚本里，没有实际选它启动验证过。
-- **三块网卡**，R2S 上按 MAC 各绑定了一个地址（MAC 不进仓库，要用时在宿主机上 `ethtool -P <接口名>` 读）：
+三块网卡，R2S 上按 MAC 各绑定了一个地址：
 
 | 网卡 | 接口名 | 地址 | 用途 |
 |---|---|---|---|
-| PCIe 有线（RTL8126，`PCI_E4`） | `enp41s0` | 192.168.50.7 | 网桥 `br0` 的上联口，地址在网桥上；宿主机出网用它 |
-| Wi-Fi（`PCI_E3`） | `wlp35s0` | 192.168.50.8 | 管理通道，`ssh ubt` |
-| 板载有线 | `enp39s0` | 192.168.50.6 | 兜底的管理通道：插上网线就能登录 |
+| PCIe 有线 | `enp41s0` | 192.168.50.7 | 网桥 `br0` 的上联口，地址在网桥上；宿主机出网用它 |
+| Wi-Fi | `wlp35s0` | 192.168.50.8 | 管理通道，`ssh ubt` |
+| 板载有线 | `enp39s0` | 192.168.50.6 | 兜底的管理通道，只有百兆 |
 
-三条路互不依赖：网桥的上联断了，从 .6 和 .8 照样能登录（按源地址的策略路由，原理在 `scripts/cluster/host-setup.sh` 的注释里）。
-
-两个要知道的坑：
-
-- **PCIe 网卡的接口名跟着插槽走**。挪插槽后有线和 Wi-Fi 都会改名，配置对不上，两条路同时断。这时把网线插到板载口（它的名字不变），从 192.168.50.6 登录，改三处：宿主机上 `/etc/netplan/00-installer-config-wifi.yaml` 里的接口名（安装器写的，不在仓库），`cluster.env` 的 `HOST_NIC` 和 `HOST_WIFI_NIC`，然后重跑 `host-setup.sh`。
-- **板载口只能协商到百兆**，水晶头也卡不住（插座里有线对不通），只用来兜底。
+- 三条路互不依赖：网桥的上联断了，从 .6 和 .8 照样能登录（按源地址的策略路由，原理在 `scripts/cluster/host-setup.sh` 的注释里）。
+- **PCIe 网卡的接口名跟着插槽走，不要换槽。** 换了之后有线和 Wi-Fi 都会改名，两条路同时断：这时从板载口登录，改宿主机 netplan 里的接口名和 `cluster.env` 的 `HOST_NIC`、`HOST_WIFI_NIC`，再重跑 `host-setup.sh`。
+- 虚拟机磁盘在 `/var/lib/libvirt/images`（600G 的 LVM 卷）。三台虚拟机设了自启；宿主机关机时 `libvirt-guests` 先把它们正常关掉，最多等 300 秒。
+- 没有修的两件小事（2026-12-25 看的）：板载口没有链路，没有查线；`logrotate.service` 是失败的（cloud-init 的日志在配置里重复定义）。
 
 ## 虚拟机
 
@@ -77,11 +72,11 @@
 | k3s-agent-1 | 192.168.50.41 | 8 | 15GB | 150GB | 工作节点（2026-12-02 多给 1GB，放 `mysql-main` 的从库，ADR-0057） |
 | k3s-agent-2 | 192.168.50.42 | 8 | 14GB | 150GB | 工作节点 |
 
-系统是 Ubuntu 26.04.1 的 cloud image，用户 `ubuntu`（免密 sudo，只能用 MacBook 的 ssh 密钥登录）。磁盘是按需增长的 qcow2。vCPU 合计 20，没有超分；内存合计 43GB，宿主机留约 4GB，KVM 不预占。
+系统是 Ubuntu 26.04.1 的 cloud image，用户 `ubuntu`（免密 sudo，只能用 ssh 密钥登录）。磁盘是按需增长的 qcow2。vCPU 合计 20，没有超分；内存合计 43GB，宿主机留约 4GB，KVM 不预占。
 
 ## 内存预算（粗估）
 
-三台虚拟机合计 42GB：
+三台虚拟机合计 43GB。这是装之前估的，实测的数在各设计文档里：
 
 | 组件 | 预估 |
 |---|---|

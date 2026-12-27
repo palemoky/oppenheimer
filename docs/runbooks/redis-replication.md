@@ -6,7 +6,7 @@
 
 `redis_master_link_up == 0`，持续 2 分钟。只有从库才有这个序列：某个从库和它的主库之间的复制链路断了。范围是闸门（`cluster="redis-gate"`，现在的从库是 `redis-gate-0` 或 `-1`，以 Sentinel 为准）和缓存集群（`cluster="redis-cache"`，六个节点里的三个从库）。
 
-出处：3a 里 `redis-cache-5` 断了约 3 小时没人发现，是看大盘（`master_link_down_since_seconds` 约 10260）才看到的（[3a 笔记 15.1](../notes/3a-observability.md)，[PROGRESS](../PROGRESS.md) 里搜 `redis-cache-5`）。
+出处：3a 里 `redis-cache-5` 断了约 3 小时没人发现，是看大盘（`master_link_down_since_seconds` 约 10260）才看到的（[3a 笔记 15.1](../notes/3a-observability.md)）。
 
 ## 影响
 

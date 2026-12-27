@@ -1,6 +1,6 @@
 # 本机开发环境（明细）
 
-从 `docs/PROGRESS.md` 的“本机开发环境”一节搬过来的（2026-12-26）。**这一份写的是 MacBook（2026-11-14）**，开发机 11-21 换成了 Mac mini；命令的用法仍然有效，“订单库已经扩成 4 个”“要带 `ORDER_DBS=4`”只对 MacBook 成立。Mac mini 上现在的情况在 `PROGRESS.md` 的“本机开发环境”。
+**这一份写的是 MacBook（2026-11-14）**，开发机 11-21 换成了 Mac mini；命令的用法仍然有效，“订单库已经扩成 4 个”“要带 `ORDER_DBS=4`”只对 MacBook 成立。Mac mini 上现在的情况在 `PROGRESS.md` 的“本机开发环境”。
 
 **这一节写的是 MacBook（2026-11-14）。** 开发机 11-21 换成了 Mac mini，那上面是干净的 2 库环境，没有 4 个订单库和 500 万归档订单（`docs/infra/hardware.md`）；下面的命令用法仍然有效，“已经扩成 4 个”“要带 `ORDER_DBS=4`”只对 MacBook 成立。
 
@@ -12,7 +12,7 @@
   - 启动服务要 `ORDER_DBS=4 make run`。直接 `make run` 会因为 `shard_meta` 不符而拒绝启动，这是有意的。
   - 想回到干净的 2 库环境：`make down-volumes && make up`（会清掉全部数据，包括造的数）。
   - `make e2e`、`make test` 不受影响，它们用旧的两个实例上独立的库。
-- 依赖在运行，六个服务**已停止**（2026-11-14 跑 1d 的压测前停的）。要起来用 `ORDER_DBS=4 make run`。停止时按进程号杀 `scripts/run-local.sh`，不要用 `pkill -f`（见会话日志的教训）。
+- 依赖在运行，六个服务**已停止**（2026-11-14 跑 1d 的压测前停的）。要起来用 `ORDER_DBS=4 make run`。停止时按进程号杀 `scripts/run-local.sh`，不要用 `pkill -f`（见[阶段 1 摘要](../progress/phase-1.md)的教训）。
 - 共享的 `mysql` 实例的 `max_connections` 是 400（compose 里设的）。
 - 对账：`ORDER_DBS=4 make recon`（只读，约 6 秒；增量用 `RECON_ARGS="-since 26h"`；不带 `ORDER_DBS=4` 会报 `orders_2` 不存在）。实测的原始输出和归档前的快照在 `tmp/recon/`。2026-11-14 最后一次运行四对加 `archive` 都没有差异。
 - 归档：`ORDER_DBS=4 make archive`（本机是 4 个库，不带 `ORDER_DBS=4` 会被 `shard_meta` 校验拒绝），`make archive-dry-run` 只数不搬，`make archive-reclaim` 重建热表回收空间，参数用 `ARCHIVE_ARGS` 传。这次实跑的原始输出在 `tmp/archive/`。
