@@ -20,7 +20,7 @@ import (
 	"github.com/palemoky/oppenheimer/services/location/internal/rider"
 )
 
-// 默认的数（设计文档 10b 第 9 节，主人 2026-12-03 确认的拟值，压测之后再调）。
+// 默认的数（设计文档 10b 第 9 节的拟值，压测之后再调）。
 const (
 	// DefaultOfferTimeout 是骑手接单的时限。骑手是从位置上报的应答里得知有单的，上报间隔 5 秒，
 	// 所以它要明显长于 5 秒。

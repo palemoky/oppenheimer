@@ -2,7 +2,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,9 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -20,6 +16,7 @@ import (
 	"github.com/palemoky/oppenheimer/api/eventx"
 	orderindexv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/orderindex/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
@@ -90,61 +87,30 @@ func main() {
 }
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr:    cmp.Or(os.Getenv("HTTP_ADDR"), ":8084"),
-		grpcAddr:    cmp.Or(os.Getenv("GRPC_ADDR"), ":9084"),
-		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
+		httpAddr:          env.String("HTTP_ADDR", ":8084"),
+		grpcAddr:          env.String("GRPC_ADDR", ":9084"),
+		mysqlDSNs:         env.List("MYSQL_DSNS", defaultMySQLDSNs),
+		mysqlMaxOpenConns: env.Int("MYSQL_MAX_OPEN_CONNS", defaultMySQLMaxOpenConns, envx.Min(1)),
+		indexMaxBatch:     env.Int("INDEX_MAX_BATCH", defaultIndexMaxBatch, envx.Between(1, maxIndexMaxBatch)),
+		kafkaBrokers:      env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:       env.String("KAFKA_PREFIX", ""),
 	}
-	for d := range strings.SplitSeq(cmp.Or(os.Getenv("MYSQL_DSNS"), defaultMySQLDSNs), ",") {
-		cfg.mysqlDSNs = append(cfg.mysqlDSNs, strings.TrimSpace(d))
+	if err := env.Err(); err != nil {
+		return config{}, err
 	}
 	// 分片布局见 sharding.MerchantIndexLayout，是代码里的常量，不随配置变。
-	if len(cfg.mysqlDSNs) != sharding.MerchantIndexDBs || slices.Contains(cfg.mysqlDSNs, "") {
-		return cfg, fmt.Errorf("MYSQL_DSNS must have exactly %d non-empty DSNs (merchant_index_db_0 .. merchant_index_db_%d), got %d",
+	if len(cfg.mysqlDSNs) != sharding.MerchantIndexDBs {
+		return config{}, fmt.Errorf("MYSQL_DSNS must have exactly %d non-empty DSNs (merchant_index_db_0 .. merchant_index_db_%d), got %d",
 			sharding.MerchantIndexDBs, sharding.MerchantIndexDBs-1, len(cfg.mysqlDSNs))
 	}
-	maxOpen, err := envInt("MYSQL_MAX_OPEN_CONNS", defaultMySQLMaxOpenConns)
-	if err != nil {
-		return cfg, err
-	}
-	if maxOpen <= 0 {
-		return cfg, errors.New("MYSQL_MAX_OPEN_CONNS must be positive")
-	}
-	cfg.mysqlMaxOpenConns = int(maxOpen)
 	// INDEX_CONCURRENCY（分区内按 key 并发）已被按批处理取代，两者在 kafkax 里互斥。还设着它说明部署配置没跟上，
 	// 静默忽略会让人以为调的是并发度，所以直接拒绝启动。
 	if os.Getenv("INDEX_CONCURRENCY") != "" {
-		return cfg, errors.New("INDEX_CONCURRENCY is no longer supported by orderindex; set INDEX_MAX_BATCH instead")
-	}
-	maxBatch, err := envInt("INDEX_MAX_BATCH", defaultIndexMaxBatch)
-	if err != nil {
-		return cfg, err
-	}
-	if maxBatch < 1 || maxBatch > maxIndexMaxBatch {
-		return cfg, fmt.Errorf("INDEX_MAX_BATCH must be within [1, %d], got %d", maxIndexMaxBatch, maxBatch)
-	}
-	cfg.indexMaxBatch = int(maxBatch)
-	for b := range strings.SplitSeq(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"), ",") {
-		if b = strings.TrimSpace(b); b != "" {
-			cfg.kafkaBrokers = append(cfg.kafkaBrokers, b)
-		}
-	}
-	if len(cfg.kafkaBrokers) == 0 {
-		return cfg, errors.New("KAFKA_BROKERS has no broker addresses")
+		return config{}, errors.New("INDEX_CONCURRENCY is no longer supported by orderindex; set INDEX_MAX_BATCH instead")
 	}
 	return cfg, nil
-}
-
-func envInt(key string, def int64) (int64, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", key, err)
-	}
-	return n, nil
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
@@ -196,8 +162,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	topic := eventx.Topic(cfg.kafkaPrefix, eventx.CDCOrders)
 	kctx, kcancel := context.WithTimeout(ctx, kafkaStartTimeout)
 	defer kcancel()
-	if err := ensureTopics(kctx, kcfg, topic); err != nil {
-		return err
+	// 创建本服务消费的 topic 及其死信 topic。broker 关闭了自动建 topic，消费者要求死信 topic 已存在。
+	//
+	// 变更 topic 由 CDC 发布，这里也按同样的规格（压缩保留，见 eventx.CDCOrders）声明一次，
+	// 让两个服务的启动顺序无关：已存在时不动。
+	if err := kafkax.DeclareTopics(kctx, kcfg, kafkax.TopicSpec{
+		Name: topic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions,
+		Configs: map[string]string{"cleanup.policy": "compact"},
+	}); err != nil {
+		return fmt.Errorf("ensure topics: %w", err)
 	}
 	consumer, err := kafkax.NewBatchConsumer(kctx, kafkax.BatchConsumerConfig{
 		Config: kcfg,
@@ -252,23 +225,4 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 然后汇总日志输出最后一段，健康检查最后停，调试端口（开了的话）在它之后停。数据库连接由 defer 在 app.RunWith 返回后关闭。
 	return app.RunWith(ctx, logger, app.Options{Readiness: readiness, DrainDelay: drainDelay},
 		app.WithDebug(debugServer, httpServer, reporter, consumer, grpcServer)...)
-}
-
-// ensureTopics 创建本服务消费的 topic 及其死信 topic。broker 关闭了自动建 topic，消费者要求死信 topic 已存在。
-//
-// 变更 topic 由 CDC 发布，这里也按同样的规格（压缩保留，见 eventx.CDCOrders）声明一次，
-// 让两个服务的启动顺序无关：已存在时不动。
-func ensureTopics(ctx context.Context, kcfg kafkax.Config, topic string) error {
-	client, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	if err := kafkax.EnsureTopics(ctx, client,
-		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions, Configs: map[string]string{"cleanup.policy": "compact"}},
-		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-	); err != nil {
-		return fmt.Errorf("ensure topics: %w", err)
-	}
-	return nil
 }

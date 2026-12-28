@@ -2,7 +2,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +25,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/cache"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
@@ -91,36 +90,31 @@ func openIDs(ctx context.Context, cfg config, dbs []*sql.DB, router *sharding.Ro
 	return ids, leases, err
 }
 
-// defaultCloseConcurrency 是 CLOSE_CONCURRENCY 的默认值：延迟关单的消费者在一个分区内同时处理的到期消息数。
+// defaultCloseConcurrency 是 CLOSE_CONCURRENCY 的默认值：延迟关单的消费者在一个分区内同时处理的到期消息数
+// （队首到期之后按 key 并发，见 kafkax.NewDelayConsumer）。1 就是分区内串行。
 //
-// 原来是分区内串行（延迟消费者当时不支持并发），处理能力是“分区数 ÷ 单条耗时”：4 个分区、每条约 30 毫秒时
-// 每秒约 140 条，低于落库的上限（约 190 单/秒）。2026-11-23 的压测里订单以每秒 190 张进来，到期的消息越排越晚，
-// 没付款的订单最晚在下单 40 分钟后才关（时限 15 分钟）。当天先把分区加到 8（eventx.CloseDelayPartitions），
-// 随后让延迟消费者在“队首到期之后”按 key 并发（kafkax.NewDelayConsumer 的说明），这个数就是并发度。
+// 关单的处理能力要高于落库的上限（约 190 单/秒），否则到期的消息越排越晚，没付款的订单过了时限很久才关（ADR-0035）。
+// 取 4：8 个分区 × 4 = 同时 32 张，过载时每条约 90 毫秒也有每秒约 350 张。
+// 没有取更大：每张在关单的事务里占一条订单库的连接，一个副本拿 4 个分区时是 16 条，
+// 而 order 的连接池在过载时本来就贴着上限（deploy/cluster/services/order.yaml 的 MYSQL_MAX_OPEN_CONNS）。
 //
 // 可以并发的理由和落库一样：消息的 key 是订单号，关一张订单只碰这张订单的行和它的 outbox 事件；
 // 关单本身是带状态前置条件的更新，和支付、取消、sweeper 并发时只有一方得手，重复投递是空操作。
-//
-// 取 4：8 个分区 × 4 = 同时 32 张，过载时每条约 90 毫秒也有每秒约 350 张，高于落库的上限。
-// 没有取更大：每张在关单的事务里占一条订单库的连接，一个副本拿 4 个分区时是 16 条，
-// 而 order 的连接池在过载时本来就贴着上限（deploy/cluster/services/order.yaml 的 MYSQL_MAX_OPEN_CONNS）。
-// 1 就是原来的串行。
 const defaultCloseConcurrency = 4
 
 // defaultRedisPoolSize 是 REDIS_POOL_SIZE 的默认值：闸门 Redis 的连接池大小。
 //
-// 原来用 redisx 的默认值 32。受理、落库（并发度乘分区数个在途）、回收和查询共用这个池子，开环每秒 2000 个
-// 下单请求时在用数一直顶在 32，每轮有几万次调用在池子上排队（设计文档 1d 的 8.18）。Redis 的连接很便宜，
-// 服务端单线程处理，连接多了不会让它变慢，所以直接给够。
+// 受理、落库（并发度乘分区数个在途）、回收和查询共用这个池子，redisx 默认的 32 在开环每秒 2000 个下单请求时
+// 一直是满的，每轮有几万次调用在池子上排队（设计文档 1d 的 8.18）。Redis 的连接很便宜，服务端单线程处理，
+// 连接多了不会让它变慢，所以直接给够。
 const defaultRedisPoolSize = 128
 
 // defaultAdmitMaxQueue 是 ADMIT_MAX_QUEUE 的默认值：等待落库的订单数上限。
 //
 // 它应当约等于“落库吞吐 × 允许的等待”，允许的等待要明显短于回收宽限期（默认 1 分钟）。
-// 1b 时本机实测落库约 400 单/秒（4 个分区串行处理），1 万单约排 25 秒。1d 开了分区内并发之后
-// 实测是 640 到 820 单/秒（并发度 8，取决于有多少订单抢同一个 SKU，设计文档 1d 的 2.10），
-// 1 万单排 12 到 16 秒，比原来更保守，所以没有改。落库吞吐再变（加分区、换机器、热门 SKU 的
-// 扣减优化之后）这个值要跟着调；它是静态的，没有按实测速率自适应，理由见 1b 设计文档 6.4。
+// 本机实测落库 640 到 820 单/秒（并发度 8，取决于有多少订单抢同一个 SKU，设计文档 1d 的 2.10），1 万单排 12 到 16 秒。
+// 落库吞吐再变（加分区、换机器、热门 SKU 的扣减优化之后）这个值要跟着调；它是静态的，没有按实测速率自适应，
+// 理由见 1b 设计文档 6.4。
 const defaultAdmitMaxQueue = 10000
 
 // defaultAdmitMaxStale 是 ADMIT_MAX_STALE 的默认值：允许排队超时的占用个数。
@@ -222,8 +216,7 @@ const defaultSubmitConcurrency = 8
 // defaultPaymentEventsConcurrency 是 PAYMENT_EVENTS_CONCURRENCY 的默认值：支付结果（payment.events）的消费者
 // 在一个分区内同时处理的消息数。
 //
-// 原来是分区内串行，理由是“量小”。3b 第 1 轮把支付出结果修通之后量不小了：每秒 100 笔支付结果时
-// 它只处理得了约 70 条（一条一个事务，一次提交约 50 毫秒，4 个分区），积压到 1.4 万条，
+// 分区内串行时每秒只处理得了约 70 条（一条一个事务，一次提交约 50 毫秒，4 个分区），每秒 100 笔支付结果就会积压，
 // 用户付了款要等几分钟订单才变成已支付（docs/notes/3b-rounds/）。
 //
 // 可以按 key 并发的依据：消息的 key 是订单号，同一个订单的支付结果仍然串行；处理一条消息碰到的是这个订单的行
@@ -234,10 +227,9 @@ const defaultPaymentEventsConcurrency = 8
 
 // defaultMySQLMaxOpenConns 是 MYSQL_MAX_OPEN_CONNS 的默认值：每个订单库的连接池上限。
 //
-// 本机所有服务连同一个 MySQL，默认 max_connections 是 151。分片前 order 一个池 50，加上 inventory、
-// payment 各 50，合计 150，刚好放得下。分片后 order 连两个库、每个库一个池，
-// 仍用 50 就是 100，合计 200，超过上限后新连接会被拒（Too many connections）。每个库取 25，
-// 两个库合计 50，与分片前持平。库分到不同实例上之后，每个池只占自己那个实例的预算，可以调大。
+// 本机所有服务连同一个 MySQL，默认 max_connections 是 151，inventory、payment 各占 50。order 每个库一个池，
+// 取 25，两个库合计 50，三个服务加起来 150 刚好放得下；再大新连接会被拒（Too many connections）。
+// 库分到不同实例上之后，每个池只占自己那个实例的预算，可以调大。
 const defaultMySQLMaxOpenConns = 25
 
 // relayName 是第 db 个库的 outbox 中继的名字。各库必须不同：event-id 是“中继名:outbox 行 id”，
@@ -316,46 +308,91 @@ func main() {
 	}
 }
 
+// loadConfig 读环境变量。每个变量自己的范围在读的时候查（envx），变量之间的约束在 validate 里。
 func loadConfig() (config, error) {
-	cfg := config{
-		httpAddr:      cmp.Or(os.Getenv("HTTP_ADDR"), ":8081"),
-		grpcAddr:      cmp.Or(os.Getenv("GRPC_ADDR"), ":9081"),
-		inventoryAddr: cmp.Or(os.Getenv("INVENTORY_ADDR"), "127.0.0.1:9082"),
-		paymentAddr:   cmp.Or(os.Getenv("PAYMENT_ADDR"), "127.0.0.1:9083"),
-		// 没有默认地址：order 的这份代码会先于 location 部署。
-		locationAddr: os.Getenv("LOCATION_ADDR"),
-		// 同样没有默认地址：order 的这份代码会先于 coupon 部署。
-		couponAddr:  os.Getenv("COUPON_ADDR"),
-		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
-		redisAddr:   cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix: os.Getenv("REDIS_PREFIX"),
-	}
 	// 旧的 MYSQL_DSN 指向分片前的 order_db，不能当作任何一个分片库。还设着它说明部署配置没跟上，
 	// 静默忽略会让服务连上默认的本机库，所以直接拒绝启动。
 	if os.Getenv("MYSQL_DSN") != "" {
-		return cfg, errors.New("MYSQL_DSN is no longer supported by order; set MYSQL_DSNS (order_db_0,order_db_1) instead")
+		return config{}, errors.New("MYSQL_DSN is no longer supported by order; set MYSQL_DSNS (order_db_0,order_db_1) instead")
 	}
-	for d := range strings.SplitSeq(cmp.Or(os.Getenv("MYSQL_DSNS"), defaultMySQLDSNs), ",") {
-		cfg.mysqlDSNs = append(cfg.mysqlDSNs, strings.TrimSpace(d))
+	var env envx.Reader
+	cfg := config{
+		httpAddr:      env.String("HTTP_ADDR", ":8081"),
+		grpcAddr:      env.String("GRPC_ADDR", ":9081"),
+		inventoryAddr: env.String("INVENTORY_ADDR", "127.0.0.1:9082"),
+		paymentAddr:   env.String("PAYMENT_ADDR", "127.0.0.1:9083"),
+		// 这两个没有默认地址：order 的这份代码会先于 location、coupon 部署。
+		locationAddr: os.Getenv("LOCATION_ADDR"),
+		couponAddr:   os.Getenv("COUPON_ADDR"),
+		kafkaBrokers: env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
+		redisAddr:    env.String("REDIS_ADDR", "127.0.0.1:6379"),
+		redisPrefix:  os.Getenv("REDIS_PREFIX"),
+
+		// 库数等于 DSN 的个数（ADR-0015），第 i 个是 i 号库。
+		mysqlDSNs:         env.List("MYSQL_DSNS", defaultMySQLDSNs),
+		mysqlReplicaDSNs:  env.List("MYSQL_REPLICA_DSNS", ""),
+		archiveDSN:        strings.TrimSpace(os.Getenv("ARCHIVE_DSN")),
+		mysqlMaxOpenConns: env.Int("MYSQL_MAX_OPEN_CONNS", defaultMySQLMaxOpenConns, envx.Min(1)),
+		redisPoolSize:     env.Int("REDIS_POOL_SIZE", defaultRedisPoolSize, envx.Min(2)),
+
+		readPinTTL:             env.Duration("ORDER_READ_PIN_TTL", service.DefaultReadPinTTL),
+		readGTIDTTL:            env.Duration("ORDER_READ_GTID_TTL", service.DefaultReadGTIDTTL),
+		readGTIDWait:           env.Duration("ORDER_READ_GTID_WAIT", service.DefaultReadGTIDWait),
+		readMaxLag:             env.Duration("ORDER_READ_MAX_LAG", service.DefaultReplicaMaxLag),
+		readMaxConcurrency:     env.Int("READ_MAX_CONCURRENCY", service.DefaultReadMaxConcurrency, envx.Min(1)),
+		readGateMaxConcurrency: env.Int("READ_GATE_MAX_CONCURRENCY", service.DefaultReadGateMaxConcurrency, envx.Min(1)),
+		// 冷库上没有在线写入，上限不超过连接池即可；超过了就不起作用（多出来的查询在连接池上排队）。
+		archiveMaxConcurrency: env.Int("ARCHIVE_MAX_CONCURRENCY", service.DefaultArchiveMaxConcurrency, envx.Between(1, archiveMaxOpenConns)),
+
+		// 三个消费者的并发度只有下限，1 就是分区内串行，可以用来对比或回退。落库的上限和连接池的关系
+		// 取决于库数和分区数，启动时只做检查和警告（checkSubmitConcurrency）。
+		submitConcurrency:        env.Int("SUBMIT_CONCURRENCY", defaultSubmitConcurrency, envx.Min(1)),
+		paymentEventsConcurrency: env.Int("PAYMENT_EVENTS_CONCURRENCY", defaultPaymentEventsConcurrency, envx.Min(1)),
+		closeConcurrency:         env.Int("CLOSE_CONCURRENCY", defaultCloseConcurrency, envx.Min(1)),
+		outboxInterval:           env.Duration("OUTBOX_INTERVAL", 100*time.Millisecond),
+
+		// 没设 WORKER_ID 就从订单库里租一个节点号（ADR-0028）：多副本时每个进程的号不能相同，
+		// 而一个 Deployment 的所有 Pod 环境变量是一样的。设了就固定用它，本机和测试脚本都是这样。
+		workerID: env.Int64("WORKER_ID", idgen.Leased, envx.Between(0, idgen.MaxWorkerID)),
+		// on：每个订单库各租一个节点号，给哪个库的用户发号就用那个库上的（ADR-0053）。默认只从第一个订单库租一个，
+		// 所有用户共用。**打开之前所有副本必须已经是认得这个开关的版本**（那个版本只从第一个库的 0 到 15 号里租）：
+		// 更早的版本会租 0 到 63 的任何一个，可能和别的库租出去的号相同。
+		workerLeasePerDB: env.OnOff("WORKER_LEASE_PER_DB"),
+
+		paymentTimeout: env.Duration("PAYMENT_TIMEOUT", service.DefaultPaymentTimeout),
+		idempotencyTTL: env.Duration("IDEMPOTENCY_TTL", service.DefaultIdempotencyTTL),
+		sweeper: service.SweeperConfig{
+			Interval:      env.Duration("SWEEP_INTERVAL", service.DefaultSweepInterval),
+			BatchSize:     env.Int("SWEEP_BATCH_SIZE", service.DefaultSweepBatchSize, envx.Min(1)),
+			CreateTimeout: env.Duration("CREATE_TIMEOUT", service.DefaultCreateTimeout),
+		},
+		reaper: service.ReaperConfig{
+			Grace:    env.Duration("HOLD_REAP_GRACE", service.DefaultReapGrace),
+			Interval: env.Duration("HOLD_REAP_INTERVAL", service.DefaultReapInterval),
+		},
+		// 闸门内存的水位（ADR-0034）：已用内存占 maxmemory 的百分比到这个数就停止受理，0 表示不检查。
+		// 闸门没有设 maxmemory（本机）时这项检查不起作用。
+		gateMemoryPercent:  env.Int("GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent, envx.Between(0, 99)),
+		gateMemoryInterval: env.Duration("GATE_MEMORY_INTERVAL", service.DefaultGateMemoryInterval),
+
+		// 0 表示关闭订单查询缓存。
+		orderCacheTTL:     env.DurationOrZero("ORDER_CACHE_TTL", service.DefaultOrderCacheTTL),
+		orderCacheNullTTL: env.Duration("ORDER_CACHE_NULL_TTL", service.DefaultOrderCacheNullTTL),
 	}
-	// 库数等于 DSN 的个数（ADR-0015），第 i 个是 i 号库。个数是否合法（2 的幂，不超过 slot 数）由
-	// sharding.New 判断；顺序写反、个数与数据不符由启动时的 shard_meta 核对挡住。
-	if slices.Contains(cfg.mysqlDSNs, "") {
-		return cfg, errors.New("MYSQL_DSNS has an empty DSN")
+	cfg.cacheRedisAddr = env.String("CACHE_REDIS_ADDR", cfg.redisAddr)
+	// 受理端的背压，理由见 stockgate.BacklogLimit。0 表示关闭对应的一条。
+	cfg.backlog = stockgate.BacklogLimit{
+		MaxQueue: env.Int64("ADMIT_MAX_QUEUE", defaultAdmitMaxQueue, envx.Min(0)),
+		// 排队时长默认取回收宽限期的一半：落库停住之后，受理在半个宽限期内停下。
+		MaxWait:  env.DurationOrZero("ADMIT_MAX_WAIT", cfg.reaper.Grace/2),
+		MaxStale: env.Int64("ADMIT_MAX_STALE", defaultAdmitMaxStale, envx.Min(0)),
+		// 每条落库队列的索引里比这更老的条目当成残留丢掉（stockgate.BacklogLimit.IndexHorizon）。
+		// 落库跟不上时占用会留过宽限期（ADR-0082），所以取 service.DefaultBacklogIndexHorizon（那里写了为什么）；
+		// 下限是“两倍宽限期加回收任务的一个间隔”，宽限期配得特别长时跟着它走，还在排队的不会被漏数。
+		IndexHorizon: max(service.DefaultBacklogIndexHorizon, 2*cfg.reaper.Grace+cfg.reaper.Interval),
 	}
-	if _, err := sharding.New(sharding.OrderLayout(len(cfg.mysqlDSNs))); err != nil {
-		return cfg, fmt.Errorf("MYSQL_DSNS has %d DSNs: %w", len(cfg.mysqlDSNs), err)
-	}
-	if v := os.Getenv("MYSQL_REPLICA_DSNS"); v != "" {
-		for d := range strings.SplitSeq(v, ",") {
-			cfg.mysqlReplicaDSNs = append(cfg.mysqlReplicaDSNs, strings.TrimSpace(d))
-		}
-		if len(cfg.mysqlReplicaDSNs) != len(cfg.mysqlDSNs) || slices.Contains(cfg.mysqlReplicaDSNs, "") {
-			return cfg, fmt.Errorf("MYSQL_REPLICA_DSNS must have one non-empty DSN per entry of MYSQL_DSNS (%d), got %d",
-				len(cfg.mysqlDSNs), len(cfg.mysqlReplicaDSNs))
-		}
-	}
-	switch m := cmp.Or(os.Getenv("ORDER_READ_MODE"), "primary"); m {
+	switch m := env.String("ORDER_READ_MODE", "primary"); m {
 	case "primary":
 		cfg.readMode = service.ReadPrimary
 	case "window":
@@ -365,227 +402,70 @@ func loadConfig() (config, error) {
 	default:
 		return cfg, fmt.Errorf("ORDER_READ_MODE must be primary, window or gtid, got %q", m)
 	}
-	// 在这里就拒绝，而不是等 service.New：错误信息能直接指出缺的是哪个环境变量。
-	if cfg.readMode != service.ReadPrimary && cfg.mysqlReplicaDSNs == nil {
-		return cfg, fmt.Errorf("ORDER_READ_MODE=%s needs MYSQL_REPLICA_DSNS", cfg.readMode)
-	}
-	cfg.archiveDSN = strings.TrimSpace(os.Getenv("ARCHIVE_DSN"))
-	maxOpen, err := envInt("MYSQL_MAX_OPEN_CONNS", defaultMySQLMaxOpenConns)
-	if err != nil {
+	if err := env.Err(); err != nil {
 		return cfg, err
 	}
-	if maxOpen <= 0 {
-		return cfg, errors.New("MYSQL_MAX_OPEN_CONNS must be positive")
+	var err error
+	if cfg.drainDelay, err = app.DrainDelayFromEnv(); err != nil {
+		return cfg, err
 	}
-	cfg.mysqlMaxOpenConns = int(maxOpen)
+	return cfg, cfg.validate()
+}
+
+// validate 核对变量之间的约束。在这里就拒绝，而不是等到用的地方：错误信息能直接指出是哪两个环境变量。
+func (cfg config) validate() error {
+	dbs := len(cfg.mysqlDSNs)
+	// 个数是否合法（2 的幂，不超过 slot 数）由 sharding.New 判断；顺序写反、个数与数据不符由启动时的 shard_meta 核对挡住。
+	if _, err := sharding.New(sharding.OrderLayout(dbs)); err != nil {
+		return fmt.Errorf("MYSQL_DSNS has %d DSNs: %w", dbs, err)
+	}
+	if cfg.mysqlReplicaDSNs != nil && len(cfg.mysqlReplicaDSNs) != dbs {
+		return fmt.Errorf("MYSQL_REPLICA_DSNS must have one DSN per entry of MYSQL_DSNS (%d), got %d", dbs, len(cfg.mysqlReplicaDSNs))
+	}
+	if cfg.readMode != service.ReadPrimary && cfg.mysqlReplicaDSNs == nil {
+		return fmt.Errorf("ORDER_READ_MODE=%s needs MYSQL_REPLICA_DSNS", cfg.readMode)
+	}
 	// 展示读的并发上限必须小于连接池：它的作用是给落库、支付结果这些写路径留出连接，
 	// 等于或超过连接池时查询仍然能把池子占满，这个上限就形同虚设。
-	readMax, err := envInt("READ_MAX_CONCURRENCY", service.DefaultReadMaxConcurrency)
-	if err != nil {
-		return cfg, err
+	if cfg.readMaxConcurrency >= cfg.mysqlMaxOpenConns {
+		return fmt.Errorf("READ_MAX_CONCURRENCY (%d) must be less than MYSQL_MAX_OPEN_CONNS (%d), "+
+			"otherwise queries can take every connection and leave none for order landing", cfg.readMaxConcurrency, cfg.mysqlMaxOpenConns)
 	}
-	if readMax < 1 || readMax >= maxOpen {
-		return cfg, fmt.Errorf("READ_MAX_CONCURRENCY (%d) must be at least 1 and less than MYSQL_MAX_OPEN_CONNS (%d), "+
-			"otherwise queries can take every connection and leave none for order landing", readMax, maxOpen)
-	}
-	cfg.readMaxConcurrency = int(readMax)
-	// 闸门的 Redis 连接池和展示读能占用的份额（设计文档 1d 的 8.18）。池子是受理、落库、回收、查询共用的，
-	// 查询的份额必须小于池子，否则查询仍然能把它占满。
-	poolSize, err := envInt("REDIS_POOL_SIZE", defaultRedisPoolSize)
-	if err != nil {
-		return cfg, err
-	}
-	readGateMax, err := envInt("READ_GATE_MAX_CONCURRENCY", service.DefaultReadGateMaxConcurrency)
-	if err != nil {
-		return cfg, err
-	}
-	if poolSize < 2 || readGateMax < 1 || readGateMax >= poolSize {
-		return cfg, fmt.Errorf("READ_GATE_MAX_CONCURRENCY (%d) must be at least 1 and less than REDIS_POOL_SIZE (%d), "+
-			"otherwise queries can take every stock gate connection and stall order landing", readGateMax, poolSize)
-	}
-	cfg.redisPoolSize, cfg.readGateMaxConcurrency = int(poolSize), int(readGateMax)
-	// 冷库上没有在线写入，上限不超过连接池即可；超过了就不起作用（多出来的查询在连接池上排队）。
-	archiveMax, err := envInt("ARCHIVE_MAX_CONCURRENCY", service.DefaultArchiveMaxConcurrency)
-	if err != nil {
-		return cfg, err
-	}
-	if archiveMax < 1 || archiveMax > archiveMaxOpenConns {
-		return cfg, fmt.Errorf("ARCHIVE_MAX_CONCURRENCY (%d) must be between 1 and the archive db pool size (%d)",
-			archiveMax, archiveMaxOpenConns)
-	}
-	cfg.archiveMaxConcurrency = int(archiveMax)
-	// 只校验下限。上限不在这里拒绝：它和连接池的关系取决于库数和分区数，启动时只做检查和警告
-	// （checkSubmitConcurrency）。1 就是 1d 之前的分区内串行，可以用来对比或回退。
-	concurrency, err := envInt("SUBMIT_CONCURRENCY", defaultSubmitConcurrency)
-	if err != nil {
-		return cfg, err
-	}
-	if concurrency < 1 {
-		return cfg, errors.New("SUBMIT_CONCURRENCY must be at least 1")
-	}
-	cfg.submitConcurrency = int(concurrency)
-	concurrency, err = envInt("PAYMENT_EVENTS_CONCURRENCY", defaultPaymentEventsConcurrency)
-	if err != nil {
-		return cfg, err
-	}
-	if concurrency < 1 {
-		return cfg, errors.New("PAYMENT_EVENTS_CONCURRENCY must be at least 1")
-	}
-	cfg.paymentEventsConcurrency = int(concurrency)
-	concurrency, err = envInt("CLOSE_CONCURRENCY", defaultCloseConcurrency)
-	if err != nil {
-		return cfg, err
-	}
-	if concurrency < 1 {
-		return cfg, errors.New("CLOSE_CONCURRENCY must be at least 1")
-	}
-	cfg.closeConcurrency = int(concurrency)
-	for b := range strings.SplitSeq(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"), ",") {
-		if b = strings.TrimSpace(b); b != "" {
-			cfg.kafkaBrokers = append(cfg.kafkaBrokers, b)
-		}
-	}
-	if len(cfg.kafkaBrokers) == 0 {
-		return cfg, errors.New("KAFKA_BROKERS has no broker addresses")
-	}
-	if cfg.outboxInterval, err = envDuration("OUTBOX_INTERVAL", 100*time.Millisecond); err != nil {
-		return cfg, err
-	}
-	// 没设 WORKER_ID 就从第一个订单库里租一个节点号（ADR-0028）：多副本时每个进程的号不能相同，
-	// 而一个 Deployment 的所有 Pod 环境变量是一样的。设了就固定用它，本机和测试脚本都是这样。
-	if cfg.workerID, err = envInt("WORKER_ID", idgen.Leased); err != nil {
-		return cfg, err
-	}
-	if cfg.workerID != idgen.Leased && (cfg.workerID < 0 || cfg.workerID > idgen.MaxWorkerID) {
-		return cfg, fmt.Errorf("WORKER_ID must be in [0, %d], or unset to lease one", idgen.MaxWorkerID)
-	}
-	// WORKER_LEASE_PER_DB=on：每个订单库各租一个节点号，给哪个库的用户发号就用那个库上的（ADR-0053）。
-	// 默认 off：只从第一个订单库租一个，所有用户共用。**打开之前所有副本必须已经是认得这个开关的版本**
-	// （那个版本只从第一个库的 0 到 15 号里租）：更早的版本会租 0 到 63 的任何一个，可能和别的库租出去的号相同。
-	switch v := os.Getenv("WORKER_LEASE_PER_DB"); v {
-	case "", "off":
-	case "on":
-		cfg.workerLeasePerDB = true
-	default:
-		return cfg, fmt.Errorf("WORKER_LEASE_PER_DB must be on or off, got %q", v)
+	// 闸门的 Redis 连接池也一样（设计文档 1d 的 8.18）：池子是受理、落库、回收、查询共用的，查询的份额必须小于池子。
+	if cfg.readGateMaxConcurrency >= cfg.redisPoolSize {
+		return fmt.Errorf("READ_GATE_MAX_CONCURRENCY (%d) must be less than REDIS_POOL_SIZE (%d), "+
+			"otherwise queries can take every stock gate connection and stall order landing", cfg.readGateMaxConcurrency, cfg.redisPoolSize)
 	}
 	if cfg.workerLeasePerDB && cfg.workerID != idgen.Leased {
-		return cfg, errors.New("WORKER_LEASE_PER_DB=on needs WORKER_ID unset: a fixed worker id cannot be per database")
+		return errors.New("WORKER_LEASE_PER_DB=on needs WORKER_ID unset: a fixed worker id cannot be per database")
 	}
-	if n := len(cfg.mysqlDSNs); n*workerIDsPerDB > idgen.MaxWorkerID+1 {
-		return cfg, fmt.Errorf("%d order databases need %d worker ids, have %d", n, n*workerIDsPerDB, idgen.MaxWorkerID+1)
-	}
-	if cfg.paymentTimeout, err = envDuration("PAYMENT_TIMEOUT", service.DefaultPaymentTimeout); err != nil {
-		return cfg, err
-	}
-	if cfg.sweeper.Interval, err = envDuration("SWEEP_INTERVAL", service.DefaultSweepInterval); err != nil {
-		return cfg, err
-	}
-	batch, err := envInt("SWEEP_BATCH_SIZE", service.DefaultSweepBatchSize)
-	if err != nil {
-		return cfg, err
-	}
-	if batch <= 0 {
-		return cfg, errors.New("SWEEP_BATCH_SIZE must be positive")
-	}
-	cfg.sweeper.BatchSize = int(batch)
-	if cfg.sweeper.CreateTimeout, err = envDuration("CREATE_TIMEOUT", service.DefaultCreateTimeout); err != nil {
-		return cfg, err
+	if dbs*workerIDsPerDB > idgen.MaxWorkerID+1 {
+		return fmt.Errorf("%d order databases need %d worker ids, have %d", dbs, dbs*workerIDsPerDB, idgen.MaxWorkerID+1)
 	}
 	// 创建时限必须给落库时的一次推进（处理一条消息的时限内含 Reserve）留出余地，
 	// 否则后台任务会和正常落库抢着处理。
 	if cfg.sweeper.CreateTimeout <= service.DefaultEventTimeout {
-		return cfg, fmt.Errorf("CREATE_TIMEOUT must be longer than %s", service.DefaultEventTimeout)
-	}
-	if cfg.idempotencyTTL, err = envDuration("IDEMPOTENCY_TTL", service.DefaultIdempotencyTTL); err != nil {
-		return cfg, err
+		return fmt.Errorf("CREATE_TIMEOUT must be longer than %s", service.DefaultEventTimeout)
 	}
 	// 幂等键在闸门里至少要留到订单的支付时限（ADR-0033）。比它短的话，订单还等着支付时重放同一个请求，
 	// 用户拿到的是一个新订单号，随后这个订单在落库时被丢弃、查不到，而原订单其实还能支付。
 	// 账不会错（订单库的唯一键挡着），错的是用户看到的东西，所以在启动时拒绝。
 	if cfg.idempotencyTTL < cfg.paymentTimeout {
-		return cfg, fmt.Errorf("IDEMPOTENCY_TTL (%s) must not be shorter than PAYMENT_TIMEOUT (%s)",
-			cfg.idempotencyTTL, cfg.paymentTimeout)
-	}
-	if cfg.reaper.Grace, err = envDuration("HOLD_REAP_GRACE", service.DefaultReapGrace); err != nil {
-		return cfg, err
-	}
-	if cfg.reaper.Interval, err = envDuration("HOLD_REAP_INTERVAL", service.DefaultReapInterval); err != nil {
-		return cfg, err
-	}
-	// 受理端的背压，理由见 stockgate.BacklogLimit。0 表示关闭对应的一条。
-	queue, err := envInt("ADMIT_MAX_QUEUE", defaultAdmitMaxQueue)
-	if err != nil {
-		return cfg, err
-	}
-	if queue < 0 {
-		return cfg, errors.New("ADMIT_MAX_QUEUE must not be negative")
-	}
-	cfg.backlog.MaxQueue = queue
-	// 排队时长默认取回收宽限期的一半：落库停住之后，受理在半个宽限期内停下。
-	if cfg.backlog.MaxWait, err = envDurationOrZero("ADMIT_MAX_WAIT", cfg.reaper.Grace/2); err != nil {
-		return cfg, err
+		return fmt.Errorf("IDEMPOTENCY_TTL (%s) must not be shorter than PAYMENT_TIMEOUT (%s)", cfg.idempotencyTTL, cfg.paymentTimeout)
 	}
 	if cfg.backlog.MaxWait >= cfg.reaper.Grace {
-		return cfg, fmt.Errorf("ADMIT_MAX_WAIT (%s) must be shorter than HOLD_REAP_GRACE (%s), "+
+		return fmt.Errorf("ADMIT_MAX_WAIT (%s) must be shorter than HOLD_REAP_GRACE (%s), "+
 			"otherwise accepted orders can be reaped while still queued", cfg.backlog.MaxWait, cfg.reaper.Grace)
-	}
-	stale, err := envInt("ADMIT_MAX_STALE", defaultAdmitMaxStale)
-	if err != nil {
-		return cfg, err
-	}
-	if stale < 0 {
-		return cfg, errors.New("ADMIT_MAX_STALE must not be negative")
-	}
-	cfg.backlog.MaxStale = stale
-	// 每条落库队列的索引里比这更老的条目当成残留丢掉（stockgate.BacklogLimit.IndexHorizon）。
-	// 落库跟不上时占用会留过宽限期（ADR-0082），所以取 service.DefaultBacklogIndexHorizon（那里写了为什么）；
-	// 下限是“两倍宽限期加回收任务的一个间隔”，宽限期配得特别长时跟着它走，还在排队的不会被漏数。
-	cfg.backlog.IndexHorizon = max(service.DefaultBacklogIndexHorizon, 2*cfg.reaper.Grace+cfg.reaper.Interval)
-	// 闸门内存的水位（ADR-0034）：已用内存占 maxmemory 的百分比到这个数就停止受理，0 表示不检查。
-	// 闸门没有设 maxmemory（本机）时这项检查不起作用。
-	percent, err := envInt("GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent)
-	if err != nil {
-		return cfg, err
-	}
-	if percent < 0 || percent > 99 {
-		return cfg, fmt.Errorf("GATE_MEMORY_WATERMARK_PERCENT must be between 0 and 99, got %d", percent)
-	}
-	cfg.gateMemoryPercent = int(percent)
-	if cfg.gateMemoryInterval, err = envDuration("GATE_MEMORY_INTERVAL", service.DefaultGateMemoryInterval); err != nil {
-		return cfg, err
-	}
-	if cfg.readPinTTL, err = envDuration("ORDER_READ_PIN_TTL", service.DefaultReadPinTTL); err != nil {
-		return cfg, err
-	}
-	if cfg.readGTIDTTL, err = envDuration("ORDER_READ_GTID_TTL", service.DefaultReadGTIDTTL); err != nil {
-		return cfg, err
-	}
-	if cfg.readGTIDWait, err = envDuration("ORDER_READ_GTID_WAIT", service.DefaultReadGTIDWait); err != nil {
-		return cfg, err
-	}
-	if cfg.readMaxLag, err = envDuration("ORDER_READ_MAX_LAG", service.DefaultReplicaMaxLag); err != nil {
-		return cfg, err
 	}
 	// window 模式靠 pin 的时长假设从库的延迟：pin 到期之后的读交给从库。探测允许的延迟不小于 pin 的时长时，
 	// 一个被判为健康的从库仍可能还没复制到 pin 已经到期的写入，读到自己刚写的数据的旧版本（设计文档 1d 的 6.7）。
 	// 要把探测的间隔也算进去：延迟在两次探测之间还会继续涨，被发现时最坏已经是“最大延迟 + 一个探测间隔”。
 	if worst := cfg.readMaxLag + service.DefaultReplicaProbeInterval; cfg.readMode == service.ReadWindow && worst >= cfg.readPinTTL {
-		return cfg, fmt.Errorf("ORDER_READ_MAX_LAG (%s) plus the probe interval (%s) must be shorter than ORDER_READ_PIN_TTL (%s) "+
+		return fmt.Errorf("ORDER_READ_MAX_LAG (%s) plus the probe interval (%s) must be shorter than ORDER_READ_PIN_TTL (%s) "+
 			"in window read mode, otherwise reads after the pin expires can miss the caller's own writes",
 			cfg.readMaxLag, service.DefaultReplicaProbeInterval, cfg.readPinTTL)
 	}
-	cfg.cacheRedisAddr = cmp.Or(os.Getenv("CACHE_REDIS_ADDR"), cfg.redisAddr)
-	if cfg.orderCacheTTL, err = envDurationOrZero("ORDER_CACHE_TTL", service.DefaultOrderCacheTTL); err != nil {
-		return cfg, err
-	}
-	if cfg.orderCacheNullTTL, err = envDuration("ORDER_CACHE_NULL_TTL", service.DefaultOrderCacheNullTTL); err != nil {
-		return cfg, err
-	}
-	if cfg.drainDelay, err = app.DrainDelayFromEnv(); err != nil {
-		return cfg, err
-	}
-	return cfg, nil
+	return nil
 }
 
 // checkSubmitConcurrency 比较每个订单库上落库的在途上限和它的连接池，前者更大时打一条 WARN（设计文档 1d 的 2.7）。
@@ -612,41 +492,6 @@ func checkSubmitConcurrency(logger *slog.Logger, cfg config, partitions int32) {
 	}
 	logger.Info("submit consumer concurrency", "max_in_flight_per_db", inFlight, "submit_concurrency", cfg.submitConcurrency,
 		"partitions", partitions, "dbs", dbs, "mysql_max_open_conns", cfg.mysqlMaxOpenConns)
-}
-
-func envInt(key string, def int64) (int64, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", key, err)
-	}
-	return n, nil
-}
-
-func envDuration(key string, def time.Duration) (time.Duration, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", key, err)
-	}
-	if d <= 0 {
-		return 0, fmt.Errorf("%s must be positive", key)
-	}
-	return d, nil
-}
-
-// envDurationOrZero 与 envDuration 相同，但允许显式设为 0（表示关闭某个功能）。
-func envDurationOrZero(key string, def time.Duration) (time.Duration, error) {
-	if os.Getenv(key) == "0" {
-		return 0, nil
-	}
-	return envDuration(key, def)
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
@@ -834,38 +679,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 启动阶段连 Kafka（探活、建 topic、检查死信 topic）的总时限。这些 ctx 只在构造时使用。
 	kctx, kcancel := context.WithTimeout(ctx, kafkaStartTimeout)
 	defer kcancel()
-	partitions := map[string]int32{closeTopic: eventx.CloseDelayPartitions}
-	if err := ensureTopics(kctx, kcfg, partitions, ordersTopic, paymentsTopic, submitTopic, closeTopic); err != nil {
-		return err
-	}
-	// 受理端的背压按落库的分区分队列（ADR-0036），要知道 order.submit 实际有几个分区。读集群上的，不用建 topic 时的常数：
-	// 已经存在的 topic 分区数可能被改过。只在启动时读一次：之后再加分区，各队列会数得不准（不影响订单本身），
-	// 而加了分区 ADMIT_MAX_QUEUE 本来就要重算、重新部署。
-	submitPartitions, err := topicPartitions(kctx, kcfg, submitTopic)
+	submitPartitions, closePartitions, paymentPartitions, err := declareTopics(kctx, kcfg, ordersTopic, paymentsTopic, submitTopic, closeTopic)
 	if err != nil {
 		return err
 	}
-	// 同一个数还决定 order.submit 的分区（ADR-0044）：它不是订单库个数的整数倍时 service.New 拒绝启动。
-	logger.InfoContext(ctx, "order.submit is partitioned by order db; admission backlog is counted per partition",
-		"topic", submitTopic, "partitions", submitPartitions,
-		"max_queue_per_partition", cfg.backlog.MaxQueue, "max_stale_per_partition", cfg.backlog.MaxStale)
-
-	// 另外两个写订单库的消费者也按库分区（ADR-0044 的“2026-11-30”一节）。延迟关单的消息是 order 自己发的，
+	// 三个写订单库的消费者都按订单库分区（ADR-0044）。order.submit 和延迟关单的消息是 order 自己发的，
 	// 分区数交给 service.New 核对；支付结果是 payment 按订单号算的分区，它不知道有几个订单库，
-	// “分区数是库数的整数倍”只有这里能核对。两处不满足都拒绝启动，理由和 order.submit 一样：配置错了隔离就悄悄没了。
-	closePartitions, err := topicPartitions(kctx, kcfg, closeTopic)
-	if err != nil {
-		return err
-	}
-	paymentPartitions, err := topicPartitions(kctx, kcfg, paymentsTopic)
-	if err != nil {
-		return err
-	}
+	// “分区数是库数的整数倍”只有这里能核对。不满足都拒绝启动：配置错了隔离就悄悄没了。
 	if err := router.CheckPartitions(int(paymentPartitions)); err != nil {
 		return fmt.Errorf("topic %s: %w", paymentsTopic, err)
 	}
-	logger.InfoContext(ctx, "order.close.delay and payment.events are partitioned by order db",
-		"close_delay_partitions", closePartitions, "payment_events_partitions", paymentPartitions)
+	// 受理端的背压按落库的分区分队列（ADR-0036），所以 order.submit 的分区数还决定每条队列的上限。
+	logger.InfoContext(ctx, "topics are partitioned by order db; admission backlog is counted per order.submit partition",
+		"submit_partitions", submitPartitions, "close_delay_partitions", closePartitions, "payment_events_partitions", paymentPartitions,
+		"max_queue_per_partition", cfg.backlog.MaxQueue, "max_stale_per_partition", cfg.backlog.MaxStale)
 
 	producer, err := kafkax.NewProducer(kctx, kcfg)
 	if err != nil {
@@ -974,14 +801,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Group:  eventx.Group(cfg.kafkaPrefix, eventx.GroupOrderPaymentEvents),
 		Topics: []string{paymentsTopic},
 		Logger: logger,
-		// 分区内按订单号并发，见 defaultPaymentEventsConcurrency。1 就是原来的分区内串行。
+		// 分区内按订单号并发，见 defaultPaymentEventsConcurrency。
 		Concurrency: cfg.paymentEventsConcurrency,
-		// 支付结果不能因为订单库抖了一下就进死信：钱已经收了，这条消息是订单变成已支付的唯一途径，
-		// 没有任何任务会重发它（设计文档 1b 的 5.4：长期 notified = 0 的支付单没有人扫）。
-		// 默认的 5 次重试合计只有约 1.5 秒，订单库的一次主从切换、扩容时被搬的 slot 的不可用窗口
-		// （ADR-0015，表被改名期间读写报“表不存在”）都比它长。所以普通错误无限重试，分区停在这里等库恢复；
-		// 业务上的异常由 handler 给出明确的处置，消息本身有问题的由 handler 标成 Permanent 直接进死信，
-		// 都不会走到这里的重试。代价是一条始终失败的消息会一直挡住它所在的分区，要靠积压告警发现（阶段 3）。
+		// 普通错误不设重试上限，分区停住等订单库恢复（ADR-0021）。支付结果尤其不能因为订单库抖了一下就进死信：
+		// 钱已经收了，这条消息是订单变成已支付的唯一途径，没有任何任务会重发它（设计文档 1b 的 5.4）。
+		// 业务上的异常由 handler 给出明确的处置，消息本身有问题的由 handler 标成 Permanent 直接进死信。
 		MaxAttempts: math.MaxInt,
 	}, svc.PaymentEventsHandler(service.DefaultEventTimeout))
 	if err != nil {
@@ -995,7 +819,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 由它的行锁保护（1a 起有并发测试），不在这个消费者里。同一个用户的不同订单共用的只有
 	// (user_id, idempotency_key) 唯一键，由数据库保证。
 	// 代价是重启和再平衡后重复投递变成常态（提交的是连续完成的前缀），handler 本来就按至少一次设计。
-	// 支付结果的消费者也按 key 并发（defaultPaymentEventsConcurrency）；延迟关单的在队首到期之后也按 key 并发（defaultCloseConcurrency）。
 	checkSubmitConcurrency(logger, cfg, submitPartitions)
 	submitConsumer, err := kafkax.NewConsumer(kctx, kafkax.ConsumerConfig{
 		Config:      kcfg,
@@ -1003,17 +826,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Topics:      []string{submitTopic},
 		Logger:      logger,
 		Concurrency: cfg.submitConcurrency,
-		// 普通错误不设重试上限，分区停在这条消息上等依赖恢复（设计文档 1d 的 6.2、6.5，ADR-0021）。
-		// handler 返回普通错误只有一种含义：依赖不可用（闸门认领不了、订单库写不进去、库存服务调不通）。
-		// 这时每条消息都会失败，把一条挪进死信没有用，后面的照样失败；全部挪进去之后，一次会自己恢复的
-		// 故障就变成了要人逐条处理的数据问题：闸门不可用超过重试的总时长，已受理的订单认领不了、进了死信，
-		// Redis 恢复后占用被回收，用户拿到过 202 的订单凭空消失（原来是 10 次、约 26 秒）。
-		// 消息本身有问题的由 handler 标成 Permanent，仍然直接进死信。
+		// 普通错误不设重试上限，分区停在这条消息上等依赖恢复（ADR-0021，设计文档 1d 的 6.2、6.5）。
+		// handler 返回普通错误只表示依赖不可用（闸门认领不了、订单库写不进去、库存服务调不通），这时每条消息都会失败，
+		// 挪进死信只是把一次会自己恢复的故障变成要人逐条处理的数据问题：已受理的订单进了死信，占用被回收，
+		// 用户拿到过 202 的订单凭空消失。消息本身有问题的由 handler 标成 Permanent，仍然直接进死信。
 		// 不设上限不等于永远重试，每条消息都有自己的终点：
 		//   - 闸门恢复后认领成功，继续落库；已经过了支付时限的直接置为失败。
 		//   - 订单行写进去之后一直预占不了的，sweeper 在创建超时后把它置为失败，下一次重试看到终态就结束。
 		//   - 占用被回收或归还了的，下一次重试认领不到，丢弃。
-		// 代价：一条 handler 没识别出来的坏消息会一直挡住它的分区，要靠消费积压的告警发现（阶段 3）。
+		// 代价：一条 handler 没识别出来的坏消息会一直挡住它的分区，要靠消费积压的告警发现。
 		MaxAttempts: math.MaxInt,
 	}, svc.SubmitHandler(service.DefaultEventTimeout))
 	if err != nil {
@@ -1026,9 +847,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Logger:      logger,
 		Concurrency: cfg.closeConcurrency,
 		// 和落库、支付结果的消费者一样不设重试上限（ADR-0021）：订单库连不上是普通错误，留在分区里等库回来，
-		// 死信只收标成 Permanent 的。原来这里是 10 次（为“到期提醒到了、按本机时钟还没过期”的时钟偏差留的，
-		// 约 20 秒，再长交给 sweeper）；2026-12-01 一个节点失联时订单库 0 不在了几分钟，13 条关单消息因此进了死信。
-		// 没有上限之后，时钟偏差那种情形是在分区里多等几轮（退避到 RetryMax），等本机时钟过了订单的到期时刻就关掉。
+		// 死信只收标成 Permanent 的。“到期提醒到了、按本机时钟还没过期”的时钟偏差也是在分区里多等几轮
+		// （退避到 RetryMax），等本机时钟过了订单的到期时刻就关掉。
 		// 关单的消息按订单库分区（closePartition），一个库不在只挡住它自己的分区。
 		MaxAttempts: math.MaxInt,
 	}, svc.CloseDueHandler(service.DefaultEventTimeout))
@@ -1156,38 +976,34 @@ func releaseLeaders(ctx context.Context, logger *slog.Logger, leaders map[string
 	}
 }
 
-// ensureTopics 创建本服务发布和消费的 topic 及其死信 topic。
-// broker 关闭了自动建 topic，消费者要求死信 topic 已存在。
-// partitions 里有的 topic 用那里的分区数，其余的（包括所有死信 topic）用 eventx.Partitions。
-// topicPartitions 返回 topic 在集群上现有的分区数。
-func topicPartitions(ctx context.Context, kcfg kafkax.Config, topic string) (int32, error) {
+// declareTopics 创建本服务发布和消费的 topic 及其死信 topic（broker 关闭了自动建 topic，消费者要求死信 topic 已存在），
+// 并返回三个按订单库分区的 topic 在集群上现有的分区数。
+//
+// 分区数读集群上的，不用建 topic 时的常数：已经存在的 topic 分区数可能被改过。只在启动时读一次：
+// 之后再加分区，受理的各条队列会数得不准（不影响订单本身），而加了分区 ADMIT_MAX_QUEUE 本来就要重算、重新部署。
+func declareTopics(ctx context.Context, kcfg kafkax.Config, ordersTopic, paymentsTopic, submitTopic, closeTopic string) (
+	submit, closeDelay, payments int32, err error,
+) {
 	client, err := kafkax.NewClient(ctx, kcfg)
 	if err != nil {
-		return 0, err
+		return 0, 0, 0, err
 	}
 	defer client.Close()
-	return kafkax.TopicPartitions(ctx, client, topic)
-}
-
-func ensureTopics(ctx context.Context, kcfg kafkax.Config, partitions map[string]int32, topics ...string) error {
-	client, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return err
+	spec := func(name string, partitions int32) kafkax.TopicSpec {
+		return kafkax.TopicSpec{Name: name, Partitions: partitions, DLQPartitions: eventx.Partitions}
 	}
-	defer client.Close()
-	specs := make([]kafkax.TopicSpec, 0, 2*len(topics))
-	for _, t := range topics {
-		n, ok := partitions[t]
-		if !ok {
-			n = eventx.Partitions
-		}
-		specs = append(specs,
-			kafkax.TopicSpec{Name: t, Partitions: n},
-			kafkax.TopicSpec{Name: t + eventx.DLQSuffix, Partitions: eventx.Partitions},
-		)
+	if err := kafkax.EnsureTopics(ctx, client,
+		spec(ordersTopic, eventx.Partitions), spec(paymentsTopic, eventx.Partitions),
+		spec(submitTopic, eventx.Partitions), spec(closeTopic, eventx.CloseDelayPartitions),
+	); err != nil {
+		return 0, 0, 0, fmt.Errorf("ensure topics: %w", err)
 	}
-	if err := kafkax.EnsureTopics(ctx, client, specs...); err != nil {
-		return fmt.Errorf("ensure topics: %w", err)
+	if submit, err = kafkax.TopicPartitions(ctx, client, submitTopic); err != nil {
+		return 0, 0, 0, err
 	}
-	return nil
+	if closeDelay, err = kafkax.TopicPartitions(ctx, client, closeTopic); err != nil {
+		return 0, 0, 0, err
+	}
+	payments, err = kafkax.TopicPartitions(ctx, client, paymentsTopic)
+	return submit, closeDelay, payments, err
 }

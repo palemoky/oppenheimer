@@ -2,14 +2,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,6 +17,7 @@ import (
 	paymentv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/payment/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
@@ -68,7 +66,7 @@ const (
 
 // defaultOrderEventsConcurrency 是 ORDER_EVENTS_CONCURRENCY 的默认值：order.events 的消费者在一个分区内同时处理的消息数。
 //
-// 原来是分区内串行：每秒约 150 条就到顶（大部分事件和支付无关、直接跳过，要写库的是订单对支付结果的答复，
+// 分区内串行不够：每秒约 150 条就到顶（大部分事件和支付无关、直接跳过，要写库的是订单对支付结果的答复，
 // 一条一次提交），3b 的阶梯到 195 单/秒时积压近 1 万条，后果是该退的款退得晚、已答复的标记打得晚。
 //
 // 可以按 key 并发的依据：消息的 key 是订单号，一个订单只有一笔支付单，同一笔支付的答复仍然按到达的顺序处理
@@ -106,73 +104,38 @@ func main() {
 }
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr:  cmp.Or(os.Getenv("HTTP_ADDR"), ":8083"),
-		grpcAddr:  cmp.Or(os.Getenv("GRPC_ADDR"), ":9083"),
-		mysqlDSN:  cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/payment_db"),
-		orderAddr: cmp.Or(os.Getenv("ORDER_ADDR"), "127.0.0.1:9081"),
-		kafkaBrokers: strings.FieldsFunc(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"),
-			func(r rune) bool { return r == ',' || r == ' ' }),
-		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
-		redisAddr:   cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix: os.Getenv("REDIS_PREFIX"),
+		httpAddr: env.String("HTTP_ADDR", ":8083"),
+		grpcAddr: env.String("GRPC_ADDR", ":9083"),
+		mysqlDSN: env.String("MYSQL_DSN", "root:oppenheimer@tcp(127.0.0.1:3306)/payment_db"),
+		// 没设 WORKER_ID 就从 payment 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
+		workerID:       env.Int64("WORKER_ID", idgen.Leased, envx.Between(0, idgen.MaxWorkerID)),
+		orderAddr:      env.String("ORDER_ADDR", "127.0.0.1:9081"),
+		kafkaBrokers:   env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:    env.String("KAFKA_PREFIX", ""),
+		redisAddr:      env.String("REDIS_ADDR", "127.0.0.1:6379"),
+		redisPrefix:    env.String("REDIS_PREFIX", ""),
+		outboxInterval: env.Duration("OUTBOX_INTERVAL", 100*time.Millisecond),
+		// 以下四项设计文档的配置表没有列出，留空即用 processor 的默认值；端到端测试可借此缩短等待。
+		processor: processor.Config{
+			Interval:    env.Duration("PROCESSOR_INTERVAL", 0),
+			ResultDelay: env.Duration("PAYMENT_SIMULATED_DELAY", 0),
+			BatchSize:   env.Int("PROCESSOR_BATCH_SIZE", 0, envx.Min(1)),
+			Concurrency: env.Int("PROCESSOR_CONCURRENCY", 0, envx.Min(1)),
+		},
+		orderEventsConcurrency: env.Int("ORDER_EVENTS_CONCURRENCY", defaultOrderEventsConcurrency, envx.Min(1)),
 	}
-
-	var err error
-	// 没设 WORKER_ID 就从 payment 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
-	cfg.workerID = idgen.Leased
-	if v := os.Getenv("WORKER_ID"); v != "" {
-		if cfg.workerID, err = strconv.ParseInt(v, 10, 64); err != nil {
-			return config{}, fmt.Errorf("parse WORKER_ID: %w", err)
-		}
-		if cfg.workerID < 0 || cfg.workerID > idgen.MaxWorkerID {
-			return config{}, fmt.Errorf("WORKER_ID must be in [0, %d], or unset to lease one", idgen.MaxWorkerID)
-		}
-	}
-	if cfg.outboxInterval, err = durationEnv("OUTBOX_INTERVAL"); err != nil {
+	if err := env.Err(); err != nil {
 		return config{}, err
 	}
-	cfg.outboxInterval = cmp.Or(cfg.outboxInterval, 100*time.Millisecond)
 	cfg.processor.TopicPrefix = cfg.kafkaPrefix
-	// 以下四项设计文档的配置表没有列出，留空即用 processor 的默认值；端到端测试可借此缩短等待。
-	if cfg.processor.Interval, err = durationEnv("PROCESSOR_INTERVAL"); err != nil {
+	d, err := app.DrainDelayFromEnv()
+	if err != nil {
 		return config{}, err
 	}
-	if cfg.processor.ResultDelay, err = durationEnv("PAYMENT_SIMULATED_DELAY"); err != nil {
-		return config{}, err
-	}
-	if v := os.Getenv("PROCESSOR_BATCH_SIZE"); v != "" {
-		if cfg.processor.BatchSize, err = strconv.Atoi(v); err != nil || cfg.processor.BatchSize <= 0 {
-			return config{}, fmt.Errorf("invalid PROCESSOR_BATCH_SIZE %q", v)
-		}
-	}
-	if v := os.Getenv("PROCESSOR_CONCURRENCY"); v != "" {
-		if cfg.processor.Concurrency, err = strconv.Atoi(v); err != nil || cfg.processor.Concurrency <= 0 {
-			return config{}, fmt.Errorf("invalid PROCESSOR_CONCURRENCY %q", v)
-		}
-	}
-	cfg.orderEventsConcurrency = defaultOrderEventsConcurrency
-	if v := os.Getenv("ORDER_EVENTS_CONCURRENCY"); v != "" {
-		if cfg.orderEventsConcurrency, err = strconv.Atoi(v); err != nil || cfg.orderEventsConcurrency <= 0 {
-			return config{}, fmt.Errorf("invalid ORDER_EVENTS_CONCURRENCY %q", v)
-		}
-	}
-	if cfg.drainDelay, err = app.DrainDelayFromEnv(); err != nil {
-		return config{}, err
-	}
+	cfg.drainDelay = d
 	return cfg, nil
-}
-
-func durationEnv(name string) (time.Duration, error) {
-	v := os.Getenv(name)
-	if v == "" {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("invalid %s %q", name, v)
-	}
-	return d, nil
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
@@ -254,7 +217,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	startCtx, cancelStart := context.WithTimeout(ctx, kafkaStartTimeout)
 	defer cancelStart()
 	kafkaCfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
-	if err := ensureTopics(startCtx, kafkaCfg, cfg.kafkaPrefix); err != nil {
+	paymentsTopic := eventx.Topic(cfg.kafkaPrefix, eventx.PaymentEvents)
+	orderTopic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
+	paymentPartitions, err := declareTopics(startCtx, kafkaCfg, paymentsTopic, orderTopic)
+	if err != nil {
 		return err
 	}
 	producer, err := kafkax.NewProducer(startCtx, kafkaCfg)
@@ -263,12 +229,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer producer.Close()
 	// 支付结果按订单所在的库分区（ADR-0044 的“2026-11-30”一节），见 paymentEventsPartitioner。
-	// 分区数读集群上的，不用建 topic 时的常数：已经存在的 topic 可能被加过分区。只在启动时读一次。
-	paymentsTopic := eventx.Topic(cfg.kafkaPrefix, eventx.PaymentEvents)
-	paymentPartitions, err := topicPartitions(startCtx, kafkaCfg, paymentsTopic)
-	if err != nil {
-		return err
-	}
 	logger.InfoContext(ctx, "payment.events is partitioned by order db", "topic", paymentsTopic, "partitions", paymentPartitions)
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
 		Name:      serviceName,
@@ -295,7 +255,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	orderEvents, err := kafkax.NewConsumer(startCtx, kafkax.ConsumerConfig{
 		Config: kafkaCfg,
 		Group:  eventx.Group(cfg.kafkaPrefix, eventx.GroupPaymentOrderEvents),
-		Topics: []string{eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)},
+		Topics: []string{orderTopic},
 		Logger: logger,
 		// 分区内按订单号并发，见 defaultOrderEventsConcurrency。1 就是原来的分区内串行。
 		Concurrency: cfg.orderEventsConcurrency,
@@ -386,33 +346,21 @@ func paymentEventsPartitioner(topic string, partitions int32) func(string, []byt
 	}
 }
 
-func topicPartitions(ctx context.Context, kafkaCfg kafkax.Config, topic string) (int32, error) {
+// declareTopics 创建本服务发布和消费的 topic 及其死信 topic，返回支付结果的 topic 现在的分区数。
+// broker 关闭了自动建 topic，消费者订阅前死信 topic 必须已存在。
+//
+// 分区数读集群上的，不用建 topic 时的常数：已经存在的 topic 可能被加过分区。只在启动时读一次。
+func declareTopics(ctx context.Context, kafkaCfg kafkax.Config, paymentsTopic, orderTopic string) (int32, error) {
 	client, err := kafkax.NewClient(ctx, kafkaCfg)
 	if err != nil {
 		return 0, fmt.Errorf("connect kafka: %w", err)
 	}
 	defer client.Close()
-	return kafkax.TopicPartitions(ctx, client, topic)
-}
-
-// ensureTopics 创建本服务发布和消费的 topic 及其死信 topic。
-// broker 关闭了自动建 topic，消费者订阅前死信 topic 必须已存在。
-func ensureTopics(ctx context.Context, kafkaCfg kafkax.Config, prefix string) error {
-	client, err := kafkax.NewClient(ctx, kafkaCfg)
-	if err != nil {
-		return fmt.Errorf("connect kafka: %w", err)
+	if err := kafkax.EnsureTopics(ctx, client,
+		kafkax.TopicSpec{Name: paymentsTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: orderTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
+	); err != nil {
+		return 0, fmt.Errorf("ensure kafka topics: %w", err)
 	}
-	defer client.Close()
-
-	var specs []kafkax.TopicSpec
-	for _, name := range []string{eventx.PaymentEvents, eventx.OrderEvents} {
-		topic := eventx.Topic(prefix, name)
-		specs = append(specs,
-			kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
-			kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions})
-	}
-	if err := kafkax.EnsureTopics(ctx, client, specs...); err != nil {
-		return fmt.Errorf("ensure kafka topics: %w", err)
-	}
-	return nil
+	return kafkax.TopicPartitions(ctx, client, paymentsTopic)
 }

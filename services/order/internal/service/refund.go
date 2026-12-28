@@ -177,28 +177,24 @@ func (s *Service) RequestRefund(ctx context.Context, req *orderv1.RequestRefundR
 		return nil, s.internal(ctx, "generate refund id", err, "order_id", orderID)
 	}
 
-	var (
-		refund  *store.Refund
-		created bool
-	)
 	now := s.now()
 	// 幂等键的唯一键冲突也重试：同一个幂等键的两个请求针对两笔不同的订单时，各锁各的订单行、互不排队，
 	// 后插入的那个撞上唯一键；重做时它读得到先提交的那一张，按“幂等键复用”作答。
-	err = s.inTx(ctx, paymentTxRetry, orderID, func(tx *store.Tx) error {
-		refund, created = nil, false
+	// 结果是退款单：新建的那一张，或者同一个幂等键以前建的那一张（退款单号不是这次生成的）。
+	refund, err := s.inTxValue(ctx, paymentTxRetry, orderID, func(tx *store.Tx) (*store.Refund, error) {
 		o, err := tx.LockOrder(ctx, orderID)
 		if errors.Is(err, store.ErrNotFound) {
-			return errRefundOrderMissing
+			return nil, errRefundOrderMissing
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if o.UserID != userID {
 			// 和 GetOrder 一样：不属于这个用户的订单等同于不存在。
-			return &refundRefusal{err: orderNotFound(orderID)}
+			return nil, &refundRefusal{err: orderNotFound(orderID)}
 		}
 		if o.Items, err = tx.Items(ctx, orderID); err != nil {
-			return err
+			return nil, err
 		}
 
 		// 先看幂等键：重放要在订单状态和时限的检查之前认出来，否则时限过了之后重试会拿不到原来那一张。
@@ -206,31 +202,30 @@ func (s *Service) RequestRefund(ctx context.Context, req *orderv1.RequestRefundR
 		switch {
 		case err == nil:
 			if !bytes.Equal(prev.RequestHash, hash) {
-				return refuse(codes.AlreadyExists, errx.ReasonIdempotencyKeyReused,
+				return nil, refuse(codes.AlreadyExists, errx.ReasonIdempotencyKeyReused,
 					"idempotency key was used for a different refund request")
 			}
-			refund = prev
-			return nil
+			return prev, nil
 		case !errors.Is(err, store.ErrNotFound):
-			return err
+			return nil, err
 		}
 
 		if o.Status != orderv1.OrderStatus_ORDER_STATUS_PAID {
-			return refuse(codes.FailedPrecondition, errx.ReasonOrderNotRefundable, "order %d is %s", orderID, o.Status)
+			return nil, refuse(codes.FailedPrecondition, errx.ReasonOrderNotRefundable, "order %d is %s", orderID, o.Status)
 		}
 		if !now.Before(o.PaidAt.Add(RefundWindow)) {
-			return refuse(codes.FailedPrecondition, errx.ReasonRefundWindowClosed,
+			return nil, refuse(codes.FailedPrecondition, errx.ReasonRefundWindowClosed,
 				"order %d was paid more than %s ago", orderID, RefundWindow)
 		}
 		usage, err := tx.RefundUsage(ctx, orderID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// fn 可能重做：每次从请求重新拷一份，不在上一次的结果上累加。
 		want := append([]store.RefundItem(nil), items...)
 		total, err := priceRefund(o, usage, want)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		r := &store.Refund{
 			RefundID: refundID, OrderID: orderID, UserID: userID, PaymentID: o.PaymentID,
@@ -238,7 +233,7 @@ func (s *Service) RequestRefund(ctx context.Context, req *orderv1.RequestRefundR
 			IdempotencyKey: req.GetIdempotencyKey(), RequestHash: hash, CreatedAt: now, Items: want,
 		}
 		if err := tx.InsertRefund(ctx, r, now); err != nil {
-			return err
+			return nil, err
 		}
 		// 这条事件是给支付服务的，不带券号：券服务只处理带券号的事件，退钱之前它没有事可做。
 		ev := newEvent(store.OrderRef{OrderID: orderID, UserID: userID}, now)
@@ -247,11 +242,7 @@ func (s *Service) RequestRefund(ctx context.Context, req *orderv1.RequestRefundR
 			PaymentId: o.PaymentID,
 			Amount:    &commonv1.Money{Amount: total, Currency: o.Currency},
 		}}
-		if err := s.addEvents(ctx, tx, ev); err != nil {
-			return err
-		}
-		refund, created = r, true
-		return nil
+		return r, s.addEvents(ctx, tx, ev)
 	})
 	var refusal *refundRefusal
 	switch {
@@ -262,7 +253,7 @@ func (s *Service) RequestRefund(ctx context.Context, req *orderv1.RequestRefundR
 	case err != nil:
 		return nil, s.internal(ctx, "request refund", err, "order_id", orderID)
 	}
-	if created {
+	if refund.RefundID == refundID { // 这次新建的，不是重放
 		s.afterCommit(ctx, orderID)
 		refundsCounter.Add(ctx, 1, refundRequested)
 	}
@@ -342,83 +333,73 @@ func (s *Service) handleRefundCompleted(ctx context.Context, ev *eventv1.Payment
 		return fmt.Errorf("%w: refund completion without order_id or refund_id", ErrInvalidEvent)
 	}
 	otelx.SetOrder(ctx, ev.GetOrderId(), ev.GetUserId())
-	var (
-		changed bool
-		amount  int64
-	)
 	now := s.now()
-	err := s.inTx(ctx, txRetry, ev.GetOrderId(), func(tx *store.Tx) error {
-		changed = false
+	// 结果是这次事务结掉的退款单；nil 表示它已经处理过，什么都没写。
+	settled, err := s.inTxValue(ctx, txRetry, ev.GetOrderId(), func(tx *store.Tx) (*store.Refund, error) {
 		o, err := tx.LockOrder(ctx, ev.GetOrderId())
 		if errors.Is(err, store.ErrNotFound) {
 			// 有在处理的退款单的订单不会被归档，订单行一定在热库。
-			return fmt.Errorf("%w: refund %d completed for order %d, which is not in the hot database",
+			return nil, fmt.Errorf("%w: refund %d completed for order %d, which is not in the hot database",
 				ErrInvalidEvent, done.GetRefundId(), ev.GetOrderId())
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		r, err := tx.GetRefund(ctx, done.GetRefundId())
 		if errors.Is(err, store.ErrNotFound) {
 			// 退款单在 refund_requested 发出之前就提交了，答复不可能比它先到。
-			return fmt.Errorf("%w: refund %d of order %d was never recorded", ErrInvalidEvent, done.GetRefundId(), ev.GetOrderId())
+			return nil, fmt.Errorf("%w: refund %d of order %d was never recorded", ErrInvalidEvent, done.GetRefundId(), ev.GetOrderId())
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if r.OrderID != o.OrderID {
-			return fmt.Errorf("%w: refund %d belongs to order %d, event says order %d",
+			return nil, fmt.Errorf("%w: refund %d belongs to order %d, event says order %d",
 				ErrInvalidEvent, r.RefundID, r.OrderID, ev.GetOrderId())
 		}
 		if r.Status != orderv1.RefundStatus_REFUND_STATUS_PROCESSING {
-			return nil // 已经处理过
+			return nil, nil // 已经处理过
 		}
-		amount = r.Amount
 		if !done.GetSucceeded() {
 			ok, err := tx.CompleteRefund(ctx, r.RefundID, orderv1.RefundStatus_REFUND_STATUS_FAILED, done.GetReason(), now)
-			if err != nil {
-				return err
+			if err != nil || !ok {
+				return nil, err
 			}
-			changed = ok
-			return nil
+			return r, nil
 		}
 		if got := done.GetAmount(); got.GetAmount() != r.Amount || got.GetCurrency() != r.Currency {
-			return fmt.Errorf("%w: refund %d is %d %s, payment refunded %d %s",
+			return nil, fmt.Errorf("%w: refund %d is %d %s, payment refunded %d %s",
 				ErrInvalidEvent, r.RefundID, r.Amount, r.Currency, got.GetAmount(), got.GetCurrency())
 		}
 		ok, err := tx.CompleteRefund(ctx, r.RefundID, orderv1.RefundStatus_REFUND_STATUS_SUCCEEDED, "", now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !ok {
 			// 订单行已被本事务锁住、状态刚读过，不应发生。
-			return fmt.Errorf("complete refund %d affected no rows", r.RefundID)
+			return nil, fmt.Errorf("complete refund %d affected no rows", r.RefundID)
 		}
 		if o.Items, err = tx.Items(ctx, o.OrderID); err != nil {
-			return err
+			return nil, err
 		}
 		// 在刚才的更新之后读：这一张已经算在 Succeeded 里。
 		usage, err := tx.RefundUsage(ctx, o.OrderID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body, err := refundedBody(o, r, usage)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		refunded := newEvent(store.OrderRef{OrderID: o.OrderID, UserID: o.UserID}, now)
 		setEventCoupons(refunded, couponIDsOf(o))
 		refunded.Body = &eventv1.OrderEvent_Refunded{Refunded: body}
-		if err := s.addEvents(ctx, tx, refunded); err != nil {
-			return err
-		}
-		changed = true
-		return nil
+		return r, s.addEvents(ctx, tx, refunded)
 	})
 	if err != nil {
 		return fmt.Errorf("handle completion of refund %d of order %d: %w", done.GetRefundId(), ev.GetOrderId(), err)
 	}
-	if !changed {
+	if settled == nil {
 		return nil
 	}
 	s.afterCommit(ctx, ev.GetOrderId())
@@ -431,7 +412,7 @@ func (s *Service) handleRefundCompleted(ctx context.Context, ev *eventv1.Payment
 	otelx.SetReason(ctx, done.GetReason())
 	s.logger.ErrorContext(ctx, "payment refused a refund",
 		"order_id", ev.GetOrderId(), "refund_id", done.GetRefundId(), "payment_id", ev.GetPaymentId(),
-		"amount", amount, "reason", done.GetReason())
+		"amount", settled.Amount, "reason", done.GetReason())
 	return nil
 }
 

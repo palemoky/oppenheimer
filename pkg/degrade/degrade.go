@@ -153,7 +153,7 @@ func (s *Set) SetMode(name, mode string) error {
 //
 // 和 SetMode(name, ModeOff) 的区别只在指标：调用点看到的同样是 Off，请求同样在最前面被挡掉，/degrade 里同样显示关着；
 // 但 degrade.switch.off 报 0。那个指标的意思是“被人关掉了”，告警（DegradeSwitchLeftOff）用它抓“实验做完忘了开回来”；
-// 没部署的功能不是这回事，报成 1 的话这条告警会一直响（2026-12-19：集群上没有 location，gateway 的 9 个开关响了）。
+// 没部署的功能不是这回事，报成 1 的话这条告警会一直响（比如集群上没有 location，gateway 的 9 个开关会一直响）。
 //
 // 之后有人用 SetMode 改它时，它回到普通开关的行为。
 func (s *Set) Absent(name, reason string) error {

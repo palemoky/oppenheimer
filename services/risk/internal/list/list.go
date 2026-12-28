@@ -335,7 +335,7 @@ func (l *Lists) Check(ctx context.Context, now time.Time, keys []Key) (Result, e
 	return res, nil
 }
 
-// failClosed 回答这个维度的黑名单阳性在确认不了时算不算命中。只有 IP 不算（主人 2026-12-21 定的，ADR-0076）：
+// failClosed 回答这个维度的黑名单阳性在确认不了时算不算命中。只有 IP 不算（ADR-0076）：
 // 一个 IP 后面可能是一整个运营商出口的用户，假阳性碰上库不可用会把他们一起拦；用户、设备、地址一个键只对着一个人。
 // 代价是库不可用的那一段 IP 黑名单失效（真在名单上的和假阳性在进程里分不出来）。按 IP 的频控计数在 Redis 里，
 // 不靠这个库，仍然在；决策带 degraded，能从留痕里数出这段时间放过了多少。

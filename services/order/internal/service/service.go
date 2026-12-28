@@ -1314,7 +1314,8 @@ var txRetry = retry.Policy{
 	Retryable:   mysqlx.IsDeadlock,
 }
 
-// inTx 在 orderID 所在分片上的事务里执行 fn，遇到死锁时整个重做。fn 可能执行多次，不能在外部变量里累积结果。
+// inTx 在 orderID 所在分片上的事务里执行 fn，遇到死锁时整个重做。fn 可能执行多次，不能在外部变量里累积结果；
+// 要从事务里带东西出来用 inTxValue。
 // 事务只能操作这一个订单所在 slot 的表（store.Tx 会拒绝别的 slot 的订单）。
 //
 // 开始事务之前先打 pin（见 pin）。提交之后的 stamp 由调用方在确实写了东西时调用 afterCommit：
@@ -1324,6 +1325,21 @@ func (s *Service) inTx(ctx context.Context, p retry.Policy, orderID int64, fn fu
 	return retry.Do(ctx, p, func(ctx context.Context, _ int) error {
 		return s.store.InTx(ctx, orderID, fn)
 	})
+}
+
+// inTxValue 和 inTx 一样，fn 的结果作为返回值交出来。事务没有提交（出错，或者死锁之后的重做也没成）时
+// 返回零值：一次被回滚的尝试里算出来的东西带不出去，调用方不用在 fn 开头把外面的变量清掉。
+func (s *Service) inTxValue[T any](ctx context.Context, p retry.Policy, orderID int64, fn func(tx *store.Tx) (T, error)) (T, error) {
+	var out T
+	err := s.inTx(ctx, p, orderID, func(tx *store.Tx) (err error) {
+		out, err = fn(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
 }
 
 // afterCommit 在 orderID 所在库的一个写事务提交后调用：踢中继，并记下主库位置（stamp）。
@@ -1409,23 +1425,17 @@ func (s *Service) addEvents(ctx context.Context, tx *store.Tx, evs ...*eventv1.O
 func (s *Service) transition(ctx context.Context, ev *eventv1.OrderEvent,
 	update func(ctx context.Context, tx *store.Tx) (bool, error),
 ) (bool, error) {
-	var done bool
-	err := s.inTx(ctx, txRetry, ev.GetOrderId(), func(tx *store.Tx) error {
-		done = false
+	done, err := s.inTxValue(ctx, txRetry, ev.GetOrderId(), func(tx *store.Tx) (bool, error) {
 		ok, err := update(ctx, tx)
 		if err != nil || !ok {
-			return err
+			return false, err
 		}
 		couponIDs, err := tx.CouponIDs(ctx, ev.GetOrderId())
 		if err != nil {
-			return fmt.Errorf("read coupons of order %d for its event: %w", ev.GetOrderId(), err)
+			return false, fmt.Errorf("read coupons of order %d for its event: %w", ev.GetOrderId(), err)
 		}
 		setEventCoupons(ev, couponIDs)
-		if err := s.addEvents(ctx, tx, ev); err != nil {
-			return err
-		}
-		done = true
-		return nil
+		return true, s.addEvents(ctx, tx, ev)
 	})
 	if err != nil {
 		return false, err

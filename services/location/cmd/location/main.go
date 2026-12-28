@@ -2,14 +2,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -18,6 +15,7 @@ import (
 	locationv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/location/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/logx"
@@ -85,36 +83,25 @@ type config struct {
 }
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
 		// 8086 是 recon 的，所以跳一个。
-		httpAddr:     cmp.Or(os.Getenv("HTTP_ADDR"), ":8087"),
-		grpcAddr:     cmp.Or(os.Getenv("GRPC_ADDR"), ":9087"),
-		mysqlDSN:     cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/location_db"),
-		geoRedisAddr: cmp.Or(os.Getenv("GEO_REDIS_ADDR"), "127.0.0.1:6381"),
-		redisPrefix:  os.Getenv("REDIS_PREFIX"),
-		kafkaBrokers: strings.FieldsFunc(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"),
-			func(r rune) bool { return r == ',' || r == ' ' }),
-		kafkaPrefix: os.Getenv("KAFKA_PREFIX"),
+		httpAddr:     env.String("HTTP_ADDR", ":8087"),
+		grpcAddr:     env.String("GRPC_ADDR", ":9087"),
+		mysqlDSN:     env.String("MYSQL_DSN", "root:oppenheimer@tcp(127.0.0.1:3306)/location_db"),
+		geoRedisAddr: env.String("GEO_REDIS_ADDR", "127.0.0.1:6381"),
+		redisPrefix:  env.String("REDIS_PREFIX", ""),
+		kafkaBrokers: env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:  env.String("KAFKA_PREFIX", ""),
 
-		opsMapTileURL:         os.Getenv("OPS_MAP_TILE_URL"),
-		opsMapTileAttribution: os.Getenv("OPS_MAP_TILE_ATTRIBUTION"),
+		opsMapTileURL:         env.String("OPS_MAP_TILE_URL", ""),
+		opsMapTileAttribution: env.String("OPS_MAP_TILE_ATTRIBUTION", ""),
 
-		zoneRefreshInterval:    zone.DefaultRefreshInterval,
-		orderEventsConcurrency: defaultOrderEventsConcurrency,
+		zoneRefreshInterval:    env.Duration("ZONE_REFRESH_INTERVAL", zone.DefaultRefreshInterval),
+		orderEventsConcurrency: env.Int("ORDER_EVENTS_CONCURRENCY", defaultOrderEventsConcurrency, envx.Min(1)),
 	}
-	if v := os.Getenv("ORDER_EVENTS_CONCURRENCY"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("ORDER_EVENTS_CONCURRENCY: must be an integer of at least 1, got %q", v)
-		}
-		cfg.orderEventsConcurrency = n
-	}
-	if v := os.Getenv("ZONE_REFRESH_INTERVAL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return config{}, fmt.Errorf("ZONE_REFRESH_INTERVAL: invalid duration %q", v)
-		}
-		cfg.zoneRefreshInterval = d
+	if err := env.Err(); err != nil {
+		return config{}, err
 	}
 	d, err := app.DrainDelayFromEnv()
 	if err != nil {
@@ -221,8 +208,13 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	kafkaCfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
 	orderTopic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
 	dispatchTopic := eventx.Topic(cfg.kafkaPrefix, eventx.TopicDispatchEvents)
-	if err := ensureTopics(startCtx, kafkaCfg, orderTopic, dispatchTopic); err != nil {
-		return err
+	// order.events 由发布方（订单服务）和各个消费方各自声明：谁先启动都不会因为 topic 不存在而失败，
+	// DeclareTopics 对已经存在的 topic 不做任何修改。
+	if err := kafkax.DeclareTopics(startCtx, kafkaCfg,
+		kafkax.TopicSpec{Name: orderTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: dispatchTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
+	); err != nil {
+		return fmt.Errorf("ensure kafka topics: %w", err)
 	}
 	producer, err := kafkax.NewProducer(startCtx, kafkaCfg)
 	if err != nil {
@@ -313,26 +305,4 @@ func run(ctx context.Context, logger *slog.Logger, cfg config) error {
 	components = append(components, orderEvents, grpcServer)
 	return app.RunWith(ctx, logger, app.Options{Readiness: readiness, DrainDelay: cfg.drainDelay},
 		app.WithDebug(debugServer, components...)...)
-}
-
-// ensureTopics 确保派单用到的 topic 和各自的死信 topic 存在。
-//
-// order.events 由发布方（订单服务）和各个消费方各自声明：谁先启动都不会因为 topic 不存在而失败，
-// EnsureTopics 对已经存在的 topic 不做任何修改。
-func ensureTopics(ctx context.Context, cfg kafkax.Config, topics ...string) error {
-	client, err := kafkax.NewClient(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("connect kafka: %w", err)
-	}
-	defer client.Close()
-	specs := make([]kafkax.TopicSpec, 0, 2*len(topics))
-	for _, topic := range topics {
-		specs = append(specs,
-			kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
-			kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions})
-	}
-	if err := kafkax.EnsureTopics(ctx, client, specs...); err != nil {
-		return fmt.Errorf("ensure kafka topics: %w", err)
-	}
-	return nil
 }

@@ -126,7 +126,7 @@ var errBlockedSendBusy = errors.New("service: too many trail sends in flight")
 //
 // 等的时限和发的时限是两个：发在另一个协程里，用 trailSendTimeout；这里只等 BlockedSendTimeout，到了就走，
 // 那一次发送留在后台继续（之后可能成功：日志里一条、库里也一条，按决策号是同一条）。
-// 不能把 BlockedSendTimeout 直接放在发送的 ctx 上（2026-12-21 CI 上查到的，franz-go 的 Produce 文档）：
+// 不能把 BlockedSendTimeout 直接放在发送的 ctx 上（franz-go 的 Produce 文档）：
 //
 //   - 一条已经进了缓冲的记录，它的 ctx 取消时，客户端把**同一个分区里所有还在缓冲的记录**一起判失败。
 //     Kafka 慢了 50 毫秒，一条被拦的决策就会带走同分区里一批通过的决策。
@@ -138,8 +138,8 @@ var errBlockedSendBusy = errors.New("service: too many trail sends in flight")
 // 攻击流量下被拦的可以很多。满了就不发，直接进日志。
 //
 // 等的人走了之后，这一条的去向由发送的协程记：之后发成功是 sent_late（日志里一条、库里也一条），
-// 发失败才是 logged（只在日志里）。原来等不到就记 logged，2026-12-23 压测里两条被拦的决策各等过了 50 毫秒，
-// 告警 RiskBlockedTrailLost 说“库里没有这些决策”，而两条都在库里。谁来记用一次 CAS 定：
+// 发失败才是 logged（只在日志里）。不能等不到就记 logged：那一次发送之后可能成功，告警 RiskBlockedTrailLost
+// 会说“库里没有这些决策”，而库里有（docs/runbooks/risk-trail-and-features.md）。谁来记用一次 CAS 定：
 // 协程先到，结果交给等的人；等的人先到，协程自己记。
 func (t *Trail) sendBlocked(ctx context.Context, rec *riskv1.DecisionRecord) error {
 	kr, err := t.record(rec)

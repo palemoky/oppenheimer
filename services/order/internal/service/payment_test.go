@@ -17,6 +17,7 @@ import (
 	orderv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/order/v1"
 	"github.com/palemoky/oppenheimer/pkg/errx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
+	"github.com/palemoky/oppenheimer/services/order/internal/store"
 )
 
 func wantReply(t *testing.T, got *eventv1.PaymentResultHandled, err error, d eventv1.PaymentDisposition, reason string) {
@@ -495,5 +496,48 @@ func TestMetricsPaymentDelay(t *testing.T) {
 	})
 	if d != 0 {
 		t.Errorf("order.payment.delay recorded %d times for an event without occur_time, want 0", d)
+	}
+}
+
+// 对一笔支付结果的处置只取决于订单行和事件：失败的只需知悉；成功的，订单不在、不是待支付、金额或币种不符都要求退款。
+func TestPaymentDisposition(t *testing.T) {
+	pending := &store.Order{Status: orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT, TotalAmount: 1000, Currency: "CNY"}
+	withStatus := func(st orderv1.OrderStatus) *store.Order {
+		o := *pending
+		o.Status = st
+		return &o
+	}
+	paid := func(amount int64, currency string) *eventv1.PaymentCompleted {
+		return &eventv1.PaymentCompleted{Succeeded: true, Amount: &commonv1.Money{Amount: amount, Currency: currency}}
+	}
+	failed := &eventv1.PaymentCompleted{}
+	for _, c := range []struct {
+		name      string
+		order     *store.Order
+		completed *eventv1.PaymentCompleted
+		want      eventv1.PaymentDisposition
+		reason    string
+	}{
+		{"pays the order", pending, paid(1000, "CNY"), accepted, ""},
+		{"failed payment", pending, failed, accepted, ""},
+		{"failed payment of a missing order", nil, failed, accepted, ""},
+		{"failed payment of a closed order", withStatus(orderv1.OrderStatus_ORDER_STATUS_CLOSED), failed, accepted, ""},
+		{"missing order", nil, paid(1000, "CNY"), refundRequired, errx.ReasonOrderNotFound},
+		{"cancelled", withStatus(orderv1.OrderStatus_ORDER_STATUS_CANCELLED), paid(1000, "CNY"), refundRequired, errx.ReasonOrderNotPayable},
+		{"closed", withStatus(orderv1.OrderStatus_ORDER_STATUS_CLOSED), paid(1000, "CNY"), refundRequired, errx.ReasonOrderNotPayable},
+		{"still creating", withStatus(orderv1.OrderStatus_ORDER_STATUS_CREATING), paid(1000, "CNY"), refundRequired, errx.ReasonOrderNotPayable},
+		{"already paid", withStatus(orderv1.OrderStatus_ORDER_STATUS_PAID), paid(1000, "CNY"), refundRequired, errx.ReasonOrderNotPayable},
+		// 状态排在金额前面：不可支付的订单不再比金额。
+		{"closed with a wrong amount", withStatus(orderv1.OrderStatus_ORDER_STATUS_CLOSED), paid(1, "CNY"), refundRequired, errx.ReasonOrderNotPayable},
+		{"paid too little", pending, paid(999, "CNY"), refundRequired, errx.ReasonAmountMismatch},
+		{"paid too much", pending, paid(1001, "CNY"), refundRequired, errx.ReasonAmountMismatch},
+		{"wrong currency", pending, paid(1000, "USD"), refundRequired, errx.ReasonAmountMismatch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, reason := paymentDisposition(c.order, c.completed)
+			if got != c.want || reason != c.reason {
+				t.Errorf("paymentDisposition = %s %q, want %s %q", got, reason, c.want, c.reason)
+			}
+		})
 	}
 }

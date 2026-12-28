@@ -328,7 +328,7 @@ func (e *eventWriter) write(b []byte) error {
 // 不用 ResponseController.Flush：它先认 http.Flusher，而 gin 的 ResponseWriter 实现了没有返回值的 Flush，
 // 于是错误在那里被吞掉。一个事件只有两百来字节，Write 只是放进 net/http 的缓冲区，真正往连接上写是在这里；
 // 吞掉之后“写的时限到了”这件事 handler 看不到，只能等 net/http 因为写失败取消请求的 ctx，
-// 连接照样断，原因却记成了 client（2026-12-26 补慢客户端的测试时发现的）。
+// 连接照样断，原因却记成了 client（ADR-0087）。
 // 所以自己往里找：先找能报错的 FlushError（net/http 的 response 有），一层层 Unwrap，都没有再退回 Flush。
 func (e *eventWriter) flush() error {
 	var rw http.ResponseWriter = e.w

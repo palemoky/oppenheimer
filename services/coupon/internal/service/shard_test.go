@@ -234,7 +234,7 @@ func TestTxRejectsRowsOfAnotherSlot(t *testing.T) {
 			return err
 		},
 		"order of another slot": func(tx *store.Tx) error {
-			_, err := tx.InsertLockOrLock(t.Context(), store.Lock{OrderID: oid(8, 1), UserID: 8, Status: store.LockLocked})
+			_, _, err := tx.InsertLockOrLock(t.Context(), store.Lock{OrderID: oid(8, 1), UserID: 8, Status: store.LockLocked})
 			return err
 		},
 	}

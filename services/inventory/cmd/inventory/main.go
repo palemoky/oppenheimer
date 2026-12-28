@@ -2,14 +2,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -20,6 +17,7 @@ import (
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/cache"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
@@ -82,9 +80,9 @@ type config struct {
 
 // defaultEventConcurrency 是 ORDER_EVENTS_CONCURRENCY 的默认值：order.events 的消费者在一个分区内同时处理的消息数。
 //
-// 原来是分区内串行。处理一条事件是一个小事务（确认或释放预占）加一次闸门调用，在集群的盘上一次提交约 40 毫秒，
-// 4 个分区合计每秒只能处理约 100 条，和负载无关。3b 第 1 轮把支付出结果修通之后，每单多出一条“已支付”的事件，
-// 这里立刻成了最窄的地方：积压涨到 2 万条（docs/notes/3b-rounds/round-1-replica-flush-and-payment.md 第 5 节）。
+// 分区内串行不够：处理一条事件是一个小事务（确认或释放预占）加一次闸门调用，在集群的盘上一次提交约 40 毫秒，
+// 4 个分区合计每秒只能处理约 100 条，和负载无关。支付能正常出结果时每单多出一条“已支付”的事件，
+// 这里就是最窄的地方：积压涨到过 2 万条（docs/notes/3b-rounds/round-1-replica-flush-and-payment.md 第 5 节）。
 // 支付的处理器是同一类问题、同一种修法。
 //
 // 可以并发的依据（kafkax.ConsumerConfig.Concurrency 的条件）：消息的 key 是订单号，同一个订单的事件仍然串行；
@@ -96,76 +94,31 @@ type config struct {
 const defaultEventConcurrency = 8
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr:     cmp.Or(os.Getenv("HTTP_ADDR"), ":8082"),
-		grpcAddr:     cmp.Or(os.Getenv("GRPC_ADDR"), ":9082"),
-		mysqlDSN:     cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/inventory_db"),
-		kafkaBrokers: splitList(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092")),
-		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
-		redisAddr:    cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix:  os.Getenv("REDIS_PREFIX"),
+		httpAddr:     env.String("HTTP_ADDR", ":8082"),
+		grpcAddr:     env.String("GRPC_ADDR", ":9082"),
+		mysqlDSN:     env.String("MYSQL_DSN", "root:oppenheimer@tcp(127.0.0.1:3306)/inventory_db"),
+		kafkaBrokers: env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:  env.String("KAFKA_PREFIX", ""),
+		redisAddr:    env.String("REDIS_ADDR", "127.0.0.1:6379"),
+		redisPrefix:  env.String("REDIS_PREFIX", ""),
 
-		cacheRedisAddr:   os.Getenv("CACHE_REDIS_ADDR"),
-		stockCacheTTL:    time.Second,
-		staleStockMaxAge: service.DefaultStaleStockMaxAge,
+		cacheRedisAddr:   env.String("CACHE_REDIS_ADDR", ""),
+		stockCacheTTL:    env.DurationOrZero("STOCK_CACHE_TTL", time.Second),
+		staleStockMaxAge: env.DurationOrZero("STOCK_STALE_MAX_AGE", service.DefaultStaleStockMaxAge),
 
-		reconcileInterval: reconcile.DefaultInterval,
-		reconcileRounds:   reconcile.DefaultRounds,
-
-		applyInterval: apply.DefaultInterval,
-		applyBatch:    apply.DefaultBatch,
-
-		eventConcurrency: defaultEventConcurrency,
-	}
-	if v := os.Getenv("ORDER_EVENTS_CONCURRENCY"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("ORDER_EVENTS_CONCURRENCY: want a positive integer, got %q", v)
-		}
-		cfg.eventConcurrency = n
-	}
-	if v := os.Getenv("STOCK_APPLY_INTERVAL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return config{}, fmt.Errorf("STOCK_APPLY_INTERVAL: invalid duration %q", v)
-		}
-		cfg.applyInterval = d
-	}
-	if v := os.Getenv("STOCK_APPLY_BATCH"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > store.MaxApplyBatch {
-			return config{}, fmt.Errorf("STOCK_APPLY_BATCH: want an integer in 1..%d, got %q", store.MaxApplyBatch, v)
-		}
-		cfg.applyBatch = n
-	}
-	if v := os.Getenv("STOCK_CACHE_TTL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d < 0 {
-			return config{}, fmt.Errorf("STOCK_CACHE_TTL: want a non-negative duration, got %q", v)
-		}
-		cfg.stockCacheTTL = d
-	}
-	if v := os.Getenv("STOCK_STALE_MAX_AGE"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d < 0 {
-			return config{}, fmt.Errorf("STOCK_STALE_MAX_AGE: want a non-negative duration, got %q", v)
-		}
-		cfg.staleStockMaxAge = d
-	}
-	if v := os.Getenv("GATE_RECONCILE_INTERVAL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return config{}, fmt.Errorf("GATE_RECONCILE_INTERVAL: invalid duration %q", v)
-		}
-		cfg.reconcileInterval = d
-	}
-	if v := os.Getenv("GATE_RECONCILE_ROUNDS"); v != "" {
-		n, err := strconv.Atoi(v)
+		reconcileInterval: env.Duration("GATE_RECONCILE_INTERVAL", reconcile.DefaultInterval),
 		// 少于 2 轮等于看到一次偏差就修，失去了区分瞬时偏差的意义。
-		if err != nil || n < 2 {
-			return config{}, fmt.Errorf("GATE_RECONCILE_ROUNDS: want an integer >= 2, got %q", v)
-		}
-		cfg.reconcileRounds = n
+		reconcileRounds: env.Int("GATE_RECONCILE_ROUNDS", reconcile.DefaultRounds, envx.Min(2)),
+
+		applyInterval: env.Duration("STOCK_APPLY_INTERVAL", apply.DefaultInterval),
+		applyBatch:    env.Int("STOCK_APPLY_BATCH", apply.DefaultBatch, envx.Between(1, store.MaxApplyBatch)),
+
+		eventConcurrency: env.Int("ORDER_EVENTS_CONCURRENCY", defaultEventConcurrency, envx.Min(1)),
+	}
+	if err := env.Err(); err != nil {
+		return config{}, err
 	}
 	d, err := app.DrainDelayFromEnv()
 	if err != nil {
@@ -173,17 +126,6 @@ func loadConfig() (config, error) {
 	}
 	cfg.drainDelay = d
 	return cfg, nil
-}
-
-// splitList 按逗号切分并去掉空白和空项。
-func splitList(s string) []string {
-	var out []string
-	for part := range strings.SplitSeq(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }
 
 func main() {
@@ -394,15 +336,8 @@ func newOrderEventConsumer(ctx context.Context, logger *slog.Logger, cfg config,
 	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
 	topic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
 
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
-	err = kafkax.EnsureTopics(ctx, admin,
-		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-	)
+	err := kafkax.DeclareTopics(ctx, kcfg,
+		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions})
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)
 	}

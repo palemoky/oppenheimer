@@ -147,22 +147,21 @@ func (s *Service) Reserve(ctx context.Context, req *inventoryv1.ReserveRequest) 
 		return nil, err
 	}
 
-	var (
-		result     []store.Item
+	type reserved struct {
+		items      []store.Item
 		merchantID int64
 		// fresh 只给指标用：这次是新的预占（不是幂等重放）。
 		fresh bool
-	)
-	err = s.inTx(ctx, func(tx *store.Tx) error {
-		result, merchantID, fresh = nil, 0, false
+	}
+	r, err := s.inTxValue(ctx, func(tx *store.Tx) (reserved, error) {
 		// 先插入再判断，让唯一键充当互斥；并发的重复请求会等这里提交或回滚。
 		inserted, err := tx.InsertReservation(ctx, orderID, store.StatusReserved)
 		if err != nil {
-			return err
+			return reserved{}, err
 		}
 		if !inserted {
-			result, merchantID, err = reserveReplay(ctx, tx, orderID, want)
-			return err
+			items, merchant, err := reserveReplay(ctx, tx, orderID, want)
+			return reserved{items: items, merchantID: merchant}, err
 		}
 
 		// 读单价和商家，同时确认 SKU 都存在。普通的快照读，不锁 sku_stock 的行。
@@ -172,38 +171,37 @@ func (s *Service) Reserve(ctx context.Context, req *inventoryv1.ReserveRequest) 
 		}
 		skus, err := tx.SKUs(ctx, skuIDs)
 		if err != nil {
-			return err
+			return reserved{}, err
 		}
 		items := slices.Clone(want)
 		for i := range items {
 			sku, ok := skus[items[i].SKUID]
 			if !ok {
 				// 返回错误让整个事务回滚，连同上面插入的头记录。
-				return errx.New(codes.NotFound, errx.ReasonSKUNotFound, "sku %d not found", items[i].SKUID)
+				return reserved{}, errx.New(codes.NotFound, errx.ReasonSKUNotFound, "sku %d not found", items[i].SKUID)
 			}
 			items[i].UnitPrice = sku.UnitPrice
 		}
 		// 一个订单只属于一个商家（ADR-0014）。返回错误让整个事务回滚。
 		merchant, err := singleMerchant(skus)
 		if err != nil {
-			return err
+			return reserved{}, err
 		}
 		if err := tx.SetReservationMerchant(ctx, orderID, merchant); err != nil {
-			return err
+			return reserved{}, err
 		}
 		if err := tx.InsertReservationItems(ctx, orderID, items); err != nil {
-			return err
+			return reserved{}, err
 		}
 		// 库存的变化只记增量，不改 sku_stock（ADR-0018）：买同一个 SKU 的订单不再抢同一行的锁，
 		// 后台的应用者按 SKU 合并后一次更新。这里不检查可售数够不够：能不能卖由库存闸门在受理时
 		// 原子地判断过了。闸门和 MySQL 对不上时，以前是这里返回库存不足，现在是应用者发现并报错。
 		for _, it := range items {
 			if err := tx.PendReserve(ctx, orderID, it.SKUID, it.Quantity); err != nil {
-				return err
+				return reserved{}, err
 			}
 		}
-		result, merchantID, fresh = items, merchant, true
-		return nil
+		return reserved{items: items, merchantID: merchant, fresh: true}, nil
 	})
 	if err != nil {
 		if reason := errx.Reason(err); reason != "" {
@@ -211,14 +209,14 @@ func (s *Service) Reserve(ctx context.Context, req *inventoryv1.ReserveRequest) 
 		}
 		return nil, s.toStatus(ctx, "reserve", err, "order_id", orderID)
 	}
-	if fresh {
+	if r.fresh {
 		var n int64
-		for _, it := range result {
+		for _, it := range r.items {
 			n += int64(it.Quantity)
 		}
 		stockReserved.Add(ctx, n)
 	}
-	return &inventoryv1.ReserveResponse{Items: toProtoItems(result), MerchantId: merchantID}, nil
+	return &inventoryv1.ReserveResponse{Items: toProtoItems(r.items), MerchantId: r.merchantID}, nil
 }
 
 // singleMerchant 返回这些 SKU 共同所属的商家；它们属于不同商家时返回 MIXED_MERCHANTS。
@@ -333,26 +331,24 @@ func (s *Service) Confirm(ctx context.Context, req *inventoryv1.ConfirmRequest) 
 // 返回业务错误（errx）或未经转换的内部错误，由调用方决定如何对外呈现。
 func (s *Service) confirm(ctx context.Context, orderID int64) error {
 	// n 只给指标用：这次确认记下的件数，事务提交成功后才计入。
-	var n int64
-	err := s.inTx(ctx, func(tx *store.Tx) error {
-		n = 0
+	n, err := s.inTxValue(ctx, func(tx *store.Tx) (int64, error) {
 		// 记录应当已经存在，加排他锁不会落到间隙上；不存在就报错，不会接着插入。
 		st, found, err := tx.ReservationStatusForUpdate(ctx, orderID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !found {
-			return errx.New(codes.NotFound, errx.ReasonReservationNotFound, "reservation of order %d not found", orderID)
+			return 0, errx.New(codes.NotFound, errx.ReasonReservationNotFound, "reservation of order %d not found", orderID)
 		}
 		switch st {
 		case store.StatusConfirmed:
-			return nil
+			return 0, nil
 		case store.StatusReleased:
-			return errx.New(codes.FailedPrecondition, errx.ReasonReservationReleased, "reservation of order %d has been released", orderID)
+			return 0, errx.New(codes.FailedPrecondition, errx.ReasonReservationReleased, "reservation of order %d has been released", orderID)
 		case store.StatusReserved:
-			return settle(ctx, tx, orderID, store.StatusConfirmed, countPend(&n, tx.PendConfirm))
+			return settle(ctx, tx, orderID, store.StatusConfirmed, tx.PendConfirm)
 		default:
-			return fmt.Errorf("%w: unknown reservation status %v", errCorruptReservation, st)
+			return 0, fmt.Errorf("%w: unknown reservation status %v", errCorruptReservation, st)
 		}
 	})
 	if err == nil && n > 0 {
@@ -381,33 +377,31 @@ func (s *Service) Release(ctx context.Context, req *inventoryv1.ReleaseRequest) 
 // gRPC 和事件消费共用，错误约定同 confirm。
 func (s *Service) release(ctx context.Context, orderID int64) error {
 	// n 只给指标用：这次释放记下的件数，事务提交成功后才计入。
-	var n int64
-	err := s.inTx(ctx, func(tx *store.Tx) error {
-		n = 0
+	n, err := s.inTxValue(ctx, func(tx *store.Tx) (int64, error) {
 		// 没有预占记录时插入成功，这一行就是“已释放”标记（空回滚），
 		// 它让仍在路上的 Reserve 撞上唯一键而被拒绝，防止库存悬挂。
 		// 已有记录时这一步已对它加了排他锁，见 InsertReservationOrLock。
 		inserted, err := tx.InsertReservationOrLock(ctx, orderID, store.StatusReleased)
 		if err != nil || inserted {
-			return err
+			return 0, err
 		}
 
 		st, found, err := tx.ReservationStatusForUpdate(ctx, orderID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !found {
-			return errors.New("reservation vanished after duplicate key")
+			return 0, errors.New("reservation vanished after duplicate key")
 		}
 		switch st {
 		case store.StatusReleased:
-			return nil
+			return 0, nil
 		case store.StatusConfirmed:
-			return errx.New(codes.FailedPrecondition, errx.ReasonReservationConfirmed, "reservation of order %d has been confirmed", orderID)
+			return 0, errx.New(codes.FailedPrecondition, errx.ReasonReservationConfirmed, "reservation of order %d has been confirmed", orderID)
 		case store.StatusReserved:
-			return settle(ctx, tx, orderID, store.StatusReleased, countPend(&n, tx.PendRelease))
+			return settle(ctx, tx, orderID, store.StatusReleased, tx.PendRelease)
 		default:
-			return fmt.Errorf("%w: unknown reservation status %v", errCorruptReservation, st)
+			return 0, fmt.Errorf("%w: unknown reservation status %v", errCorruptReservation, st)
 		}
 	})
 	if err == nil && n > 0 {
@@ -416,33 +410,35 @@ func (s *Service) release(ctx context.Context, orderID int64) error {
 	return err
 }
 
-// settle 把 RESERVED 的预占转为 to，并对每一项记一笔库存增量（pend）。
+// settle 把 RESERVED 的预占转为 to，并对每一项记一笔库存增量（pend），返回记下的总件数。
 // 调用方必须已对 reservation 记录持有排他锁。
 //
 // 状态的条件更新保证一个订单只会被确认或释放一次，所以每笔增量只记一次。
 // 增量应用到 sku_stock 时如果预占量不够扣，说明恒等式已被破坏，由应用者发现并报错（见 store.ApplyPending）。
-func settle(ctx context.Context, tx *store.Tx, orderID int64, to store.Status, pend func(ctx context.Context, orderID, skuID int64, qty int32) error) error {
+func settle(ctx context.Context, tx *store.Tx, orderID int64, to store.Status, pend func(ctx context.Context, orderID, skuID int64, qty int32) error) (int64, error) {
 	ok, err := tx.UpdateReservationStatus(ctx, orderID, store.StatusReserved, to)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !ok {
 		// 已持有排他锁且刚读到 RESERVED，条件更新不可能落空。
-		return errors.New("reservation status changed under lock")
+		return 0, errors.New("reservation status changed under lock")
 	}
 	items, err := tx.ReservationItems(ctx, orderID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(items) == 0 {
-		return fmt.Errorf("%w: reserved reservation of order %d has no items", errCorruptReservation, orderID)
+		return 0, fmt.Errorf("%w: reserved reservation of order %d has no items", errCorruptReservation, orderID)
 	}
+	var n int64
 	for _, it := range items {
 		if err := pend(ctx, orderID, it.SKUID, it.Quantity); err != nil {
-			return err
+			return 0, err
 		}
+		n += int64(it.Quantity)
 	}
-	return nil
+	return n, nil
 }
 
 // StockCacheKey 返回 sku 的库存查询缓存 key（不含 REDIS_PREFIX）。
@@ -522,6 +518,21 @@ func (s *Service) inTx(ctx context.Context, fn func(*store.Tx) error) error {
 			return s.store.InTx(ctx, fn)
 		})
 	})
+}
+
+// inTxValue 和 inTx 一样，fn 的结果作为返回值交出来。事务没有提交（出错，或者死锁之后的重做也没成）时
+// 返回零值：一次被回滚的尝试里算出来的东西带不出去，调用方不用在 fn 开头把外面的变量清掉。
+func (s *Service) inTxValue[T any](ctx context.Context, fn func(*store.Tx) (T, error)) (T, error) {
+	var out T
+	err := s.inTx(ctx, func(tx *store.Tx) (err error) {
+		out, err = fn(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
 }
 
 // toStatus 把 handler 的错误转换为返回给调用方的 gRPC 错误。

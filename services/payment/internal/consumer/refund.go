@@ -73,23 +73,22 @@ func (h *Handler) refundRequested(ctx context.Context, ev *eventv1.OrderEvent) e
 		Amount: amount.GetAmount(), Currency: amount.GetCurrency(), CreatedAt: now,
 	}
 
-	var handled bool
-	err := h.store.InTx(ctx, func(tx *sql.Tx) error {
-		handled = false
-		refund.Succeeded, refund.FailReason = false, ""
+	// 结果是记下来的这笔退款（成功或失败）；nil 表示它已经处理过，这一次什么都没写。
+	settled, err := h.store.InTxValue(ctx, func(tx *sql.Tx) (*store.Refund, error) {
+		refund := refund // 结果只写在这份拷贝上，外面那个一直是请求
 
 		pay, err := h.store.LockByID(ctx, tx, refund.PaymentID)
 		missing := errors.Is(err, store.ErrNotFound)
 		if err != nil && !missing {
-			return err
+			return nil, err
 		}
 		// 在支付单的行锁里看：同一张支付单的退款在上面排了队，读到的就是全部已提交的。
 		// 支付单不存在时没有行锁可排，两次并发处理会在下面插入时撞上主键，见函数末尾。
 		switch _, err := h.store.GetRefund(ctx, tx, refund.RefundID); {
 		case err == nil:
-			return nil
+			return nil, nil
 		case !errors.Is(err, store.ErrRefundNotFound):
-			return err
+			return nil, err
 		}
 
 		switch {
@@ -105,26 +104,22 @@ func (h *Handler) refundRequested(ctx context.Context, ev *eventv1.OrderEvent) e
 		default:
 			ok, err := h.store.AddRefund(ctx, tx, pay.PaymentID, refund.OrderID, refund.Amount, refund.Currency, now)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if !ok {
 				// 上面的判断和这条语句的条件是同一组，行又锁着，不应发生。
-				return fmt.Errorf("refund %d: conditional update of payment %d affected no rows", refund.RefundID, pay.PaymentID)
+				return nil, fmt.Errorf("refund %d: conditional update of payment %d affected no rows", refund.RefundID, pay.PaymentID)
 			}
 			refund.Succeeded = true
 		}
 		if err := h.store.InsertRefund(ctx, tx, refund); err != nil {
-			return err
+			return nil, err
 		}
 		msg, err := h.refundCompleted(refund, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := outbox.Add(ctx, tx, msg); err != nil {
-			return err
-		}
-		handled = true
-		return nil
+		return &refund, outbox.Add(ctx, tx, msg)
 	})
 	if errors.Is(err, store.ErrDuplicateRefund) {
 		// 没有行锁可排的那种并发（支付单不存在）：另一次处理已经记下结果并答复了，这一次的事务已回滚。
@@ -133,7 +128,7 @@ func (h *Handler) refundRequested(ctx context.Context, ev *eventv1.OrderEvent) e
 	if err != nil {
 		return fmt.Errorf("refund %d of payment %d: %w", refund.RefundID, refund.PaymentID, err)
 	}
-	if !handled {
+	if settled == nil {
 		return nil
 	}
 	if h.kicker != nil {
@@ -141,15 +136,15 @@ func (h *Handler) refundRequested(ctx context.Context, ev *eventv1.OrderEvent) e
 	}
 	log := h.logger.With("refund_id", refund.RefundID, "payment_id", refund.PaymentID, "order_id", refund.OrderID,
 		"amount", refund.Amount, "currency", refund.Currency)
-	if refund.Succeeded {
+	if settled.Succeeded {
 		orderRefunds.Add(ctx, 1, orderRefundSucceeded)
 		log.InfoContext(ctx, "order refund paid out")
 		return nil
 	}
 	// 订单服务核对过件数和金额才发的请求，这里却不能退：两边对这笔钱的认识不一样，要有人看。
 	orderRefunds.Add(ctx, 1, orderRefundFailed)
-	otelx.SetReason(ctx, refund.FailReason)
-	log.ErrorContext(ctx, "order refund refused", "reason", refund.FailReason)
+	otelx.SetReason(ctx, settled.FailReason)
+	log.ErrorContext(ctx, "order refund refused", "reason", settled.FailReason)
 	return nil
 }
 
