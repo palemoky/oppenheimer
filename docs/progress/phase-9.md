@@ -1,6 +1,6 @@
 # 阶段 9、10 和之后（风控、位置服务、12-26 的优化）的进度摘要
 
-2026-12-21 到 12-26：阶段 9 风控、阶段 8 留下的问题、阶段 10 的运维地图和配送进展，以及一轮优化。
+2026-12-21 到 12-28：阶段 9 风控、阶段 8 留下的问题、阶段 10 的运维地图和配送进展，一轮优化，文档整理和代码简化。
 逐次会话的断点没有保留，要查用 `git log -- docs/PROGRESS.md`。
 
 ## 做成了什么
@@ -53,6 +53,21 @@
 - #68、#70：`gate.Adjust` 和加锁改成幂等，`redisx.Open` 等连接握完手（[ADR-0088](../adr/0088-idempotent-gate-adjust-and-pool-handshake.md)、[笔记](../notes/redisx-warmup-and-retry.md)）。#69、#70 已上集群。
 - 偶发失败的测试 12-26 修了一轮；`TestFlashSaleNeverOversells` 之后在 CI 上又失败过一次，原因没有查到（见 [PROGRESS](../PROGRESS.md)）。
 
+### 12-27 的文档整理（PR #72）
+
+- `docs/` 压了一遍：`progress/` 每阶段一页，`plan/` 里做完的阶段只留结论和数字，`infra/cluster-state.md` 改成按组件写现状；`design/`、`notes/` 的正文没有动。
+- “只记结论，不记流水”的规则写进了 `AGENTS.md` 的“结束时”。
+
+### 12-28 的代码简化（PR #73）
+
+主人让审查代码、把实现改得更短更好懂。全仓库非测试的 Go 代码约 9.8 万行，用复杂度和重复度的检查扫了一遍，细读了排在前面的几处，做了五项；Go 文件合计少了约 350 行，另加 `pkg/envx` 265 行（含测试）。
+
+- **配置加载**：`pkg/envx` 的 `Reader` 把“读、判错、判范围”收进一次调用，只记第一个错误。九个服务的 `loadConfig` 改成一个变量一行；order 的从 271 行变成读变量 102 行加 `config.validate` 54 行（变量之间的约束都在后者里）。各服务自己的 `envInt`、`envDuration`、`splitList` 删掉了。列表的报错只说第几项、不带值（DSN 里有密码）。
+- **topic**：`kafkax.DeclareTopics` 用一个临时连接声明 topic，`TopicSpec.DLQPartitions` 带出死信 topic；order 启动时的四个管理连接（建 topic 一个、读三个 topic 的分区数各一个）合成一个。
+- **事务的结果用返回值带出来**：订单（`transition`、申请退款、退款答复、支付结果）、券（锁、核销、释放、退款）、库存（预占、确认、释放）、支付（退款）共 12 处，原来都在会重做的事务闭包开头把外面的变量清零，漏一处就把一次被回滚的尝试的结果带出去。现在用各服务的 `inTxValue`（泛型方法）和 `mysqlx.InTxValue`，没提交就是零值。
+- **拆函数**：`HandlePaymentEvent` 从 155 行变成 41 行加 `applyPayment`（事务体）、`paymentDisposition`（纯函数，决定接受还是退款，有表格测试）、`markPaid`；券的 `lock` 拆出 `replayLock`、`lockCoupons`，`InsertLockOrLock` 自己把已有的记录读出来（`lock`、`release` 不再各写一遍“撞了唯一键之后再锁再读”）。
+- **注释**：讲经过的句子（原来是多少、哪天的哪次实验）删掉或改成现在时，只删文档里已经有的；理由和数字都留着。
+
 ### 运维
 
 - 镜像仓库清理过，规则和做法见 [cluster-state](../infra/cluster-state.md)。
@@ -80,6 +95,14 @@
 - 12 份判分的抽查推后了。
 - `loadtest.sh recon` 不带券的库；`preflight` 的消费延迟一项常态不过（各轮带 `ROUND_SKIP_PREFLIGHT=1`）。
 - 下一个阶段没有定。
+
+### 12-28 的代码简化留下的
+
+- risk 的 `KAFKA_BROKERS` 还用自己的 `splitList`：`TestLoadConfigOverrides` 要求结尾多一个逗号也接受，和 `envx.List` 的规则相反，改哪边没有定。它的注释和日志说“不设就不记决策”，实际不设时用的是默认地址 `127.0.0.1:9092`，只有设成 `","` 才是不记。
+- 没有改成返回值的三处：location 的派单库（`dispatch/store.go` 的 `Expire`、`Fail` 等）、coupon 的 `store.grant`、coupon 的 `claim`（同一个闭包先后交给两条路径用）。前两处的事务不重做，出错时已经手工清零。
+- 库存的 `release` 还是“`InsertReservationOrLock` 之后再锁再读”，没有照券的那样合成一个方法。
+- 各服务的配置不一致的几处，只记下、没有动：`ORDER_EVENTS_CONCURRENCY` 在 coupon、inventory、payment、location 都没有上限（注释说要和连接池配合）；`DRAIN_DELAY` 在 orderindex 是迁移和连 Kafka 之后才读的，cdc 不读；`REDIS_POOL_SIZE` 只有 order、coupon 能配；recon 的 `splitDSNs` 不拒绝空的一项；coupon 的 `run` 里停止顺序的注释把“再 gRPC、HTTP”写了两遍。
+- 券的 `landTx`（认知复杂度 50）没有拆：已经按三段写了，注释也对应，拆了收益不大。
 
 ## 主人定过、以后仍然要遵守的决定
 
