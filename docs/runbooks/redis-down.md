@@ -34,11 +34,11 @@
 
 ## 常见的原因和各自的处理
 
-1. **断电后 AOF 文件尾部是 0，从库起不来。** 2026-11-17 `redis-gate-1` 两次（[PROGRESS](../PROGRESS.md) 里搜 `redis-gate-1`）：宿主机断电，`appendonly.aof.N.incr.aof` 尾部几百字节全是 0，Redis 把它当格式错误而不是截断，`aof-load-truncated` 救不了，CrashLoopBackOff。修法：在 Pod 所在节点上把 `appendonlydir` 和 `dump.rdb` 挪走（不要删，先留着），删 Pod 重建，它作为从库向 Sentinel 问到主库后全量同步；核对三个 Sentinel 都报 `master-link-status ok`。**先确认另一个实例是好的主库**，它坏的时候如果是主库，断电前没同步出去的写入会丢（那次丢的是限流和租约这类会过期的键）。
+1. **断电后 AOF 文件尾部是 0，从库起不来。** 2026-11-17 `redis-gate-1` 两次：宿主机断电，`appendonly.aof.N.incr.aof` 尾部几百字节全是 0，Redis 把它当格式错误而不是截断，`aof-load-truncated` 救不了，CrashLoopBackOff。修法：在 Pod 所在节点上把 `appendonlydir` 和 `dump.rdb` 挪走（不要删，先留着），删 Pod 重建，它作为从库向 Sentinel 问到主库后全量同步；核对三个 Sentinel 都报 `master-link-status ok`。**先确认另一个实例是好的主库**，它坏的时候如果是主库，断电前没同步出去的写入会丢（那次丢的是限流和租约这类会过期的键）。
 2. **主库被切走、Pod 重启得比判定下线还快。** Sentinel 判定下线要 5 秒，Pod 两三秒就回来，有十几秒两个实例都自认为主库，之后旧主被改成从库（2b 笔记 2.2）。那次没有写入到达旧主，是因为客户端的旧连接随 Pod 重建断了。不用处理，看最后 Sentinel 的主库是谁。
 3. **闸门内存写满，写入报 OOM。** 见 [redis-gate-memory.md](redis-gate-memory.md)。
 4. **缓存集群的主库重启后是空的。** `redis-cache` 不持久化，主库快速重启会带着空数据继续当主库，从库随之变空（2b 笔记 3.1）。缓存和限流可以接受，不用处理。
-5. **宿主机重启或虚拟机调内存。** 三台虚拟机逐台重启，集群自己恢复，Sentinel 会切一次（PROGRESS 里 ADR-0030 第 5 项那次）。等恢复，再核对主从。
+5. **宿主机重启或虚拟机调内存。** 三台虚拟机逐台重启，集群自己恢复，Sentinel 会切一次。等恢复，再核对主从。
 6. **OOMKilled**（推断，没有遇到过）：闸门容器 1 Gi 而 `maxmemory` 768mb，缓存 128mb，正常不会；`describe` 的 `Last State` 能看到。
 7. **只有 exporter 连不上**（推断，没有遇到过）：实例本身是好的，应用没报错。
 

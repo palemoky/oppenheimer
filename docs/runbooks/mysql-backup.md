@@ -41,7 +41,7 @@
 
 ## 常见的原因和各自的处理
 
-1. **备份 Job 被 OOMKilled。** 订单库灌数之后，输出文件在 NFS 上的页缓存把内存撑满，Job 被杀；内存提到 1 Gi 后三个实例备份成功（[PROGRESS](../PROGRESS.md) 里 3b 灌数那一段，设计 3b 第 6 节）。数据继续长大后可能再来。处理：加大 Job 的内存（`deploy/charts/mysql/values.yaml` 的备份资源），`scripts/cluster/middleware.sh mysql` 下发。
+1. **备份 Job 被 OOMKilled。** 订单库灌数之后，输出文件在 NFS 上的页缓存把内存撑满，Job 被杀；内存提到 1 Gi 后三个实例备份成功（设计 3b 第 6 节）。数据继续长大后可能再来。处理：加大 Job 的内存（`deploy/charts/mysql/values.yaml` 的备份资源），`scripts/cluster/middleware.sh mysql` 下发。
 2. **失败的手工备份 Job 留着没人看。** 2026-11-18 两个手工 Job 失败后留了四天没人知道（`mysql-order-0-backup-manual-261118173325` 等，设计 3c 第 1.1 节）；那就是 3c 要加这条告警的由头之一。失败的 Job 不会自己消失：看完日志再 `kubectl -n mysql delete job <名>`。
 3. **从库复制断了，备份脚本拒绝执行。** `backup.sh` 里 `SHOW REPLICA STATUS` 为空或两个线程不是 `Yes` 就直接失败，宁可没有备份也不要一份假的新备份（2b 笔记 11.2）。先修复制，再手工补一份。从节点非正常关机之后没重建的从库备出来的备份不可信（[ADR-0032](../adr/0032-replica-relaxed-durability.md)）。
 4. **NAS 掉线或 NFS 写不进去。** 备份写在 NFS 的 PV 上（`deploy/cluster/mysql/backup-pv.yaml`），先写 `.tmp-*` 再改名，半截的不会被当成备份。Job 的日志里会是写文件或挂载失败；`describe pod` 的 Events 里有挂载错误。NAS 本身的恢复不在这里。
@@ -52,7 +52,7 @@
 
 - 手工补一份并等它完成：`scripts/cluster/middleware.sh mysql-backup [mysql-order-0]`（不带参数是三个实例），输出里有 `backup ok`；`mysql-backup-list` 里多了一份新时间戳。
 - `time() - kube_cronjob_status_last_successful_time{namespace="mysql",cronjob=~".*-backup"}` 回到 26 小时以下（见上，第 6 条的限定）；告警在下一个求值周期消失。
-- 内容是否完整（退出码为 0 不说明内容完整）：用恢复演练 `scripts/cluster/mysql-restore-drill.sh` 比对。服务在跑时演练会报不一致（PROGRESS 里记过），以对账为准：
+- 内容是否完整（退出码为 0 不说明内容完整）：用恢复演练 `scripts/cluster/mysql-restore-drill.sh` 比对。服务在跑时演练会报不一致（见[阶段 2 摘要](../progress/phase-2.md)），以对账为准：
 
   ```
   KUBECONFIG=~/.kube/oppenheimer.yaml kubectl -n oppenheimer create job --from=cronjob/recon-hourly recon-manual-$(date +%H%M)

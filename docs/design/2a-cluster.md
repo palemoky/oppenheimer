@@ -327,7 +327,7 @@ server 上 k3s 进程自己占 638 MiB（apiserver、etcd、调度器等都在�
 - `smoke.sh` 没有单独写，入口的检查在 `addons.sh smoke`（`make cluster-smoke`）里；DNS、镜像拉取、仓库推拉这几项是手工跑的，没有自动化。
 - 持有入口地址的节点被关掉后多久恢复，没有量（阶段 4）。
 - 入口的 Envoy 只有 1 个副本，它所在的节点挂了入口就断到 Pod 被重建为止。阶段 4 之前要改成 2 个并分散到两个节点。
-- 版本登记、笔记见 PROGRESS。
+- 版本登记见 [versions.md](../infra/versions.md)，笔记见 [2a 笔记](../notes/2a-cluster.md)。
 
 ## 13. 不在 2a 做的
 

@@ -6,8 +6,8 @@
 
 ## 2a 集群搭建
 
-- [x] 宿主机准备：装 KVM 和 libvirt，有线网卡接到网桥 `br0`（`scripts/cluster/host-setup.sh`）；换上 1TB 的盘放虚拟机磁盘
-- [x] 设计文档 [design/2a-cluster.md](../design/2a-cluster.md)，主人已确认
+- [x] 宿主机准备：装 KVM 和 libvirt，有线网卡接到网桥 `br0`（`scripts/cluster/host-setup.sh`）
+- [x] 设计文档 [design/2a-cluster.md](../design/2a-cluster.md)
 - [x] Ubuntu 上用 KVM 创建 3 台虚拟机（`scripts/cluster/vm.sh`），资源分配写入 `docs/infra/hardware.md`
 - [x] 安装 k3s：1 server + 2 agent，内嵌 etcd，CNI 先用 flannel（见 ADR-0001、ADR-0026）
 - [x] MacBook 配置 kubeconfig，能远程操作集群
@@ -36,7 +36,7 @@
 
 ## 2c 服务上集群
 
-- [x] 设计文档 [design/2c-services.md](../design/2c-services.md)，主人已确认（2026-11-15）
+- [x] 设计文档 [design/2c-services.md](../design/2c-services.md)（2026-11-15）
 - [x] 节点号在多副本下的分配：没设 `WORKER_ID` 时从本服务的 MySQL 租（ADR-0028，`pkg/idgen` 的租约；本机 `make lint test e2e` 通过；集群上四个 Pod 各租到不同的号，滚动时新旧各占一个。租约所在的库不可用时受理被拒绝再恢复、`kill -9` 之后 30 秒才能被租走，这两种没有在集群上验证）
 - [x] 多阶段 Dockerfile，构建 `linux/amd64` 镜像（`deploy/docker/Dockerfile`、`make images`；七个镜像已推到集群仓库并在节点上跑过）
 - [x] 一个公共 chart 加每个服务一份 values（`deploy/charts/service`、`deploy/cluster/services/`）；六个服务已部署，从入口走通下单到支付到商家索引的整条链路
@@ -59,7 +59,7 @@
 - [ ] cert-manager：证书
 - [ ] Argo CD：GitOps
 - [ ] 灰度发布：Argo Rollouts 或 Ingress 金丝雀
-- [x] 服务网格：把服务之间手写的 Envoy 边车迁到 Istio（设计文档 [2d-mesh.md](../design/2d-mesh.md)，ADR-0029，笔记 [2d-mesh.md](../notes/2d-mesh.md)；主人 2026-11-15 定的，不是“按需”）。Istio 1.32.0 边车模式，六个服务不停机地切了过去（探针 18770 个请求 0 失败）；`make cluster-fault` 八个场景通过，数值和 1d 对得上；`make cluster-e2e`、`make cluster-chaos` 通过；`DRAIN_DELAY` 从 15 秒降到 5 秒；chart 里手写边车的分支已删；从空集群重建验证过（`make cluster-up && make middleware-up && make mesh-up && make deploy && make deploy-seed`）。没有重量的：HPA 的扩容点、经边车和直连的延迟（挪到阶段 3 压测时一起量）
+- [x] 服务网格：把服务之间手写的 Envoy 边车迁到 Istio（设计文档 [2d-mesh.md](../design/2d-mesh.md)，ADR-0029，笔记 [2d-mesh.md](../notes/2d-mesh.md)；2026-11-15 定的，不是“按需”）。Istio 1.32.0 边车模式，六个服务不停机地切了过去（探针 18770 个请求 0 失败）；`make cluster-fault` 八个场景通过，数值和 1d 对得上；`make cluster-e2e`、`make cluster-chaos` 通过；`DRAIN_DELAY` 从 15 秒降到 5 秒；chart 里手写边车的分支已删；从空集群重建验证过（`make cluster-up && make middleware-up && make mesh-up && make deploy && make deploy-seed`）。没有重量的：HPA 的扩容点、经边车和直连的延迟（挪到阶段 3 压测时一起量）
 - [x] 服务之间的访问控制：用网格的 mTLS 严格模式加 `AuthorizationPolicy` 做了（按身份，只管 gRPC 端口），代替了 NetworkPolicy 那一条想防的大部分；gateway 的 HTTP 入口仍然没有限制
 
 ## 验收标准
@@ -73,7 +73,7 @@
 
 Pod 生命周期与探针；Service、kube-proxy、Ingress 的流量路径；调度（亲和、污点、优先级）；requests 与 limits 对调度和 OOM 的影响；StatefulSet 与 Deployment 的区别；Operator 模式；HPA 工作原理；滚动发布如何做到零中断；gRPC 负载均衡；etcd 与控制面组件职责。
 
-节点维护的补充（2026-12-26 逐台重启，[runbooks/node-reboot.md](../runbooks/node-reboot.md) 的“历史”）：卷在节点本地的有状态 Pod，drain 挪不走它，只是换一种方式停；逐台重启时“上一台回来了”不等于“可以动下一台”，要看的是每一组的主库和多数票现在落在哪：Redis Cluster 的从库在主库所在节点重启时被提升，节点回来后主库不会自己换回去，两个主库挤在一个节点上时再重启它就丢了多数票；MySQL 没有自动切换时主库所在的节点重启就是这一组的写入中断；PDB 只管自愿的驱逐，管不了重启。
+节点维护的补充（[runbooks/node-reboot.md](../runbooks/node-reboot.md)）：卷在节点本地的有状态 Pod，drain 挪不走它，只是换一种方式停；逐台重启时“上一台回来了”不等于“可以动下一台”，要看的是每一组的主库和多数票现在落在哪：Redis Cluster 的从库在主库所在节点重启时被提升，节点回来后主库不会自己换回去，两个主库挤在一个节点上时再重启它就丢了多数票；MySQL 没有自动切换时主库所在的节点重启就是这一组的写入中断；PDB 只管自愿的驱逐，管不了重启。
 
 2c 补充（设计文档 [2c-services.md](../design/2c-services.md)，ADR-0028）：
 

@@ -1,37 +1,106 @@
 # 集群现在的状态（明细）
 
-从 `docs/PROGRESS.md` 的“集群现在”一节搬过来的（2026-12-26，那一节太长）。`PROGRESS.md` 里只留概况和这次会话动过的地方；**动集群之前先读这里**，动过之后把对应的那一条改成现在的样子，并写上是什么时候看的。
+`docs/PROGRESS.md` 的“集群现在”只写概况，这里是明细。**动集群之前先读这里。**
 
-每一条是不同时候核对的，开头那一段写着各自的时间。没有重新核对过的不要当成现在的事实，用之前先看一眼集群。
+怎么更新：动过集群之后把对应的小节**整节改成现在的样子**，不在下面叠新的一条，小节标题后面写上是哪天核对的。经过（几点做的、release 第几版、探针成功几次）不写在这里。没有重新核对过的不要当成事实，用之前先看一眼集群。
 
-**节点、coupon 和 gateway 的镜像和配置、两个对账 CronJob、在响的告警、故障对象、闸门的 Redis 是 2026-12-23 02:40 UTC 看的；其余服务的镜像和副本数是 12-22 16:20 UTC 看的（order 除外，见下）；风控的配置是 12-22 12:00 UTC 看的；coupon 的开关是 12-21 07:10 UTC 看的；券的三个库的结构是 12-20 18:20 UTC 看的；`mysql-main` 的盘是 12-20 16:50 UTC 看的；payment、order 的 Pod、另两个库的迁移是 12-20 05:36 UTC 看的；其余 Pod、故障对象是 12-19 05:00 UTC 看的；MySQL、Redis、cdc、Kafka 是 12-15 12:45 看的；其余各条是 12-07 看的，没有重新核对。**
+## 概况（2026-12-26，宿主机关机之前）
 
-- **宿主机 12-23 03:55 UTC 关机修无线网卡，关机前八个业务服务和探针都缩到了 0；12-24 02:37 到 04:47 UTC 开过一次机，没有动集群；12-25 11:57 UTC 起开着，12:21 UTC 升级包之后又重启了一次，约 12:26 UTC 核对过节点、中间件、主从、cdc 都正常；12:29 UTC 八个服务回到 2 个副本、探针起了，12:43 UTC 在响的是 `MySQLBackupStale`（三个，等 19:00 UTC 的备份）、`ReconNotRunning`（12:43 手工的 `recon-daily` 刚跑完，没有再看它消没消）、`NodeRebooted`（三个）和 Watchdog（见“上次做到哪”）。下面各条除了副本数，写的是 12-23 关机之前的样子，没有逐条重新核对。**三个节点 Ready，`Kafka` 资源 Ready。压测停着（12-25 15:39 UTC 跑完一次 10 分钟的骑手上报，gateway 15:40 UTC 恢复平常的配置，release 的 revision 是 101；15:42 UTC 在响的是 `MySQLBackupStale` 三个和 Watchdog），本机起着 compose 全套、九个服务和 10d 的演示程序（见“上次做到哪”）。没有进行中的故障实验，没有 `NetworkChaos`，`oppenheimer` 上没有 Chaos Mesh 的注解，命名空间 `oppenheimer-e2e` 删了，三个备份的 CronJob 都没有暂停；`oppenheimer` 和 `redis` 里各有几个 `spec` 为空的 `PodNetworkChaos` 对象（基线和 K7 的痕迹，没有删）。
-- **在响的告警**（12-23 02:40 UTC）：下单可用性的中速、慢速燃烧和支付可用性的中速燃烧（order 的断库实验烧掉的，会自己消）和 Watchdog。gateway 是平常的配置（按地址的限流开着），gateway、order 的 KEDA 没有暂停。告警规则和看板 12-20 09:23 UTC 下发过，带 coupon 的 `CouponExpireStalled`、`CouponExpireFailing` 和看板上过期、提醒的三个面板；**12-22 约 12:38 UTC 又下发了一次，多 `RiskUnavailableFast`（PR #57）**。
-- **风控（12-22 12:00 UTC 看的）**：risk `e50dbfc-p4` 两个副本，**CPU requests 300m 加边车 100m（12-22 12:48 UTC 部署，清单在 `main` 上，PR #57；退回：`risk.yaml` 改回 100m、去掉 `istio.proxy` 再 `services.sh deploy risk`）**，**gateway 到 risk 的 `maxEjectionPercent` 是 50（12-22 10:50 UTC 下发，清单在 `main` 上，PR #55；退回：改回 100 再 `services.sh deploy gateway`）**，gateway 也换成了 `e50dbfc-p4`（带 `RISK_ADDR: risk:9089`；**退回**：values 里删掉这一行再部署，或者关 gateway 的开关 `risk`）。`mysql-main` 多 `risk_db`（规则集第 1 版是默认的那份；留痕里有部署时验证留下的几百行，用户 88000201、88000202）；命名空间 `redis` 多 `redis-risk`（单实例，在 `k3s-server`，不持久化）；网格里多 risk 的路由、并发上限和访问控制 `risk-callers`；Secret `risk-verify`（验证凭证的密钥，脚本生成的，轮换见 `docs/runbooks/risk-rules.md`）。消费组 `risk.decisions`、`risk.features`。看板 `Oppenheimer / risk 风控`。发布规则集、回放用 `scripts/cluster/risk.sh`。12-22 压测留下的：SKU 14457 到 14487（商家 7）、SKU 14488 到 14518、约 67 万笔订单、券的模板 15 和批次 49（总量 50 万，领了约 4.9 万张）、留痕里攻击号段 9000000000 起的记录；`redis-risk` 35 MiB；仓库里多一个 chaos 镜像 `848a1ad-r9`（带着没提交的 Dockerfile 修复构建的）。
-- **节点和 MySQL**（12-23）：两个工作节点的 kubelet 放行 `net.ipv4.tcp_retries2`（`configz` 里 `allowedUnsafeSysctls` 三项）；三组 MySQL 六个实例 01:37 到 01:40 UTC 重启过，`tcp_retries2=6`，主库都是序号 0。回退：chart 的 `tcpRetries2` 设成 `null` 再 `middleware.sh mysql`。
-- **2026-12-25 19:56 UTC 看的，以这一条为准**（下面各条里和它不一致的是旧的）：gateway `e50dbfc-p4`（release 第 102 版，12-25 19:55 UTC，只把路由里通往服务的规则挪到第一条，没有滚动；第 100、101 版是 12-25 15:28、15:40 UTC 上一个会话配着 10c 的压测部署的），risk `e50dbfc-p4`，order `3dd027c-p4`，coupon `203bb57-p4`，payment `27a2035-p4`，inventory `b08e397-p4`，orderindex `289bbed-p4`，location `1fea6bc-p4`，cdc `a5e9bfd`，`recon-changes` `51ffeb9-p4`、`recon-stock` `6b115e4`、`recon-totals` `4cf911d`，探针 `chaos:e3c3ca7`；业务服务都是两个副本、全部就绪。入口上通往 gateway 的集群名是 `httproute/oppenheimer/gateway/rule/0`。在响的告警（20:07 UTC）：只有 Watchdog。`MySQLBackupStale` 在 19:56 还对着 `mysql-main-backup` 响（宿主机 12-23 到 12-25 关机漏掉的），当晚 19:00、19:30、20:00 UTC 三个备份任务都成功之后消了。
-- **2026-12-26 03:50 UTC 看的**（inventory、location、order、payment 的镜像被下面 09:15 UTC 那一条取代，其余以这一条为准）：七个服务换成了 `a52a86f-p4`（PR #68 分支的头，带 #67 的慢客户端修复和 #68 的 `Adjust` 幂等、连接池握手；带 `faults` 标签构建，部署时没有带 `GO_TAGS`；渲染和线上只差镜像标签，都没有迁移）。inventory、order、coupon、risk、payment、location 是 03:27:50 到 03:29:54 UTC 部署的（release 第 45、53、18、5、40、5 版），gateway 是 03:42:34 到 03:42:56 UTC（第 104 版，当时开着 2000 条订阅，见阶段 10 计划“量了”一条）。**退回用的标签**：gateway `b46741e-p4`、location `b46741e-p4`、order、coupon、risk `54a41b4-p4`、payment `27a2035-p4`、inventory `b08e397-p4`。orderindex（`289bbed-p4`）、cdc、recon 没有动。六个服务滚动时操作端的探测没有起来（脚本没有执行权限），那一段只有 Prometheus 里 gateway 的状态码可看：只有 200 和 202；gateway 滚动时探测是开着的，全是 200。新 Pod 的日志里 INFO 以外的只有 go-redis 发现哨兵的那几行和 order 启动时原有的一条 WARN。量订阅留下的：用户 88200000 到 88200499 和 88199999 各一笔已支付、已送达的配送订单（共 501 笔，门店 81，SKU 3001，骑手是数据文件里城市 1 的头 520 名，都已下线）；`location.sh check` 三条不变量成立。在响的只有 Watchdog。本地删掉了已经合并的分支和 `phase-6c-approval` 这个 worktree，集群上没有删任何东西：`oppenheimer` 里已经没有 `PodNetworkChaos`（`redis` 里有六个空的，属主是 `redis-cache` 的 Pod，没有动）；镜像仓库当时没有清（约 600 个标签；**12-26 06:33 UTC 清了，见下一条**），这次又多了七个服务的 `a52a86f-p4` 和 chaos、bench 用的十一个 `a52a86f-dirty-20261226035234`、`a52a86f-dirty-20261226034931`（后一个只推了一部分）。**04:43 UTC 看的**：`make cluster-chaos`（03:52 到 04:19，第一遍放不下、第二遍降副本后通过）和 `make cluster-bench`（04:19 到 04:42）都跑完并自己清理了，`oppenheimer-e2e` 不在了；三个节点 Ready，没有不在 Running 的 Pod，90 分钟里除了 Watchdog 没有告警响过；操作端没有留下端口转发和探测。结果在阶段 8 计划“4. `chaos.sh`、`fault.sh`、`bench.sh` 带上三个新服务”下面。
-- **镜像仓库（2026-12-26 06:34 UTC 看的）**：主人同意后清过一遍。06:31 到 06:32 UTC 按标签删了 521 个（`DELETE /v2/<仓库>/manifests/<标签>`，distribution 3.1.2 支持只摘标签；要删的里有 20 个和要留的是同一个镜像，所以没有按摘要删），06:32:53 到 06:33:01 UTC 在仓库的 Pod 里跑了 `registry garbage-collect --delete-untagged /etc/distribution/config.yml`（先 `--dry-run`，把它要删的 652 个 manifest、1252 个 blob、604 个层链接和要留的标签用到的对过，没有交集），06:33:13 UTC `kubectl -n registry rollout restart deploy/registry`（清它内存里的 blob 缓存；Deployment 上多了一个 `restartedAt` 注解，清单里没有，无害）。**现在 96 个标签**（之前 617 个），blob 1.1G（之前 3.3G）。留的规则：当时的 Pod、ReplicaSet、Job、CronJob 引用的，九个 release 的 helm 历史里的（各留最近 10 版），本文件点名的退回用的标签，四个 `*-1a`，`test/busybox:1.37.0`（`chaos-smoke.sh` 写死在用），chaos 的 `848a1ad-r9`（`LOADTEST_IMAGE_TAG`）。清完核对过：96 个标签的摘要和清之前一样，它们的 index、子 manifest、config、各层（408 处引用）都还取得到，risk、gateway 各一个镜像的层整个下载下来对过 sha256。**后果**：上一条写的退回用的标签都还在；e2e、chaos、bench 的两整套（`a52a86f-dirty-20261226035234`、`3556722-dirty-20261222160317`）删了，下次跑要重新构建，`E2E_SKIP_IMAGES=1` 没有现成的标签可带；阶段计划、ADR 里记着的更早的实验用的标签（多数是 12-03 之前的）现在仓库里没有了，要用得从那个提交重新构建，带 `-dirty-` 的重建不出来。名单、每个标签的摘要、回收的日志在 `tmp/registry-cleanup/`（不入库）。以后再清照这个做法：先确认没有别的会话在推镜像；只按标签删；回收之前一定先 `--dry-run` 对一遍。
-- **三台虚拟机升级并逐台重启（2026-12-26 07:50 UTC 看的，以这一条为准）**：07:32 到 07:36 UTC 三台各装了 43 个包，07:36:56、07:40:25、07:43:17 UTC 依次正常重启 `k3s-agent-2`、`k3s-agent-1`、`k3s-server`，**内核都是 7.0.0-56**（7.0.0-48、7.0.0-44 留着），没有待装的包。经过和数字在 [runbooks/node-reboot.md](../runbooks/node-reboot.md) 的“历史”。重启之后：三个节点 Ready，没有不在 Running 的 Pod，服务的 Pod 都在原来的节点上；三组 MySQL 主库仍是序号 0（`mysql-main-0`、`mysql-order-1-0` 在 `k3s-agent-2`，`mysql-order-0-0` 在 `k3s-agent-1`），半同步 ON；Kafka 三个 broker、没有副本不足的分区。**和下面各条不一样的两处**：闸门 Redis 的主库现在是 `redis-gate-1`（`k3s-agent-2`），没有切回；**缓存 Redis 的主库现在是 0（`k3s-agent-1`）、1（`k3s-server`）、2（`k3s-agent-2`），从库是 4、5、3**：重启之后 0、5 两个主库挤在 `k3s-agent-1` 上，07:55 UTC 主人同意后在 `redis-cache-1` 上 `CLUSTER FAILOVER` 改回了三个节点各一个，`redis-cache-pairing.sh check` 没有 `ANOMALY`。在响的：`NodeRebooted`（约 30 分钟后自己消）、`MeshEndpointEjected` 和 Watchdog。
-- **#69、#70 上集群（2026-12-26 09:15 UTC 看的，这四个服务的镜像以这一条为准）**：主人说“69和70上集群”。inventory、location、order、payment 换成 `f1a822f-p4`（`main` 的头，#70 的合并提交；带 `faults` 标签构建，工作区里只有没提交的文档改动，所以显式给了 `IMAGE_TAG`；部署时没有带 `GO_TAGS`）。`a52a86f` 到 `f1a822f` 之间代码只动了 `pkg/lock`（用它的是 order、inventory、payment）和 `services/location`，没有迁移，`deploy/` 没有变；四个服务的渲染和线上只差镜像标签。09:11:20 到 09:12:45 UTC 一条 `services.sh deploy inventory location order payment` 依次滚动（release 第 46、6、54、41 版），**退回用 `a52a86f-p4`**。gateway、coupon、risk 仍是 `a52a86f-p4`，orderindex、cdc、recon 没有动。滚动期间探针（每秒 1 单）成功 180 次、失败 0 次，gateway 10 分钟里只有 200 和 202；新 Pod 的日志里 INFO 以外的只有 go-redis 发现哨兵的那几行和 order 启动时原有的一条 WARN。闸门 Redis 上七把锁（order 的两个转发、清扫、回收，payment 的处理和转发，inventory 的对账）都有持有者、在续期，隔 40 秒看发号没有变。地图经 `port-forward` 看过（页面、`stores`、`dispatches`，数在阶段 10 计划“叠门店”那一项），看完关了；`location.sh check` 三条不变量成立。**09:12:09 UTC Prometheus 往 Alertmanager 发告警有一次 `EOF`**，两条 `PrometheusErrorSendingAlerts…` 从 09:12:38 起 pending；15 分钟里发了 8 次、错 1 次，Alertmanager 自己的日志里没有东西。12-25 20:56 UTC 也有过一模一样的一次，两次都在 `services.sh deploy` 进行中或刚结束的一两分钟里；原因没有查（主会话的猜测：复用的空闲连接被对端先关了，和部署是不是有关不知道）。pending 的那两条按规则要错误率连续 15 分钟超过 1% 才响，这次 09:17 UTC 消了，没有响。在响的只有 Watchdog。**镜像仓库现在 100 个标签**（上面那一条的 96 个加这四个）。
-- **宿主机关机之前的准备（2026-12-26 09:41 UTC 看的，副本数以这一条为准）**：主人说要关机超过一天。09:38 UTC 照 [runbooks/planned-shutdown.md](../runbooks/planned-shutdown.md) 第 1 步停了探针、把八个业务服务缩到 0（gateway、order 是给 ScaledObject 加 `autoscaling.keda.sh/paused-replicas=0`，其余六个是 `kubectl scale --replicas=0`），09:39:57 UTC 八个都是 0/0；cdc、`recon-changes`、`recon-stock`、`recon-totals` 没有停。09:40:08、09:40:39 UTC 两次看三组 MySQL：`gtid_executed` 不变，主从相同，从库两个线程都是 `Yes`。09:41 UTC cdc 的 `order-0`、`order-1` 位点和 `mysql-order-0-1`、`mysql-order-1-1` 的 `gtid_executed` 相同。Kafka 没有副本不足的分区。**关机是主人自己做的，这里没有记到它发生没有。**开机之后照手册的“开机之后”把服务和探针起回来（先问主人）。
-- 2026-12-26 02:17 UTC 看的（镜像的部分被上一条取代）：location、gateway 都是 `b46741e-p4`（02:01、02:03 UTC 部署，release 第 4、103 版；从 `main` 的 `b46741e` 构建，带 `faults` 标签，部署时没有带 `GO_TAGS`；都没有迁移，退回用 location `1fea6bc-p4`、gateway `e50dbfc-p4`）。gateway 的路由现在三条规则：`rule/0` 通往服务，`rule/1` 是 `/api/v1/streams`（名字 `streams`，自己的流量策略 `gateway-streams`：在途上限 4096、不设请求超时、流最长 15 分钟、60 秒没有数据算死），`rule/2` 是骑手路径的 404。其余镜像同下一条。三个节点 Ready，没有不在 Running 的 Pod，在响的只有 Watchdog，没有 pending 的。冒烟留下的：用户 88000004 一笔已支付、已送达的配送订单 `924483041706180612`（SKU 14326，门店 880000，骑手 660000 已下线）。**看板 03:01 UTC 下发了**（`monitoring.sh dashboards`，主人说待定项按建议做；事先比过：9 个里只有 location 那一个和仓库不同，没有要删的），现在 9 个看板都和仓库一致；location 看板上“用户查进展时骑手的位置”有数（冒烟那一单的）。告警规则没有动。
-- **2026-12-25 21:01 UTC 看的，比下面那一条新**：risk、coupon、order 都是 `54a41b4-p4`（20:52、20:54、20:55 UTC 部署，release 第 4、17、52 版；从 PR #65 的分支 `post-10d-optimizations` 构建，带 `faults` 标签；都没有迁移，退回用 risk `e50dbfc-p4`、coupon `203bb57-p4`、order `3dd027c-p4`）。其余镜像没有变。两条 `PrometheusErrorSendingAlerts…` 20:57 到 21:02 UTC pending 过（20:56:39 一次连接重置，自己消了，原因没有查）；21:02 在响的只有 Watchdog。
-- **告警规则 2026-12-25 20:16 UTC 下发过**（`monitoring.sh rules`）：比 12-22 那一版多 `CouponClaimUnavailable`，五个 PrometheusRule 和仓库一致；20:18 UTC 看 Prometheus 里共 267 条告警规则，没有求值失败的。看板没有重新下发。
-- **镜像**：order `3dd027c-p4`（12-23 01:34 UTC；退回用 `27a2035-p4`，没有迁移）。coupon `203bb57-p4`（12-23 01:19 UTC，PR #60 分支上的提交，带 ADR-0082 和一小时的索引保留时间；退回用 `fd7ba26-p4`，再往前 `ddbf7b1-p4`，都没有迁移，闸门里多的键 `gate:behind_at` 一小时后自己过期；再往前是 `23e461d-p4`、 `1feb8f3-p4`，再往前是 `8662c92-p4`、`51aa378-p4`，迁移 `00007` 只加了一列、旧版本不读它，**退回之后 gated 的批次会被旧版本当成 direct 来领，先别再打它们**；**不能退回分片之前的镜像**：旧表已经改名成 `moved_*`，而且新版本写过数据，出问题往前修）；payment、order、gateway `27a2035-p4`（12-20 05:32 到 05:34 UTC 部署；退回用 gateway、order、coupon 的 `b08e397-p4` 和 payment 的 `289bbed-p4`，次序 gateway、order、payment、coupon，退之前先让处理中的退款走完，recon 不往回退），inventory `b08e397-p4`，orderindex `289bbed-p4`（都带 V6）；两个对账 CronJob 是 recon 的 `51ffeb9-p4`（12-20 13:53 UTC，读券的全局库加分片库；`recon-daily` 带 `coupon`、`refund` 两对），`recon-changes` 12-22 15:24 UTC 也换成了 `51ffeb9-p4`（退回用 `6b115e4`），`recon-stock`（`6b115e4`）、`recon-totals`（`4cf911d`）没有换；仓库里 12-22 多了没有部署的镜像：coupon 的 `3556722-dirty-20261222152318-p4`（带 `REDIS_POOL_SIZE`）和集群 e2e 用的十个 `3556722-dirty-20261222160317`；cdc `a5e9bfd`；agent `fb4c21b`（12-19 换成最终配置 O，并带 MCP 的 `/mcp`；只退掉 MCP 用 `AGENT_IMAGE_TAG=a2e5db3 scripts/cluster/monitoring.sh agent`，退回最小版本用 `2ad4fab`）。六个服务的 release 部署时**没有带 `GO_TAGS=faults`**（没有挂启动开关的 Secret）；只改 values 重新部署时照这样：`IMAGE_TAG=<它现在的 tag> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。构建带故障代码的镜像是 `GO_TAGS=faults scripts/cluster/images.sh all <服务...>`（tag 带 `-p4`），cdc 不带。gateway 按地址的限流是开着的（mixed 570 请求/秒从一个地址打，约三成请求是 429，这是常态）。
-- **MySQL**：三组主从，主库都在序号 0，半同步 ON。三个从库的盘都是 12-06 08:40 UTC 前后新 CLONE 的（停电后重建）。`mysql-main`、`mysql-order-0` 的 helm release 12-06 多了一个 revision（核对时跑了 `middleware.sh mysql`，内容没有变；`mysql-order-1` 没有轮到）。`server.cnf` 有 `admin-address=127.0.0.1`，连接占满时从 Pod 里连 33062 进去。六个 Pod 都带 keepalive 的 sysctl（10、3、3），内存 requests 2304Mi、limits 2560Mi。binlog 保留 1 天。NAS 上多一份手工的 `mysql-main` 备份（`20261202T011724Z`）；最近一次备份是 12-17 19:00 到 20:02 UTC 定时的三份（都成功）；`recon-daily` 12-15 12:36 手工跑的一次差异 0，21:30 定时的那次成功。
-- **Redis**：闸门主库在 `redis-gate-0`（`k3s-agent-1`；12-22 15:57 UTC 强杀 `redis-gate-1` 切过去的，没有切回），内存 162 MiB / 768 MiB（21%，12-23 00:50 UTC；批次 59 的键在 02:20 UTC 前后被卸掉）；`redis-gate` 的 CPU requests 是 100m（过载时它抢不到 CPU，见“等主人定的”第 2 条）；`redis-gate-1` 的卷里有 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的卷里有 `broken-20261206/`，都是坏的 AOF（没有删）。缓存主库是 3（`k3s-server`）、4（`k3s-agent-2`）、5（`k3s-agent-1`），12-06 手工切过一次。
-- **cdc**：`order-0` 管道 12-06 重做过全量，位点是新的；`order-1` 没有动。
-- **分布**：五个服务各两个副本、分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个。优先级：gateway、order、inventory 是 100（不抢占），其余是 0。
-- **券的分片（12-20 13:51 UTC 起）**：`mysql-main` 上是全局库 `coupon_db`（迁移到 `00007`；模板、批次、`coupon_batch_slot`；七张 `moved_*` 旧表 12-21 删了）加分片库 `coupon_db_0`（slot 0、2、4、6）、`coupon_db_1`（slot 1、3、5、7），备份带上了这两个库；`mysql-main` 的 release 是 revision 40。下面“券”那一条里说的 `coupon_db` 的表（券、锁定记录、`outbox`）现在都在分片库里。12-20 压测多了模板 11 和批次 11、13、15、17、19、21，共约 26 万张券（用户号 2^39 起，不清）。12-22 又多了四个 gated 的批次（模板 11，总量各 200 万）：51（71.4 万张）、53（22.1 万张）、55（5.6 万张，另有 10921 人得到过 200、没有券，是断库实验丢的）、57（23.2 万张）；12-23 多了批次 59、61（各 6.7 万张，两次断库实验的，没有丢人）。12-20 分片的冒烟多了模板 9、批次 9（减 1 元，总量 20），88000003 一张已核销的券和一笔已支付的订单，88000004 一张可用的券和一笔取消的订单。
-- **券**：`mysql-main` 上多了 `coupon_db`（备份带上了它）；网格里多了 `coupon` 的路由、两条并发上限和访问控制 `coupon-callers`。库里有冒烟留下的模板 1、批次 1（满 100 减 20，总量 10，12-20 过期）和用户 88000001 的两张券、三笔订单，用户 88000002、88000003 各两张可用的券（验证熔断器时领的）和各一笔 14:01 UTC 下了又取消的订单；12-20 又多了模板 3、批次 3（商家 1 的店铺券，满 100 减 10，总量 100）、88000002 一笔两张券的已支付订单、88000003 三笔失败或取消的订单和三张可用的券；12-20 05:34 UTC 退款的冒烟又多了 88000003 一笔已支付、已退完的订单（两张退款单），它的三张券都可用；SKU 1002 一共卖出 5 件。`coupon_db` 的迁移到 `00004`（`user_coupon.remind_at`、`outbox` 表；Kafka 里多了 topic `coupon.events`）；12-20 09:23 UTC 过期的冒烟又多了模板 5、7 和批次 5、7，88000003 多两张券（一张 `EXPIRED`，一张 12-22 10:23 UTC 到期、等提醒）。别的库的迁移：`payment_db` 到 `00004`、两个订单库到 `00008`（退款的表和 `payments.refunded_amount`），订单表和冷库多了 `coupons` 列。回退：gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
-- **位置服务（阶段 10，12-20 上的集群；镜像是 12-25 14:15 UTC 看的，其余没有重新核对）**：location `1fea6bc-p4`（12-25 14:14 UTC 换的，多了管理端口上的 `/ops/map`，ADR-0085；退回用 `0a657dd-p4`，没有迁移；两个副本，带 `ORDER_EVENTS_CONCURRENCY`；整个服务退回：gateway、order 的 values 删掉 `LOCATION_ADDR` 再部署）；`mysql-main` 多 `location_db`（压测灌的 10 万家门店、5 万名骑手，没有骑手被占，12-25 15:42 UTC 看的）；命名空间 `redis` 多 `redis-geo`（在 `k3s-server`；12-25 15:42 UTC 是空的，没有人上报时地图上没有骑手）；网格里多 location 的路由、并发上限和访问控制 `location-callers`；入口对 `/api/v1/rider/` 答 404；Kafka 多 `dispatch.events`、消费组 `location.order-events`；`recon-hourly` 多一对 `dispatch`；`strimzi-cluster-operator` 在 `k3s-server` 上。
-- **SKU 下次从 14539 起**（14519 到 14538 是 12-23 验 order 回收任务的断库实验用的，14488 到 14518 是 12-22 风控的故障实验和后面两轮 300 单/秒用的，14457 到 14487 是 12-22 风控压测用的，14437 到 14456 是 R1、R2 用的，14326 到 14436 是阶段 10 用的，14286 到 14325 是留出集用的，13986 到 14145 是 R1 用的，14146 到 14185 是 R2 用的，14186 到 14265 是 R3 用的，14266 到 14285 是验证 `s006` 用的）。gateway 两个副本的重启次数是 2 和 1（12-18 验证 `s006` 时被 OOM 杀的，计划内）。
-- Loki（`loki-0`）的重启次数是 3（最后一次是 12-06 16:21 UTC 的 OOM，设计 6b 的 5.3），内存上限 3Gi、单次查询最多读 1 GB、时限 30 秒。
-- Tempo（`tempo-0`）：块列表 12-07 修好了（约 02:30 UTC 看的：块数从 1694 降到 52，轮询没有再出错）；卷里多了 `broken-20261206/`（一个全是 0 字节的块，没有删）。
-- `monitoring` 里多了一个 ConfigMap `agent-ops-notes`（12-06 部署，`data` 现在是空的；压测起来时脚本往里写 `steady-load`，停的时候删）。
-- Agent 的 ClusterRole `oppenheimer-agent-readonly` 12-07 多了 Istio 六种资源的只读。
-- 三组 MySQL 12-07 各多了一个只读账号 `agent`（只有 `PROCESS`、`REPLICATION CLIENT`、`performance_schema` 的 `SELECT`），Secret `monitoring/agent-mysql-auth`。
-- Agent 的 webhook 仍然关着。集群里的 Agent 不参加评测，12-19 起带概况、运维备注（ConfigMap 挂成卷）、Tempo、Istio、MySQL、`podstat`；它卷上的历史运行 2026-12-24 起陆续到期，本地已有一份。
+- **八个业务服务和探针都是 0 个副本**：gateway、order 的 ScaledObject 带着 `autoscaling.keda.sh/paused-replicas=0`，其余六个是 `kubectl scale --replicas=0`。cdc 和三个 recon 的 Deployment 开着。起回来照 [planned-shutdown.md](../runbooks/planned-shutdown.md) 的“开机之后”。
+- 三个节点 Ready；三组 MySQL 主从追平，cdc 的两条管道追平；Kafka 没有副本不足的分区。
+- 在响的告警只有 Watchdog。服务停着的时候“没有数据”类的告警会陆续响，不用管。
+- 没有进行中的压测和故障实验，没有 `NetworkChaos`，命名空间 `oppenheimer-e2e` 不在，三个备份的 CronJob 没有暂停。
+- `redis` 命名空间里有六个 `spec` 为空的 `PodNetworkChaos`（属主是 `redis-cache` 的 Pod），没有删。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
+
+## 镜像（2026-12-26）
+
+| 组件 | 现在 | 退回用（由近到远） |
+|---|---|---|
+| inventory | `f1a822f-p4` | `a52a86f-p4`、`b08e397-p4` |
+| location | `f1a822f-p4` | `a52a86f-p4`、`b46741e-p4`、`1fea6bc-p4` |
+| order | `f1a822f-p4` | `a52a86f-p4`、`54a41b4-p4`、`3dd027c-p4` |
+| payment | `f1a822f-p4` | `a52a86f-p4`、`27a2035-p4` |
+| gateway | `a52a86f-p4` | `b46741e-p4`、`e50dbfc-p4` |
+| coupon | `a52a86f-p4` | `54a41b4-p4`、`203bb57-p4` |
+| risk | `a52a86f-p4` | `54a41b4-p4`、`e50dbfc-p4` |
+| orderindex | `289bbed-p4` | |
+| cdc | `a5e9bfd` | |
+| `recon-changes`、`recon-hourly`、`recon-daily` | `51ffeb9-p4` | `recon-changes` 用 `6b115e4` |
+| `recon-stock` | `6b115e4` | |
+| `recon-totals` | `4cf911d` | |
+| 探针 | `chaos:e3c3ca7` | |
+| 压测和对账工具（`LOADTEST_IMAGE_TAG`） | `chaos:848a1ad-r9` | |
+| 诊断 Agent | `fb4c21b` | 只退掉 MCP 用 `a2e5db3`，最小版本 `2ad4fab` |
+
+- `f1a822f` 是 `main` 上 #70 的合并提交，带 #69、#70；gateway、coupon、risk 在 `a52a86f` 之后没有代码改动。orderindex、cdc、recon 和 `main` 差多少没有核对。
+- 上表的退回都没有迁移要回滚。**coupon 不能退回分片之前（2026-12-20 之前）的镜像**：旧表已经删了。
+- 镜像是带 `faults` 标签构建的（`GO_TAGS=faults scripts/cluster/images.sh all <服务>`，标签带 `-p4`；cdc 不带），**部署时不带 `GO_TAGS`**（没有挂启动开关的 Secret）。只改 values 重新部署：`IMAGE_TAG=<它现在的标签> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。
+- Agent 换版本：`AGENT_IMAGE_TAG=<标签> scripts/cluster/monitoring.sh agent`。
+
+## 节点和调度（2026-12-26）
+
+- 业务服务各两个副本，分在两个工作节点；cdc 在 `k3s-agent-1`；入口 Envoy 两个工作节点各一个；`strimzi-cluster-operator`、`redis-risk`、`redis-geo` 在 `k3s-server`。
+- 优先级：gateway、order、inventory 是 100（不抢占），其余是 0（ADR-0058）。
+- 两个工作节点的 kubelet 放行了 `net.ipv4.tcp_retries2`（`allowedUnsafeSysctls` 三项）。
+- **在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账。** chaos、bench、集群 e2e 在 `oppenheimer-e2e` 里起全套副本放不下，12-26 是降副本跑通的。
+
+## MySQL（2026-12-26）
+
+- 三组主从，主库都在序号 0：`mysql-main-0`、`mysql-order-1-0` 在 `k3s-agent-2`，`mysql-order-0-0` 在 `k3s-agent-1`。半同步 ON。
+- 六个实例：`tcp_retries2=6`（ADR-0083；回退：chart 的 `tcpRetries2` 设成 `null` 再 `middleware.sh mysql`），keepalive 的 sysctl 是 10、3、3（ADR-0060），内存 requests 2304Mi、limits 2560Mi，binlog 保留 1 天。
+- `server.cnf` 有 `admin-address=127.0.0.1`：连接占满时从 Pod 里连 33062 进去。
+- 各有一个只读账号 `agent`（`PROCESS`、`REPLICATION CLIENT`、`performance_schema` 的 `SELECT`），Secret 是 `monitoring/agent-mysql-auth`。
+- `mysql-main` 上的库：`payment_db`（迁移到 `00004`）、`coupon_db`（全局库，到 `00007`）、`coupon_db_0`（slot 0、2、4、6）、`coupon_db_1`（slot 1、3、5、7）、`risk_db`、`location_db`。两个订单库的迁移到 `00008`。
+- 备份的三个 CronJob 在 19:00、19:30、20:00 UTC，备份带着券的三个库。NAS 上另有一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
+
+## Redis（2026-12-26）
+
+- **闸门**（Sentinel）：主库在 `redis-gate-1`（`k3s-agent-2`）。内存上限 768 MiB；CPU requests 100m，过载时它抢不到 CPU。卷里留着坏的 AOF，没有删：`redis-gate-1` 的 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的 `broken-20261206/`。
+- **缓存**（Cluster）：主库是 0（`k3s-agent-1`）、1（`k3s-server`）、2（`k3s-agent-2`），从库是 4、5、3。节点重启之后主库可能两个挤在一个节点上，用 `scripts/cluster/redis-cache-pairing.sh check` 看。
+- `redis-risk`（单实例，不持久化）、`redis-geo`（没有骑手上报时是空的）。
+
+## Kafka 和 cdc（2026-12-26）
+
+- 三个 broker。阶段 8 到 10 加的 topic：`coupon.events`、`dispatch.events`；消费组：`risk.decisions`、`risk.features`、`location.order-events`。
+- 延迟关单的消费组 `order.order-close-delay` 的积压在 900 上下是常态（探针每秒 1 单，900 秒后到期）。
+- cdc 两条管道 `order-0`、`order-1`，读的是 `mysql-order-0-1`、`mysql-order-1-1`。
+
+## 入口和网格（2026-12-26）
+
+- gateway 的路由三条规则：`rule/0` 通往服务（入口上的集群名是 `httproute/oppenheimer/gateway/rule/0`）；`rule/1` 是 `/api/v1/streams`，自己的流量策略 `gateway-streams`（在途上限 4096、不设请求超时、流最长 15 分钟、60 秒没有数据算死）；`rule/2` 对骑手路径答 404。
+- 待命的那个入口 Envoy 上 `streams` 那个集群没走过流量，滚动 gateway 后它上面的新副本要 60 秒才健康；外面的流量不经过它。
+- gateway 按地址的限流开着：压测从一个地址打 570 请求/秒时约三成是 429，这是常态。
+- 入口的 EnvoyPatchPolicy 没有开（主人 12-26 定的先不开）。
+- 访问控制：`coupon-callers`、`location-callers`、`risk-callers`。
+- gateway 到 risk 的 `maxEjectionPercent` 是 50（ADR-0079；退回：改回 100 再 `services.sh deploy gateway`）。risk 的 CPU requests 是 300m 加边车 100m（ADR-0080）。
+
+## 各服务的开关和整体退回
+
+- **风控**：规则集是默认的第 1 版；两条事件喂的规则在观察，没有改成生效（主人 12-26 定的）。发布规则集、回放用 `scripts/cluster/risk.sh`；验证凭证的密钥在 Secret `risk-verify`，轮换见 [risk-rules.md](../runbooks/risk-rules.md)。整个退掉：gateway 的 values 删掉 `RISK_ADDR` 再部署，或者关 gateway 的开关 `risk`。
+- **券**：整个退掉是 gateway 和 order 的 values 删掉 `COUPON_ADDR` 再部署。
+- **位置服务**：管理端口上有 `/ops/map`（ADR-0085）。整个退掉是 gateway 和 order 的 values 删掉 `LOCATION_ADDR` 再部署。
+- **对账**：`recon-hourly` 带 `dispatch` 一对，`recon-daily` 带 `coupon`、`refund` 两对。
+
+## 监控（2026-12-26）
+
+- 告警规则 12-25 下发过，五个 PrometheusRule 和仓库一致（267 条）；9 个看板 12-26 下发过，和仓库一致。
+- Loki 内存上限 3Gi，单次查询最多读 1 GB，时限 30 秒。Tempo 的卷里留着一个坏块 `broken-20261206/`，没有删。
+- 诊断 Agent 的 webhook 关着，它不参加评测。压测起来时脚本往 ConfigMap `monitoring/agent-ops-notes` 里写 `steady-load`，停的时候删。
+- **没有查的一件小事**：`services.sh deploy` 进行中或刚结束时，Prometheus 往 Alertmanager 发告警偶尔有一次 `EOF`（12-25、12-26 各一次），两条 `PrometheusErrorSendingAlerts…` pending 约 5 分钟后自己消，没有响过。
+
+## 镜像仓库（2026-12-26）
+
+12-26 清过一遍，现在 100 个标签，blob 约 1.1G。
+
+- **留的规则**：当时的 Pod、ReplicaSet、Job、CronJob 引用的；九个 release 的 helm 历史里的（各留最近 10 版）；本文件点名的；四个 `*-1a`；`test/busybox:1.37.0`（`chaos-smoke.sh` 写死在用）。其余删，删之前给主人看名单。
+- **后果**：e2e、chaos、bench 用的整套镜像删了，下次跑要重新构建，`E2E_SKIP_IMAGES=1` 没有现成的标签可带。阶段计划、ADR 里记着的旧实验标签多数已经不在，要用得从那个提交重新构建，带 `-dirty-` 的重建不出来。
+- **以后再清的做法**：先确认没有别的会话在推镜像；只按标签删（`DELETE /v2/<仓库>/manifests/<标签>`，不按摘要：不同标签可能是同一个镜像）；`registry garbage-collect --delete-untagged` 之前一定先 `--dry-run`，把它要删的和要留的标签用到的对一遍；最后重启仓库的 Pod（清它内存里的 blob 缓存）。
+
+## 留在库里的测试数据
+
+历次压测、冒烟、故障实验的数据都没有清，对账把它们当正常数据。
+
+- **SKU 下次从 14539 起。**
+- `location_db` 里有压测灌的 10 万家门店、5 万名骑手，没有骑手被占。在集群上造在送的订单用门店 81（商家 3）配 SKU 3001。
+- 冒烟用的用户是 88000001 到 88000004、88000201、88000202；量 SSE 用的是 88199999 到 88200499；风控压测的攻击号段从 9000000000 起；券的压测用户号从 2^39 起。

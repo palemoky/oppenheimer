@@ -202,7 +202,7 @@ k6 记到 1472 个 `503 ORDER_LANDING_UNAVAILABLE`。这个原因码的意思是
 - 秒杀和混合读写的阶梯（设计第 4 节）：它们的到达速率是这一轮的十倍，入口的上限、gateway 的 CPU、限流要在那里看。
 - 扩容系数、弹性测试和 HPA（第 6 节的顺序）。
 - 长稳测试：在慢的一档上（持续 125 单/秒上下）跑几小时，同时验证闸门内存是平的（幂等键 1 小时，ADR-0033）、`ADMIT_MAX_QUEUE=2500` 够不够。
-- 给 3c 的告警清单（这一轮新增的）：入口的两个溢出计数；边车摘除（`envoy_cluster_outlier_detection_ejections_*`，已经在抓）；`队列长度 ÷ 落库速率` 超过 `ADMIT_MAX_WAIT`；闸门内存使用率（阈值低于 85%）；`order_admissions_total{outcome="gate_memory_full"}`；`gateway.ratelimit.fallbacks`（限流退回进程内，见 PROGRESS 里 CI 那一条）；落库健康的熔断器打开。
+- 给 3c 的告警清单（这一轮新增的）：入口的两个溢出计数；边车摘除（`envoy_cluster_outlier_detection_ejections_*`，已经在抓）；`队列长度 ÷ 落库速率` 超过 `ADMIT_MAX_WAIT`；闸门内存使用率（阈值低于 85%）；`order_admissions_total{outcome="gate_memory_full"}`；`gateway.ratelimit.fallbacks`（限流退回进程内，见 [3b 笔记](../3b-load-testing.md)里端到端测试偶发失败那一条）；落库健康的熔断器打开。
 
 ## 8. 面试里这件事的说法
 

@@ -53,7 +53,7 @@
 
 ## 常见的原因和各自的处理
 
-1. **节点重启或虚拟机调整，Sentinel 一起掉了。** 逐台重启时 Sentinel 会各掉一次，Sentinel 会切一次主（PROGRESS 里 ADR-0030 第 5 项那次、设计 2b 的发现 18）。等它们回来，Sentinel 靠重新连上互相发现。`for: 2m` 一般等得过去。
+1. **节点重启或虚拟机调整，Sentinel 一起掉了。** 逐台重启时 Sentinel 会各掉一次，Sentinel 会切一次主（设计 2b 的发现 18）。等它们回来，Sentinel 靠重新连上互相发现。`for: 2m` 一般等得过去。
 2. **多个 Sentinel 落在同一个节点，节点挂了。** Sentinel 的 StatefulSet 带 `podAntiAffinity`（`deploy/charts/redis-ha/templates/sentinel-statefulset.yaml`），是硬是软没有核实；三个 Sentinel 在三个节点才是预期的（推断，没有遇到过）；先看第 2 步的 `-o wide`。
 3. **内存上限太小被 OOMKilled。** Sentinel 的容器上限是 64Mi（`redis-gate.yaml`）（推断，没有遇到过）；`describe pod` 的 `Last State`。
 4. **Pod 换了地址后 Sentinel 之间互相找不到。** 2b 里 Redis 的复制在 Pod 换地址后断过（缓存集群的 `redis-cache-5`），Sentinel 之间是否有同类问题**没有验证**（推断）。看 Sentinel 日志里的 `+sentinel` 和 `-sdown`；一个 Sentinel 重启后可以用 `sentinel reset gate` 让它重新发现，但先确认不会影响当前的主库判断。

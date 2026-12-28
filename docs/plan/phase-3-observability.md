@@ -16,97 +16,139 @@
   - 存储放本地盘还是 NAS 上的对象存储；保留期和采样率按实测的数据量定
   - 打开 metrics-generator，生成 service graph（服务拓扑）和 span 指标，写进 Prometheus
   - 尾部采样在 Collector 里做（只留出错的和慢的），和 1d 的头部采样对比（设计文档 1d 的 8.7）
-    - 对比实验要注入的故障（2026-11-17 登记）：在长期运行的那一套上，压测中途把 inventory 的副本数改成 0 约 20 秒再改回 2，制造一批出错的和一批慢的链路；三轮（不采样、头部 10%、尾部），每轮同样的压法
+    - 对比实验的做法：压测中途把 inventory 的副本数改成 0 约 20 秒再改回 2，制造一批出错的和一批慢的链路；三轮（不采样、头部 10%、尾部），每轮同样的压法
 - [x] 链路打通 HTTP → gRPC → Kafka → MySQL、Redis
 - [x] Go 运行时指标与持续剖析入口：goroutine 数、堆、GC、pprof 端点（阶段 4 的泄漏类故障要用）
-- 3a 验证用的故障注入（2026-11-17 登记，都在长期运行的那一套上，做完恢复；设计文档 3a 第 5 节的验证 5 和 7）：
-  - 停掉 Collector gateway：探针约 100 请求/秒压 10 分钟，第 1 分钟把 `otel-gateway` 的副本数改成 0，5 分钟后改回 1。看业务请求有没有失败、六个服务的内存涨不涨、恢复后三种信号各自补不补得回来
-  - 停从库复制：探针压着，在 `mysql-order-0` 的从库上 `STOP REPLICA SQL_THREAD` 约 2 分钟再 `START REPLICA`，看中间件大盘上的主从延迟
-  - 停消费者：探针压着，把 `orderindex` 的副本数改成 0 约 2 分钟再改回 2，看消费延迟
-  - 验证 6（`make cluster-fault` 的 A、B、D、E，对 Istio 和服务自己的指标）也做了：三边的数对得上，查出网格大盘“并发上限溢出”用错了统计项，已修（设计文档 3a 第 8 节“验证 6”）
-  - 三项都做了并已恢复（2026-11-17）。停 Collector 查出日志在三个地方被丢，已修；停复制时主从延迟的指标是断掉而不是变大。结果在设计文档 3a 第 8 节“验证 5”“验证 7”
-- [x] 指标、日志、链路通过 trace id 互相跳转（接口上验证过；五个大盘和“大盘 → 链路 → 日志”主人 2026-11-17 在浏览器里看过，没有发现问题）
+- 3a 验证用的故障注入（2026-11-17，探针约 100 请求/秒；设计文档 3a 第 5 节的验证 5 和 7）：
+  - 三项：`otel-gateway` 缩到 0 约 5 分钟；订单从库 `STOP REPLICA SQL_THREAD` 约 2 分钟；`orderindex` 缩到 0 约 2 分钟
+  - 停 Collector 查出日志在三个地方被丢，已修
+  - 停复制时主从延迟的指标是断掉而不是变大
+  - 验证 6（`make cluster-fault` 的 A、B、D、E，对 Istio 和服务自己的指标）：三边的数对得上，查出网格大盘“并发上限溢出”用错了统计项，已修
+  - 结果在设计文档 3a 第 8 节“验证 5”“验证 6”“验证 7”
+- [x] 指标、日志、链路通过 trace id 互相跳转（接口上验证过；五个大盘和“大盘 → 链路 → 日志”2026-11-17 在浏览器里看过，没有发现问题）
 - [x] Grafana 大盘：业务总览、单服务、中间件、集群资源
 - [x] 监控数据保留策略与资源占用评估（内存紧张，见 hardware.md）
-  - 2026-11-17 量了一次（装上 3 个半小时、做过几轮压测之后），保留期不改，结论在设计文档 3a 第 8 节“第 8 步的前一半”。空转一天后的数 2026-11-18 量了（同一节最后一段“空转一天后的数”）：保留期仍然不改，Grafana 的 requests 调到 384 Mi，agent 的发送队列改成 20 批
-  - 2026-11-18 登记并做了：改完 agent 的队列后重做一次“停 Collector gateway”（2 分 30 秒，探针约 100 请求/秒），日志不丢，已恢复
+  - 结论（2026-11-17、18，含空转一天后的数）：保留期不改，Grafana 的 requests 调到 384 Mi，agent 的发送队列改成 20 批。数在设计文档 3a 第 8 节“第 8 步的前一半”
+  - 改完队列后重做“停 Collector gateway”（2 分 30 秒，探针约 100 请求/秒），日志不丢
 - [x] 按 QPS 的 HPA（gateway、order）：prometheus-adapter 或 KEDA 提供自定义指标（从 2c 挪过来的，设计文档 2c 第 9 节）
-  - 用 KEDA 2.21.1（ADR-0030 第 10 项和补充）；请求速率和 CPU 两个触发器并存；阈值是用 CPU 目标反推的初值（gateway 180、order 100 请求/秒每副本），3b 压测后重定。结果在设计文档 3a 第 8 节“第 7 步”
+  - 用 KEDA 2.21.1（ADR-0030 第 10 项和补充），请求速率和 CPU 两个触发器并存
+  - 阈值是用 CPU 目标反推的初值（gateway 180、order 100 请求/秒每副本），3b 压测后重定。结果在设计文档 3a 第 8 节“第 7 步”
 
 ## 3b 压测
 
 - [x] 评估并决定是否从 OpenAPI 规范（`api/openapi/gateway.yaml`，见 ADR-0005）生成客户端：k6 脚本的请求结构、`test/e2e` 里手写的请求和响应结构都可以由规范生成。这是「1a 补充」推迟过来的任务，做或不做都要在这里写明结论
-  - 结论（2026-11-17，主人确认）：**不生成**，k6 和 `test/e2e` 都手写。手写的结构是对规范的第二次独立解读，规范写错时能被 e2e 发现；对外只有 8 个接口。理由在 ADR-0031、设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 2 节末尾
+  - 结论（2026-11-17）：**不生成**，k6 和 `test/e2e` 都手写。手写的结构是对规范的第二次独立解读，规范写错时能被 e2e 发现；对外只有 8 个接口
+  - 理由在 ADR-0031、设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 2 节末尾
 - [x] k6 脚本：普通下单、秒杀、混合读写场景
 - [x] 压测数据准备与清理工具，压测流量标记
-  - 2026-11-17 改：标记用号段（用户号 2^39 起，必须低于 2^40：对账把 2^40 以上的当造数排除、SKU 7001 起、幂等键前缀 `lt-`、`X-Load-Run` 头）；**不做删数据的工具**，压测的订单留在库里，每轮用新的 SKU 号，要回到基准状态时恢复灌数后的备份。原因在设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 6 节第一条
+  - 标记用号段：用户号 2^39 起（必须低于 2^40，对账把 2^40 以上的当造数排除）、幂等键前缀 `lt-`、`X-Load-Run` 头
+  - **不做删数据的工具**：压测的订单留在库里，每轮用新的 SKU，要回到基准状态时恢复灌数后的备份。原因在设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 6 节第一条
 - [x] 基线测试：记录各接口在正常负载下的吞吐与延迟分位数
-  - 2026-11-18:1000 万历史订单上，三个场景各一轮，对账通过，数在设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 6 节“第 5 步”。可观测开销的对照见同一节“第 5 步的对照”；空表上的对照做完了（2026-11-21，[记录](../notes/3b-rounds/round-5-empty-table-comparison.md)）：同一套服务指到空库，下单 100 单/秒、混合读写 500 和 1907 请求/秒三轮，和前后两次大库相比量不出差别，这套负载下数据量不是变量
+  - 2026-11-18：1000 万历史订单上三个场景各一轮，对账通过。数在设计文档 [3b-load-testing.md](../design/3b-load-testing.md) 第 6 节“第 5 步”，可观测开销的对照见“第 5 步的对照”
+  - 空表对照（2026-11-21，[记录](../notes/3b-rounds/round-5-empty-table-comparison.md)）：见下一组
 - [x] 阶梯加压找拐点，定位第一个瓶颈
-  - 2026-11-18：普通下单场景，拐点 125 单/秒，落库上限约 143；瓶颈是同步提交的刷盘。记录 [notes/3b-rounds/round-0-first-bottleneck.md](../notes/3b-rounds/round-0-first-bottleneck.md)。秒杀和混合读写场景的阶梯还没有做
-- [x] 至少完成三轮「压测 → 定位瓶颈 → 优化 → 再压测」，每轮写记录（pprof、火焰图、慢查询、连接池等）（2026-11-22 勾：三轮和下面挂着的几项都做完了）
-  - 第 1 轮做完（2026-11-19）：从库不逐次刷盘加支付出结果改并发，[记录](../notes/3b-rounds/round-1-replica-flush-and-payment.md)、ADR-0032
-  - 第 2 轮做完（2026-11-20）：落库并发 8 改 24、三个串行的消费者改成按订单号并发，[记录](../notes/3b-rounds/round-2-concurrency-and-consumers.md)。**应用层的组提交不做**（主人 2026-11-21 确认）。闸门里的幂等键只留 1 小时（ADR-0033，2026-11-21）。**写入的拐点到此为止**（主人 2026-11-21 定）：不减每单的提交次数、不换盘，持续的上限按 125 到 150 单/秒算；第 3 轮做读路径的过载、背压水位和 HPA
-  - 第 3 轮（2026-11-21，[记录](../notes/3b-rounds/round-3-overload-behavior.md)、ADR-0034）：不提高上限，改过载时的表现。429 带 `Retry-After` 加轮询退避（同样的到达速率下请求总数少一半，受理 p99 从 1.1 秒到 0.22 秒，入口的 `503 UO` 从两万多到 1）；入口的并发上限写成资源、入口的指标进 Prometheus；集群上背压的队列上限按实测的落库速率重定（1 万改 2500）；闸门内存到 85% 时停止受理；落库健康的熔断器加持续时间的条件。**HPA 没有在这一轮重定**，挪到扩容系数之后（理由在记录第 6 节）。之后补的一项（记录 5.1 节，ADR-0020 的 2026-11-21 补充）：order 调 `Reserve` 单独一条 3 秒的路由，盘的一次停顿不再让 inventory 被整个摘除 5 秒（`ORDER_LANDING_UNAVAILABLE` 每轮约 900 个到 0）
-  - 混合读写和秒杀的阶梯（2026-11-21，[记录](../notes/3b-rounds/round-4-mixed-and-flash-ladders.md)）：混合读写的拐点是 1907 请求/秒（其中下单 148 单/秒），到顶的是节点的 CPU；秒杀售罄之后 4000 请求/秒很轻，拐点在 4000 到 8000 之间（入口和 gateway 的 CPU）；有货的秒杀 500 次/秒就把入口打满（等落库的订单的轮询）。两轮对账通过。还没做：空表对照、扩容系数、弹性测试和重定 HPA、长稳
-  - 空表对照（2026-11-21，[记录](../notes/3b-rounds/round-5-empty-table-comparison.md)）：不是一轮优化，是给前面几轮的结论排除一个变量。做法是把长期运行的那一套临时指到同一批实例上的空库（`loadtest.sh empty-up`、`empty-down`）。结论：这套负载下数据量不是变量
-  - 扩容系数（2026-11-21，[记录](../notes/3b-rounds/round-6-scaling-factor.md)）：五个服务一起钉到 1、2、4 个副本，各跑普通下单 100 单/秒和混合读写的阶梯，三组对账通过。节点不变时加副本不加能力：1 个和 2 个副本的拐点都是 1907 请求/秒，4 个副本降到 1526；同样的请求量 2 个副本比 1 个多用三成半到五成的 CPU。发现入口的连接上限会被空闲连接占满（4 个 gateway 副本时在途 82 个请求就占满 1024 条连接）。单个服务的上限量不出来（先到顶的是节点）。主人 2026-11-22 定了三件事（都按记录第 6 节的建议）：入口的 `maxConnections` 调到 4096 并加 30 秒的上游空闲超时；gateway、order 的 HPA 上限从 4 收到 3，**弹性测试改成“验证扩容时不丢请求”，不再量“扩容跟不跟得上”**（扩完不会变快）；order 的连接池从 50 收到 40（按“HPA 上限加滚动多出的 1 个”倒推）。改完用 4 个副本重跑了阶梯（记录第 7 节）：1907 档入口的 `503 UO` 归零，4 个副本的拐点仍是 1526
-  - 读从库的模式对比（2026-11-22，[记录](../notes/3b-rounds/round-7-read-modes.md)）：2 个副本上同一个阶梯跑 `primary`、`window`、`gtid` 三组，对账通过。读从库把七成多的订单读分到从库、主库 CPU 降三分之一，但 CPU 原样出现在从库上（主从在同一批节点），三组的拐点都是 1907；`gtid` 比 `window` 多用 14% 的数据库 CPU。集群上的默认值不改（`primary`）。连接池 40 在 2 个副本上够用
-  - 定 CPU requests、重定 HPA 的阈值、弹性测试（2026-11-22，[记录](../notes/3b-rounds/round-8-cpu-requests.md)）：六个服务的 requests 改成 2 个副本、混合读写拐点八成时的实测用量（原来只有实际的两到三成），两个节点放得下 3 个副本；`perReplica` 重定（gateway 500、order 220）。弹性测试通过：600 升到 1221 请求/秒，gateway、order 各从 2 扩到 3，69 万个请求 0 失败，落库不受影响。重跑阶梯拐点仍是 1907，但只调了服务没调中间件，节点满时中间件的 CPU 权重变小：拐点上限流 Redis 的超时多五倍，过载时入口多拒一个数量级。主人同日定了中间件也按实测调（记录第 6 节）：按原数调滚动会放不下，所有 requests 统一乘 0.9；HPA 的上限收到 2（这两个节点上伸缩实际关着）。重跑阶梯：入口过载时的误拒和限流 Redis 的超时回到改之前，服务等 MySQL 的时间和拐点以上的落库延迟没有回来（每组一次，原因没有验证），拐点仍是 1907。顺带修了 Strimzi 的 operator 从 2026-11-20 起调和失败的问题（集群域名探测错，已写死）。还没做：长稳
+  - 2026-11-18：普通下单拐点 125 单/秒，落库上限约 143，瓶颈是同步提交的刷盘。[记录](../notes/3b-rounds/round-0-first-bottleneck.md)
+- [x] 至少完成三轮「压测 → 定位瓶颈 → 优化 → 再压测」，每轮写记录（pprof、火焰图、慢查询、连接池等）（2026-11-22）
+  - 第 1 轮（[记录](../notes/3b-rounds/round-1-replica-flush-and-payment.md)、ADR-0032）：从库不逐次刷盘，支付出结果改并发
+  - 第 2 轮（[记录](../notes/3b-rounds/round-2-concurrency-and-consumers.md)、ADR-0033）：落库并发 8 改 24，三个串行的消费者改成按订单号并发；闸门里的幂等键只留 1 小时
+    - **应用层的组提交不做**；**写入的拐点到此为止**（不减每单的提交次数、不换盘，持续上限按 125 到 150 单/秒算）
+  - 第 3 轮（[记录](../notes/3b-rounds/round-3-overload-behavior.md)、ADR-0034）：不提高上限，改过载时的表现
+    - 429 带 `Retry-After` 加轮询退避：同样到达速率下请求总数少一半，受理 p99 从 1.1 秒到 0.22 秒，入口的 `503 UO` 从两万多到 1
+    - order 调 `Reserve` 单独一条 3 秒的路由（ADR-0020 补充），盘停顿时 inventory 不再被整个摘除，`ORDER_LANDING_UNAVAILABLE` 每轮约 900 个到 0
+  - 混合读写和秒杀的阶梯（[记录](../notes/3b-rounds/round-4-mixed-and-flash-ladders.md)）：
+    - 混合读写拐点 1907 请求/秒（下单 148 单/秒），到顶的是节点 CPU
+    - 秒杀售罄后拐点在 4000 到 8000 请求/秒之间（入口和 gateway 的 CPU）；有货时 500 次/秒就把入口打满（等落库的订单的轮询）
+  - 空表对照（[记录](../notes/3b-rounds/round-5-empty-table-comparison.md)，`loadtest.sh empty-up`、`empty-down`）：这套负载下数据量不是变量
+  - 扩容系数（[记录](../notes/3b-rounds/round-6-scaling-factor.md)）：节点不变时加副本不加能力
+    - 1、2 个副本拐点都是 1907 请求/秒，4 个降到 1526；同样请求量 2 个副本比 1 个多用三成半到五成 CPU
+    - 入口的连接上限会被空闲连接占满，`maxConnections` 调到 4096 并加 30 秒上游空闲超时
+    - gateway、order 的 HPA 上限从 4 收到 3，**弹性测试改成“验证扩容时不丢请求”**；order 连接池从 50 收到 40
+  - 读从库模式对比（[记录](../notes/3b-rounds/round-7-read-modes.md)）：`primary`、`window`、`gtid` 三组拐点都是 1907
+    - 主库 CPU 降三分之一，但原样出现在同一批节点的从库上；`gtid` 比 `window` 多用 14% 数据库 CPU；默认值不改（`primary`）
+  - CPU requests、HPA 阈值、弹性测试（[记录](../notes/3b-rounds/round-8-cpu-requests.md)）：
+    - 服务和中间件的 requests 按实测调（统一乘 0.9 才放得下），`perReplica` 重定（gateway 500、order 220），最后 HPA 上限收到 2（这两个节点上伸缩实际关着）
+    - 弹性测试通过：600 升到 1221 请求/秒，gateway、order 各从 2 扩到 3，69 万个请求 0 失败
+    - 拐点仍是 1907。只调服务不调中间件时，拐点上限流 Redis 超时多五倍、过载时入口多拒一个数量级，中间件调完回到原来；服务等 MySQL 的时间和拐点以上的落库延迟没有回来（原因没有验证）
+    - 顺带修了 Strimzi 的 operator 调和失败（集群域名探测错，已写死）
 - [x] 长稳测试：中等负载持续数小时，观察内存泄漏、goroutine 泄漏
-  - 2026-11-22，[记录](../notes/3b-rounds/round-9-soak.md)：普通下单 125 单/秒 4 小时（180 万单），延迟、goroutine、连接数、CPU 全程是平的，对账通过；闸门 Redis 在幂等键的 TTL（1 小时）处走平，停在上限的 24%；受理队列的上限没有碰到。**找到的问题是磁盘没有稳态**：binlog 保留 30 天、Kafka 保留 7 天都是没配过的默认值，125 单/秒下 agent-2 每小时少 4.4 GiB。主人同日定了按建议改，已生效：binlog 1 天、Kafka 24 小时、死信 7 天（记录 3.4 节）；改完没有再跑长稳验证。跑的是普通下单而不是设计 3.5 写的混合读写（原因在记录第 1 节）。没有走平、4 小时不够下结论的：gateway 的堆（每个 Pod 每小时约 1.5 MiB）。
+  - 2026-11-22，[记录](../notes/3b-rounds/round-9-soak.md)：普通下单 125 单/秒 4 小时（180 万单），延迟、goroutine、连接数、CPU 全程是平的，对账通过；闸门 Redis 在幂等键 TTL 处走平，停在上限的 24%
+  - **问题是磁盘没有稳态**：binlog 30 天、Kafka 7 天是默认值，agent-2 每小时少 4.4 GiB。改成 binlog 1 天、Kafka 24 小时、死信 7 天（记录 3.4 节），改完没有再跑长稳验证
+  - 跑的是普通下单而不是设计 3.5 写的混合读写（原因在记录第 1 节）
+  - 没有走平、4 小时不够下结论的：gateway 的堆（每个 Pod 每小时约 1.5 MiB）
 - [x] 容量结论：当前硬件下各服务的单副本能力与扩容系数（单副本能力按原样的问法量不出来，先到顶的是节点：改成写“每个请求的 CPU 开销”和“水平扩容在这套硬件上没有收益”，见扩容系数的记录第 3.4 节）
-  - 2026-11-22，[notes/3b-capacity.md](../notes/3b-capacity.md)：三个限制（盘的刷盘管写入，持续 125 到 150 单/秒；两个工作节点的 CPU 管其余的，混合读写 1907 请求/秒；磁盘的保留期管持续几小时以上的负载）；每个请求的 CPU 开销按场景和按服务各一张表；扩容系数 1.0（1 到 2 个副本）和 0.8（2 到 4 个）；requests 和 HPA 现在的数和依据。`GOALS.md` 的目标量级已按它修正。1 亿数据量不做（主人 2026-11-22 定）
+  - 2026-11-22，[notes/3b-capacity.md](../notes/3b-capacity.md)：三个限制是盘的刷盘（写入持续 125 到 150 单/秒）、两个工作节点的 CPU（混合读写 1907 请求/秒）、磁盘保留期（持续几小时以上的负载）
+  - 扩容系数 1.0（1 到 2 个副本）和 0.8（2 到 4 个）。`GOALS.md` 的目标量级已按它修正；1 亿数据量不做
 
 ## 3c SLO 与告警
 
-设计文档 [3c-slo-alerting.md](../design/3c-slo-alerting.md)（主人 2026-11-22 确认，十项都按建议）。
+设计文档 [3c-slo-alerting.md](../design/3c-slo-alerting.md)。
 
 - [x] 补 SLI 缺的指标（2026-11-22 加）：支付出结果到订单变成已支付的时延（order）、outbox 里等了多久（`pkg/outbox`）、消费者手里最老的未处理消息的年龄（`pkg/kafkax`）
 - [x] 常驻的低速探针（2026-11-22 加）：平时没有流量，SLO 算不出来；每秒约 1 单，带支付和查询，从入口进来
-  - 2026-11-22 上线：`load probe`，`make probe`，SKU 9001 到 9010。它的告警（连续失败、没有数据、售罄）在下面的业务告警里做
+  - `load probe`，`make probe`
 - [x] `recon` 做成 CronJob（2026-11-22 加）：有差异时 Job 失败，按它报对账差异
-  - 2026-11-22 装上：`recon-hourly`、`recon-daily`（`make recon-cron`）；13:07 UTC 第一次自己跑，983 单，18 秒，差异 0。全量对账量过一次：1473.7 万单 1 分 55 秒。对应的告警规则和 runbook 在下面的业务告警里做
-- [x] 钱的对账按笔数和金额做成指标（2026-11-22 加，主人定的，从“对账方式按场景拆”里提前过来的一块）：订单一侧和支付一侧各按时间窗口算笔数和金额合计，差值报成指标，“钱对不上”从每小时一次的 Job 失败变成几分钟内的告警；对不上再用现有的逐行对账定位。涉及资金，Fable 写；动手前在设计文档里补一节
-  - 2026-11-22 做完并上线：`recon watch-totals`（`services/recon/internal/totals`），`make recon-totals`，指标 `recon.totals.*`。按支付单号分段，封口的段两边必须相等，不带时间容差（设计文档 3c 第 8 节“钱的笔数和金额”）。它的告警在下面的业务告警里做
+  - `recon-hourly`、`recon-daily`（`make recon-cron`）；首次运行 983 单 18 秒差异 0；全量对账 1473.7 万单 1 分 55 秒
+- [x] 钱的对账按笔数和金额做成指标（2026-11-22 加，从“对账方式按场景拆”里提前过来的一块）：订单一侧和支付一侧各按时间窗口算笔数和金额合计，差值报成指标，“钱对不上”从每小时一次的 Job 失败变成几分钟内的告警；对不上再用现有的逐行对账定位
+  - `recon watch-totals`（`services/recon/internal/totals`，`make recon-totals`），指标 `recon.totals.*`
+  - 按支付单号分段，封口的段两边必须相等，不带时间容差（设计文档 3c 第 8 节“钱的笔数和金额”）
 - [x] 定义 SLI 和 SLO：下单可用性、下单延迟、落库时延、支付回调处理时延（7 天窗口；429 不算坏）
-  - 2026-11-23 勾：四个 SLO 加后加的支付可用性（第五个，主人定的），ADR-0037；支付处理时延的阈值 5 秒仍是暂定的
+  - 四个 SLO 加后加的支付可用性，ADR-0037；支付处理时延的阈值 5 秒仍是暂定的
 - [x] 错误预算与多窗口燃烧率告警
-  - 2026-11-23 勾：15 条燃烧率告警；真实触发过落库时延三档和可用性的快、中档，其余 7 条只验证了路是通的，支付可用性的三档只有单元测试；SLO 的大盘 `dashboards/slo.json`
+  - 15 条燃烧率告警，大盘 `dashboards/slo.json`
+  - 真实触发过落库时延三档和可用性的快、中档，其余 7 条只验证了路是通的，支付可用性的三档只有单元测试
 - [x] 基础设施告警：节点、Pod 重启、磁盘、主从延迟、Kafka 消费积压、Redis 内存、`Kafka` 资源的 `Ready` 条件（Strimzi 的 operator 调和失败过两天没人发现，见 3b 的 round-8 记录第 6.3 节）；Kafka 的保留期 2026-11-22 起是 24 小时，消费积压的告警要按“最老的未消费消息的年龄”设，远早于 24 小时；闸门 Redis 是 `noeviction`，内存到上限的七成就要报（round-9 记录第 2.2、3.3 节）
-  - 2026-11-22 规则写完并下发：`mesh.yaml`、`middleware.yaml`、`platform.yaml`（33 条），单元测试通过。还没有勾：“`Kafka` 资源不是 `Ready`”没有写（Prometheus 里没有这个指标，要先接进来）；chart 自带的 149 条还没筛；runbook 没写，没有真的触发过
-  - 2026-11-23：Kafka 那一条补上了，改成看 Strimzi operator 的调和计数（`KafkaOperatorNotReconciling`、`KafkaOperatorMetricsMissing`，理由在设计第 8 节）；另加 `OtelGatewayDown`、`AlertDeliveryStalled`。chart 自带的筛完，两条 Overcommit 已关掉并下发；入口的在途上限溢出补进了抓取和 `IngressRejectingRequests`。还没有勾：没有真的触发过
+  - 规则在 `mesh.yaml`、`middleware.yaml`、`platform.yaml`，有单元测试
+  - Prometheus 里没有 `Kafka` 的 `Ready` 指标，改看 Strimzi operator 的调和计数（`KafkaOperatorNotReconciling`、`KafkaOperatorMetricsMissing`，理由在设计第 8 节）
+  - 另加 `OtelGatewayDown`、`AlertDeliveryStalled`；chart 自带的筛过，两条 Overcommit 关掉；入口的在途上限溢出补进了抓取和 `IngressRejectingRequests`
 - [x] 业务告警：下单成功率骤降、对账差异、库存异常
-  - 2026-11-22 规则写完并下发：`deploy/cluster/monitoring/rules/business.yaml`（31 条，含探针、对账的 CronJob、钱的笔数和金额），单元测试 20 个用例。还没有勾：runbook 没写，没有在集群上真的触发过
-  - 2026-11-23：写 runbook 时查出三条规则的问题，已改并下发：`ProbeFailing` 不再把被拒绝和售罄算成失败（另加 `ProbeIncomplete`）、`PaidOrdersNotLanding` 从约 15 分钟收紧到约 7 分钟、`ReconDailySlow` 只看最近一次。还没有勾：没有在集群上真的触发过
+  - `deploy/cluster/monitoring/rules/business.yaml`（含探针、对账 CronJob、钱的笔数和金额），有单元测试
+  - 写 runbook 时查出三条规则的问题并改了：`ProbeFailing` 不再把被拒绝和售罄算成失败（另加 `ProbeIncomplete`）、`PaidOrdersNotLanding` 从约 15 分钟收紧到约 7 分钟、`ReconDailySlow` 只看最近一次
 - [x] Alertmanager 路由、分组、抑制、静默；通知渠道（webhook，为阶段 6 的 Agent 留接口）
-  - 2026-11-23：配置（`deploy/cluster/monitoring/alertmanager/`）、`make alertmanager-test`、webhook 接收端 alertsink、`monitoring.sh alertmanager|alertsink|alerts|silence` 做完并下发，用合成的告警验证了路由、分组和一条抑制。Telegram 同日接上，一条合成的 critical 发出成功。还没有勾：其余的抑制和静默没有试过；“节点不在”的抑制没有做（告警上没有节点标签，设计第 8 节）
+  - 配置在 `deploy/cluster/monitoring/alertmanager/`，`make alertmanager-test`，webhook 接收端 alertsink，`monitoring.sh alertmanager|alertsink|alerts|silence`
+  - 通知接了 Telegram；静默当时没有试过
+  - “节点不在”的抑制没有做（告警上没有节点标签，设计第 8 节）
 - [x] 每条告警配一份 runbook（`docs/runbooks/`）：我们自己写的规则每条一份（相关的几条可以共用），chart 自带的沿用上游的链接
-  - 2026-11-23:44 份加 `README.md`（总则和索引）。结构和链接用脚本核对过；里面的命令没有在集群上执行过，39 份主会话没有逐行读，告警质量检查时逐条照着走一遍当验收（设计第 8 节“第 7 步”）
+  - 44 份加 `README.md`（总则和索引）；写成时里面的命令没有在集群上执行过，告警质量检查时逐条照着走一遍当验收（设计第 8 节“第 7 步”）
 - [x] 告警质量检查：人为触发每条告警，确认能响且不误报（规则的单元测试进 CI；集群上逐条触发，要用的故障注入动手前登记在这里；上线后放几天看误报）
-  - 2026-11-23 勾：登记表 18 项做完（设计第 8 节）。85 条里真实触发 38 条、只验证路是通的 40 条、只到 `pending` 1 条、只有单元测试 6 条（之后加了 `OtelCollectorExportQueueFull`，只有单元测试：86 条、7 条）。**没有做的**：“上线后放几天看误报”（规则才下发两天）；超卖、闸门内存写满、Collector 导出失败的真实触发留给阶段 4
-  - **故障注入登记（2026-11-23 登记，都还没有做）**。都在长期运行的那一套上做，除了标明 e2e 的；每一项做之前加对应的静默只限于“不是这次要看的”那几条，做完撤掉故障、确认告警恢复、跑一次 `recon-hourly` 差异为 0。一次只做一项。不删 PVC、不清数据、不重置节点。
-    | #   | 做什么                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 预期响的                                                                                                                               | 怎么撤                                                         |
-    | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-    | 1   | 合成告警（`amtool alert add`，不动组件）逐条试其余的抑制。**做了（2026-11-23）**：`monitoring.sh inhibit-test`，14 条规则 47 条用例全部符合；结果在设计第 8 节“第 8 步”                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 无（验证抑制和路由）                                                                                                                   | 自己过期                                                       |
-    | 2   | 探针缩到 0（`services.sh probe-stop`）15 分钟。**做了（2026-11-23）**：17 分钟里没有任何告警进 `pending`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 不该响 `ProbeNoData`（人为停的不报）；SLO 不该响                                                                                       | `probe-start`                                                  |
-    | 3   | inventory 缩到 0 约 10 分钟（3a 做过）。**做了（2026-11-23）**：7 分钟，快档、探针、熔断器、入口的都响了并恢复；`MeshEndpointEjected` 这样触发不了（没有端点可摘），中档在恢复之后才发出来（设计第 8 节）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `ProbeFailing`、可用性的快档、`MeshEndpointEjected` 或网格溢出、`ServiceMetricsMissing{inventory}`、`KedaHPAScalingInactive` 不该响    | 缩回 2                                                         |
-    | 4   | payment 缩到 0 约 15 分钟。**没有做，做之前要重新设计（2026-11-23）**：`PaidOrdersNotLanding` 要“支付成功了而订单不变已支付”，payment 整个不在时没有支付成功，它不会响（要停的是 order 消费 `payment.events` 的那一侧）；`PaymentReplyOverdue` 要 20 分钟加 2 分钟、`ConsumerNotConsuming` 约 21 分钟，15 分钟都不够；超过 15 分钟探针的订单会走关单和退款的路，恢复后要对账。**主人 2026-11-23 定了拆成两项**：4a 是 payment 整个缩到 0 约 25 分钟、探针不停（看 `PaymentReplyOverdue`、`ConsumerNotConsuming{payment.order-events}`、`ServiceMetricsMissing{payment}`、支付时延的 SLO；这段时间的探针订单走关单的路，payment 回来后对已关的订单补建的支付单要走退款，结束后等 30 分钟对账）；4b（`PaidOrdersNotLanding`）归到第 16 项。**4a 做了（2026-11-23，26 分钟）**：响的是 `IngressGateway5xxHigh`、`ProbeFailing`、`ServiceMetricsMissing{payment}`、`ConsumerNotConsuming`；`PaymentReplyOverdue` 和支付时延的 SLO 没有响（支付是同步建单，payment 不在时支付单建不出来），和 4b 一起归第 16 项；没有退款发生（设计第 8 节“第 4a 项”）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `PaymentReplyOverdue`、`PaidOrdersNotLanding`、支付时延的 SLO、`ConsumerNotConsuming`、`PaymentTotalsCheckStalled` 不该响              | 缩回 2                                                         |
-    | 5   | orderindex 缩到 0 约 15 分钟（3a 做过）。**做了（2026-11-23）**：要 27 分钟才够（`ConsumerNotConsuming` 约 21 分钟才响），两条都响了并恢复                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `ConsumerNotConsuming`、`ServiceMetricsMissing{orderindex}`                                                                            | 缩回 2                                                         |
-    | 6   | cdc 缩到 0 约 15 分钟（3a 做过）。**做了（2026-11-23）**：19 分钟，两种都响了并恢复；恢复后的 `CDCLagging` 没有出现（一分钟内追平）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `CDCPipelineMissing`、`ServiceMetricsMissing{cdc}`；恢复后短暂的 `CDCLagging`                                                          | 缩回 1                                                         |
-    | 7   | 一个订单从库 `STOP REPLICA SQL_THREAD` 约 10 分钟（3a 验证 7 做过）。**做了（2026-11-23）**：SQL 线程和 `CDCLagging` 响了并恢复；`MySQLReplicaLagHigh` 这样触发不了（延迟的序列会消失），归到第 16 项                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `MySQLReplicaSQLThreadStopped`；之后 `MySQLReplicaLagHigh`                                                                             | `START REPLICA`                                                |
-    | 8   | 同一个从库 `STOP REPLICA IO_THREAD` 约 5 分钟。**做了（2026-11-23）**：响了并恢复；压在了 19:07 的 `recon-hourly` 上，引出一条 `ReconFoundDifferences` 的误报（设计第 8 节）。以后避开每小时的第 5 到 9 分钟                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `MySQLReplicaIOThreadStopped`                                                                                                          | `START REPLICA`                                                |
-    | 9   | 闸门 Redis 临时把 `maxmemory` 调到当前用量除以 0.75、再到除以 0.82（`CONFIG SET`，只改主库，不灌数据）。2026-11-23 改：原来写的 1.15 倍是 87%，越过了 order 停止受理的 85%（ADR-0034），探针在跑，会真的拒单；动手前先看用量的波动（3 小时里不到 0.3%）。**做了（2026-11-23）**：两条先后响了并恢复，没有拒单                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `RedisGateMemoryHigh`、`RedisGateMemoryCritical`（后者压住前者）                                                                       | `CONFIG SET` 改回原值，核对和清单一致                          |
-    | 10  | 删一个 Sentinel 的 Pod 不够（会自己回来）：把 Sentinel 的 StatefulSet 缩到 1 约 5 分钟。**做了（2026-11-23）**：响了并恢复；另外多响了两条 critical 的 `RedisDown`（Sentinel 也被算成 Redis，设计第 8 节）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `RedisSentinelBelowQuorum`                                                                                                             | 缩回 3                                                         |
-    | 11  | otel-gateway 缩到 0 约 12 分钟。**做了（2026-11-23）**：17 分钟，11 条“没有数据”全部被压住；恢复时漏出来两条，给 `OtelGatewayDown` 加了 `keep_firing_for`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `OtelGatewayDown`；各条“没有数据”应当被抑制；`AlertDeliveryStalled` 被抑制                                                             | 缩回原值。这段时间的指标、日志、链路会丢                       |
-    | 12  | alertsink 缩到 0 约 30 分钟。**做了（2026-11-23）**：28 分钟，两条都响了，critical 的经 Telegram 送到；自带的两条也响了（重复，设计第 8 节）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `AlertmanagerNotificationsFailing{webhook}`、`AlertDeliveryStalled`（Telegram 配好之后才看得到送达）                                   | 缩回 1                                                         |
-    | 13  | Strimzi operator 缩到 0 约 25 分钟（不动 broker）。**做了（2026-11-23）**：18 分钟，响了并恢复，调和恢复正常                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `KafkaOperatorMetricsMissing`                                                                                                          | 缩回 1，确认一次调和成功                                       |
-    | 14  | 压测：普通下单阶梯打过写入的拐点（3b 的脚本；先 `LOADTEST=1 make deploy`、`pin`，本机 `make down`，探针和对账按 3b 的规矩）。**2026-11-23 动手前定的参数**：普通下单场景，预热 100 单/秒 2 分钟，阶梯 125、156、195 单/秒各 3 分钟，再 280 单/秒 25 分钟（3b 的 244 档背压拒绝约 5.7%，贴着 `OrderBackpressureRejecting` 的 5% 线，它还要持续 10 分钟，所以顶档取 280 并拉长）；SKU 7599 到 7608；gateway、order 各钉 2 个副本；`recon` 的两个 CronJob 暂停、探针停掉；critical 的会发到 Telegram，不加静默；压完 `wait-quiet`、`recon`、`verify`，再恢复平时的配置。**做了（2026-11-23，02:26 到 03:04 UTC）**：`OrderBackpressureRejecting`、落库时延的三档、`NodeCPUHigh`、`RateLimitFallingBack` 响了，另外 `OrderReadBulkheadRejecting`、`ConsumerBlocked`（延迟关单落后）、`ServerDiskLow` 也真的响了；`OrderQueueNearWaitLimit`、`OutboxRelaySlow` 没有响，归到第 16 项。对账差异 0，`verify` 通过。查出四个问题（设计第 8 节“第 14 项”），2026-11-23 都改了（ADR-0035），同一天重跑了一轮（`3c14r-order-ladder`，设计第 8 节“重跑打过拐点的压测”）：延迟关单和采样修好了，限流只好了一半，按分区计数的队列上限让等待变长了（上限要调小），“p99 57 秒”是直方图分桶造成的；主人定了四处修改之后跑了第三轮（`3c14s-order-ladder`）：每个分区的上限 600 时等了 30 秒以上的订单 0.9%、p99 29.9 秒，限流不再整段退回，端点没有再被摘除 | `OrderBackpressureRejecting`、`OrderQueueNearWaitLimit`、落库时延的 SLO、`NodeCPUHigh`、`OutboxRelaySlow`、`RateLimitFallingBack` 可能 | 停压，恢复平时的配置                                           |
-    | 15  | 对账差异：在 `oppenheimer-e2e` 里手工改一行（不动长期运行的库）；这只验证 `recon` 报得出来，长期运行那一套的 `ReconFoundDifferences` 用临时改阈值代替。**做了（2026-11-23）**：改金额、删行都是退出码 1 并定位到行，改回去是 0；连不上库是退出码 2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `recon` 退出码 1                                                                                                                       | e2e 的命名空间用完即弃                                         |
-    | 16  | 不方便真做的（磁盘、内存、OOM、超卖、死信、钱对不上、节点重启、Kafka 分区离线、broker 少一个、MySQL 连不上、备份过期、对账过慢）：临时把规则的阈值改到当前值以下（只改集群上的 PrometheusRule，仓库不动），响了再 `monitoring.sh rules` 改回来。**2026-11-23**：清单查出来了（82 条里 35 条响过、47 条没有；41 条改阈值能响，7 条的序列不存在、改阈值响不了，含“有差异”的 `ReconFoundDifferences`），4b 的三样在那 41 条里；`RateLimitFallingBack` 改成按比例并下发了；**改阈值的那一批动手时被权限检查拦下，没有做**，等主人同意（[设计](../design/3c-slo-alerting.md)第 8 节“第 16 项”）。**主人同意后做了（2026-11-23，12:53 到 13:56 UTC）**：41 条里 40 条响并送到（`OrderAdmitRateDropped` 只到 `pending`），Telegram 34 条失败 0；序列不存在的 7 条里死信两条、OOM、“有差异”的对账真实触发了，超卖、闸门内存写满、Collector 导出失败不做，留给阶段 4 | 对应的那一条                                                                                                                           | 重新下发规则。**这只验证了路是通的，结果里单列，不算真实触发** |
-    | 17  | （2026-11-23 加）手工建一个对账的 Job，从库的 DSN 换成连不上的地址（`kubectl create job --from=cronjob/recon-hourly --dry-run=client -o yaml` 改环境变量再建；不动任何组件），验证按退出码拆开的两条规则。**做了（2026-11-23）**：只响了 `ReconRunFailed`，`ReconFoundDifferences` 没有动 | `ReconRunFailed`（warning）；`ReconFoundDifferences` 不该响 | 手工跑一次成功的，删掉那个失败的 Job |
-    | 18  | （2026-11-23 加，主人要求先验证抑制源“恢复时先撤”）Strimzi operator 缩到 0，删掉一个不是 KRaft leader 的 broker 的 Pod（卷留着），停约 8 分钟。12 个 topic 都是 3 副本、`min.insync.replicas` 2，读写不受影响。要量的是恢复时 `KafkaBrokerMissing` 和 `KafkaUnderReplicatedPartitions` 谁先不成立、差多久。**做了（2026-11-23，主人同意后）**：目标先走、源晚约 35 秒，没有漏；这个顺序平时成立、欠的数据多时会反过来（设计第 8 节）。operator 回来 5 分钟后才把 Pod 建回来 | `KafkaBrokerMissing`（critical，发 Telegram）；`KafkaUnderReplicatedPartitions` 被抑制；`KafkaOperatorMetricsMissing` 可能进 `pending` | operator 缩回 1，它把 Pod 建回来；确认 3 个 broker、没有副本不足的分区、一次调和成功 |
-- CDC 源库心跳**不做**（2026-11-22，主人确认）：它要解决的是“源库空闲时 `cdc_lag_ms` 不可信”，常驻探针让两个订单分片一直有写入；主从的告警按运行状态和延迟写三条，不依赖心跳
+  - 2026-11-23：登记表 18 项做完（设计第 8 节）
+  - 85 条里真实触发 38 条、只验证路是通的 40 条、只到 `pending` 1 条、只有单元测试 6 条（之后加了只有单元测试的 `OtelCollectorExportQueueFull`：86 条、7 条）
+  - **没有做的**：“上线后放几天看误报”（规则当时才下发两天）；超卖、闸门内存写满、Collector 导出失败的真实触发留给阶段 4
+  - **故障注入登记**。规矩：除标明 e2e 的都在长期运行的那一套上做；静默只限于“不是这次要看的”那几条；做完撤掉故障、确认告警恢复、跑一次 `recon-hourly` 差异为 0；一次只做一项；不删 PVC、不清数据、不重置节点。结果细节在设计第 8 节“第 8 步”起
+
+    | # | 做什么 | 结果 |
+    | --- | --- | --- |
+    | 1 | 合成告警（`monitoring.sh inhibit-test`）试抑制 | 14 条规则 47 条用例全部符合 |
+    | 2 | 探针停 15 分钟 | 没有任何告警进 `pending`（人为停的不该报） |
+    | 3 | inventory 缩到 0 | 快档、探针、熔断器、入口的响了；`MeshEndpointEjected` 这样触发不了（没有端点可摘），中档在恢复后才发出 |
+    | 4a | payment 缩到 0，26 分钟，探针不停 | `IngressGateway5xxHigh`、`ProbeFailing`、`ServiceMetricsMissing{payment}`、`ConsumerNotConsuming` 响；`PaymentReplyOverdue` 和支付时延 SLO 没响（支付是同步建单，payment 不在时支付单建不出来）；没有退款发生 |
+    | 4b | `PaidOrdersNotLanding`（要停的是 order 消费 `payment.events` 的一侧） | 归到第 16 项 |
+    | 5 | orderindex 缩到 0 | `ConsumerNotConsuming` 约 21 分钟才响，要 27 分钟才够；两条都响了 |
+    | 6 | cdc 缩到 0 | `CDCPipelineMissing`、`ServiceMetricsMissing{cdc}` 响了；恢复后一分钟内追平，`CDCLagging` 没出现 |
+    | 7 | 订单从库 `STOP REPLICA SQL_THREAD` 约 10 分钟 | SQL 线程和 `CDCLagging` 响了；`MySQLReplicaLagHigh` 触发不了（延迟序列消失），归到第 16 项 |
+    | 8 | 同一从库 `STOP REPLICA IO_THREAD` 约 5 分钟 | 响了；压在 `recon-hourly` 上引出一条 `ReconFoundDifferences` 误报，以后避开每小时第 5 到 9 分钟 |
+    | 9 | 闸门 Redis `maxmemory` 调到用量除以 0.75、0.82 | 两条先后响，没有拒单（原定的 1.15 倍是 87%，会越过 order 停止受理的 85%） |
+    | 10 | Sentinel 的 StatefulSet 缩到 1 | `RedisSentinelBelowQuorum` 响；另多响两条 critical 的 `RedisDown`（Sentinel 也被算成 Redis） |
+    | 11 | otel-gateway 缩到 0（期间指标、日志、链路会丢） | 11 条“没有数据”全部被压住；恢复时漏出两条，给 `OtelGatewayDown` 加了 `keep_firing_for` |
+    | 12 | alertsink 缩到 0 约 30 分钟 | 两条都响，critical 经 Telegram 送到；chart 自带的两条也响了（重复） |
+    | 13 | Strimzi operator 缩到 0（不动 broker） | `KafkaOperatorMetricsMissing` 响了，调和恢复正常 |
+    | 14 | 打过写入拐点的压测，见表后 | 见表后 |
+    | 15 | `oppenheimer-e2e` 里手工改一行 | 改金额、删行 `recon` 退出码 1 并定位到行，改回是 0；连不上库是 2 |
+    | 16 | 不方便真做的：临时改集群上的 PrometheusRule 阈值（仓库不动），响了再 `monitoring.sh rules` 改回 | 见表后 |
+    | 17 | 手工建一个从库 DSN 连不上的对账 Job（`kubectl create job --from=cronjob/recon-hourly --dry-run=client -o yaml` 改环境变量） | 只响 `ReconRunFailed`，`ReconFoundDifferences` 没动 |
+    | 18 | Strimzi operator 缩到 0，删一个非 KRaft leader 的 broker Pod，停约 8 分钟 | 抑制的目标先恢复、源晚约 35 秒，没有漏；欠的数据多时顺序会反过来 |
+
+  - 第 14 项，普通下单阶梯打过写入拐点：
+    - 做法：`LOADTEST=1 make deploy`、`pin`，本机 `make down`，暂停 `recon` 的两个 CronJob、停探针；预热 100 单/秒 2 分钟，125、156、195 单/秒各 3 分钟，280 单/秒 25 分钟；压完 `wait-quiet`、`recon`、`verify`
+    - 第一轮：`OrderBackpressureRejecting`、落库时延三档、`NodeCPUHigh`、`RateLimitFallingBack`、`OrderReadBulkheadRejecting`、`ConsumerBlocked`、`ServerDiskLow` 响了；`OrderQueueNearWaitLimit`、`OutboxRelaySlow` 没响，归到第 16 项。对账差异 0
+    - 查出四个问题（设计第 8 节“第 14 项”），已改（ADR-0035）
+    - 第二轮：延迟关单和采样修好了，限流只好了一半，按分区计数的队列上限让等待变长（上限要调小）；“p99 57 秒”是直方图分桶造成的
+    - 第三轮（四处修改后，[ADR-0036](../adr/0036-per-partition-backlog-and-concurrent-delay.md)）：每个分区上限 600 时等 30 秒以上的订单 0.9%、p99 29.9 秒，限流不再整段退回，端点没有再被摘除
+  - 第 16 项，改阈值验证：
+    - 清单：82 条里 35 条响过、47 条没有；41 条改阈值能响，7 条的序列不存在（含“有差异”的 `ReconFoundDifferences`）
+    - 41 条里 40 条响并送到（`OrderAdmitRateDropped` 只到 `pending`），Telegram 34 条失败 0；`RateLimitFallingBack` 改成按比例
+    - 序列不存在的 7 条里死信两条、OOM、“有差异”的对账真实触发了；超卖、闸门内存写满、Collector 导出失败留给阶段 4
+    - **这只验证了路是通的，单列，不算真实触发**
+- CDC 源库心跳**不做**：它要解决的是“源库空闲时 `cdc_lag_ms` 不可信”，常驻探针让两个订单分片一直有写入；主从的告警按运行状态和延迟写三条，不依赖心跳
 
 ## 3d 最小诊断 Agent
 
@@ -114,25 +156,27 @@
 
 动工前先查最新的 Claude API 和 Agent SDK 文档。
 
-**2026-11-24**：文档查了，设计写在 [3d-diagnosis-agent.md](../design/3d-diagnosis-agent.md)，主人对十项都按建议定了（同一天）。核心部分写完了，三组工具、部署、试跑还没做，见 `PROGRESS.md`。
+2026-11-24：设计写在 [3d-diagnosis-agent.md](../design/3d-diagnosis-agent.md)。
 
 - [x] Agent 主循环（Go + Claude API 工具调用）：多轮推理、终止条件、步数与费用上限
-  - 2026-11-24：`services/agent/internal/loop`、`internal/llm`，有单元测试（含并发和 `-race`）。**没有对真的 API 跑过**
+  - `services/agent/internal/loop`、`internal/llm`，有单元测试（含并发和 `-race`）
 - [x] 三个只读工具：Prometheus 查询（PromQL 即时与范围）、Loki 日志查询、Kubernetes（get、describe、events、logs）
-  - 2026-11-24：十个工具写了（`internal/tool/prom`、`loki`、`kube`），对着真的 Prometheus、Loki、apiserver 只读核对过。ServiceAccount 和 RBAC 的清单写了并入库（`deploy/cluster/monitoring/agent.yaml`，有测试核对里面没有写权限）。**清单没有在集群上下发过**：核对时用的是本机的 kubeconfig，不是这个 ServiceAccount
-  - Kubernetes 工具从阶段 6 提前到这里（2026-11-15）：阶段 4 的故障里有一大类是 Pod 被杀、OOM、节点失联、调度不上，只有指标和日志时 Agent 只能从数据的缺口去猜
+  - 十个工具（`internal/tool/prom`、`loki`、`kube`），对着真的 Prometheus、Loki、apiserver 只读核对过（用的是本机 kubeconfig，不是 Agent 的 ServiceAccount）
+  - RBAC 清单 `deploy/cluster/monitoring/agent.yaml`，有测试核对里面没有写权限
+  - Kubernetes 工具从阶段 6 提前到这里（2026-11-15）：阶段 4 有一大类故障是 Pod 被杀、OOM、节点失联、调度不上，只有指标和日志时 Agent 只能从数据的缺口去猜
   - 用 client-go，单独的 ServiceAccount，只给 get、list、watch；不给 exec、不给任何写权限，权限写在清单里入库
 - [x] 工具输出的裁剪，控制上下文长度
-  - 2026-11-24：各工具自己裁，裁了什么写在结果里，原始结果另存。对着真的后端看过输出；**数合不合适没有经过模型验证**（没有密钥）
+  - 各工具自己裁，裁了什么写在结果里，原始结果另存；数合不合适当时没有经过模型验证
 - [x] 触发方式：Alertmanager webhook 和命令行手动提问
-  - 2026-11-24（晚些时候）：部署了，Alertmanager 的第二个地址打开了，一条手工加的告警经 Alertmanager 触发了一次诊断并跑完；手动提问在高峰里被拒绝（按设计）。[设计 9.6](../design/3d-diagnosis-agent.md)。**没有验的**：由真的告警规则触发
-  - 2026-11-24：程序这一侧写了（`internal/trigger`、`agent serve` 的 `/alerts` 和 `/ask`、`agent ask`），有测试。部署用的清单和脚本也写了（`make agent`，Alertmanager 的第二个地址带开关）。**没有部署，Alertmanager 还没有加这个地址**，所以不勾
+  - `internal/trigger`、`agent serve` 的 `/alerts` 和 `/ask`、`agent ask`，部署用 `make agent`，Alertmanager 的第二个地址带开关
+  - 已部署：一条手工加的告警经 Alertmanager 触发一次诊断并跑完；手动提问在高峰里被拒绝（按设计）。[设计 9.6](../design/3d-diagnosis-agent.md)
+  - **没有验的**：由真的告警规则触发
 - [x] 输出 Markdown 报告：根因判断、证据（每条结论附查询和结果）、置信度
-  - 2026-11-24：`internal/report`。证据由程序按步骤号从运行记录里渲染（ADR-0038）
+  - `internal/report`。证据由程序按步骤号从运行记录里渲染（ADR-0038）
 - [x] 全过程留痕：每次运行的工具调用、token 用量、耗时落盘，可回放
-  - 2026-11-24：`internal/runlog`，`agent replay <运行号>`。端到端测试里用假的模型跑通
-- [x] 模型的后端可换（2026-11-24 加，主人要求；计划变更见 `PROGRESS.md`）：`-provider` 选 `anthropic`、`deepseek`、`openai`、`openai-compatible`
-  - 2026-11-24：`internal/llm/openai.go`、`provider.go`，[设计第 9 节](../design/3d-diagnosis-agent.md)、[ADR-0040](../adr/0040-llm-providers-behind-one-interface.md)。有单元测试。**没有对真的 API 跑过**，主人说稍后用 DeepSeek 试
+  - `internal/runlog`，`agent replay <运行号>`；端到端测试里用假的模型跑通
+- [x] 模型的后端可换（2026-11-24 加）：`-provider` 选 `anthropic`、`deepseek`、`openai`、`openai-compatible`
+  - `internal/llm/openai.go`、`provider.go`，[设计第 9 节](../design/3d-diagnosis-agent.md)、[ADR-0040](../adr/0040-llm-providers-behind-one-interface.md)。有单元测试
 - [ ] 用 3c 里人为触发告警的场景试跑几次，确认链路通
   - 2026-11-24（晚些时候）：集群里经 Alertmanager 触发跑通了一次（[设计 9.6](../design/3d-diagnosis-agent.md)），但用的是手工加的告警，不是 3c 那些人为触发的场景，也只有一次，所以仍然不勾。阶段 4 的每次实验都会触发它，到时自然补上
   - 2026-11-24：用 DeepSeek 在本机手动提问跑通了三次（[设计 9.5](../design/3d-diagnosis-agent.md)），模型、工具、报告、留痕这一段是通的。**没有在集群里部署，没有经告警触发**，所以不勾
@@ -143,27 +187,22 @@
 
 现在的 `recon` 对所有数据用同一种办法（Merkle 树逐行摘要）。按场景拆成三类，各用合适的方式；阶段 4 每次故障实验都以“对账差异为 0”收尾，对账越快、越能按分钟出结果，实验的反馈越短。动工前写设计文档和 ADR。
 
-**2026-11-24**：设计写在 [3e-reconciliation-by-scenario.md](../design/3e-reconciliation-by-scenario.md)，主人对八项都按建议定了（同一天），决定在 [ADR-0039](../adr/0039-reconciliation-by-scenario.md)。做到哪见 `PROGRESS.md`。
+2026-11-24：设计写在 [3e-reconciliation-by-scenario.md](../design/3e-reconciliation-by-scenario.md)，决定在 [ADR-0039](../adr/0039-reconciliation-by-scenario.md)。
 
 - [x] 钱（订单对支付单）：笔数和金额合计（3c 里先做了指标那一块，这里补上按状态分组、下钻到明细的衔接）
-  - 2026-11-24 部署并在 e2e 里造差异验证了（两条告警、下钻），勾掉
-  - 2026-11-24：退款单独一组、连续两轮对不上时逐笔下钻写完了，有测试。下钻直接比那一分钟两边的每一笔，没有用 `payment` 那一对的树（原因见设计第 9 节“第 3 步”）。**没有部署**，所以不勾
+  - 2026-11-24 部署，e2e 里造差异验证了两条告警和下钻
+  - 退款单独一组，连续两轮对不上时逐笔下钻；下钻直接比那一分钟两边的每一笔，没有用 `payment` 那一对的树（原因见设计第 9 节“第 3 步”）
 - [x] 库存：守恒式（初始 = 可用 + 预占 + 已售），按 SKU
-  - 2026-11-24 部署并验证了（迁移已执行，三条告警都真实触发过），勾掉
-  - 2026-11-24：总量守恒做成了 `sku_stock` 的一列 `stocked` 加 CHECK（迁移 00006）；“计数对得上流水”做成了常驻的 `recon watch-stock`，有并发的测试。**没有部署、没有告警规则**，所以不勾
+  - 2026-11-24 部署并验证，三条告警都真实触发过
+  - 总量守恒是 `sku_stock` 的一列 `stocked` 加 CHECK（迁移 00006）；“计数对得上流水”是常驻的 `recon watch-stock`，有并发测试
 - [x] 派生数据（从库、商家索引、冷库）：按 CDC 的变更核对（订单每变一次，延迟几秒后去派生端核对那一行）；顺带补上“增量对账按创建时间取窗口，看不到旧订单后来被改错”的盲区，和“订单对商家索引增量时固定要 15 秒”那件事
-  - 2026-11-24 部署了，对着真的 CDC 把 1670 万个订单核对了一遍全部通过，e2e 里验证了不一致和没追上两条告警；`DerivedDataCheckStalled` 没有触发过，登记在阶段 4 的“4a 准备”。勾掉
-  - 2026-11-24：`recon watch-changes` 写完了（判定、消费、三个派生端、清单、告警规则、runbook），有测试。**没有部署，没有对着真的 Kafka 和 CDC 跑过**，所以不勾
+  - `recon watch-changes`；2026-11-24 部署，对着真的 CDC 把 1670 万个订单核对一遍全部通过，e2e 里验证了不一致和没追上两条告警
+  - `DerivedDataCheckStalled` 没有触发过，登记在阶段 4 的“4a 准备”
 - [x] 全量对账的位置：现在 1473.7 万单 1 分 55 秒，便宜；随总量线性增长。定它跑多频繁、到多大换成“封账加离线”
-  - 2026-11-24：全量 2 分 09 秒，五个 MySQL 实例各有一个约 2 分钟、0.65 到 1.1 核的峰，gateway 的 p99 没有变（只有探针流量时量的）；每天一次不改。`make recon-check` 真跑过。有负载时的影响留到阶段 4。勾掉
-  - 2026-11-24：判据写在设计 4.4 和 ADR-0039（单次超过 30 分钟或者量到影响线上就换成“封账加离线”）；`make recon-check` 写了（只跑过 dry-run）。全量期间对数据库的影响还没有量，所以不勾
+  - 全量 2 分 09 秒，五个 MySQL 实例各有一个约 2 分钟、0.65 到 1.1 核的峰，gateway 的 p99 没有变（只有探针流量时量的；有负载时的影响留到阶段 4）
+  - 每天一次不改；单次超过 30 分钟或者量到影响线上就换成“封账加离线”（设计 4.4、ADR-0039）。`make recon-check`
 
-**3e 第 6 步：动集群的操作（2026-11-24 登记，主人同一天同意）**
-
-1. `make deploy IMAGE_SERVICES=inventory`：inventory 启动时执行迁移 00006（`sku_stock` 加 `stocked` 列和 CHECK，表只有几行）。只滚 inventory：从现在部署的 `07c0dcc` 到现在，另外五个服务的代码没有变。旧的 Pod 在迁移之后继续写不会被 CHECK 拒绝（预占、确认、释放三个数之和不变）。
-2. `make recon-totals`（换成带 `group` 和下钻的版本）、`make recon-stock`、`make recon-changes`、`scripts/cluster/monitoring.sh rules`。都是只读核对：`recon-changes` 多一个 Kafka 消费组 `recon.cdc-orders`，对从库、商家索引、冷库按主键点查。
-3. 只读地核对：Prometheus 上的指标名、“已售对流水”完整一轮的耗时、`watch-changes` 的 `pending` 和查询量、每天全量对账（21:30 UTC）期间数据库和探针的指标。
-4. 造差异验证六条告警和下钻：**只在 `oppenheimer-e2e` 和 `e2e_*` 库里做，不碰正式库**（主人看过做法后同意，2026-11-24 做完；其中“暂停 e2e 从库的复制”没有做，从库实例是共用的，改成删一行 e2e 商家索引）。
+**3e 第 6 步：动集群的操作（2026-11-24）**：部署 inventory（启动时执行迁移 00006）和 `recon-totals`、`recon-stock`、`recon-changes` 及告警规则（只读核对）；造差异验证**只在 `oppenheimer-e2e` 和 `e2e_*` 库里做，不碰正式库**。“暂停 e2e 从库的复制”没有做（从库实例是共用的），改成删一行 e2e 商家索引。
 
 ## 验收标准
 

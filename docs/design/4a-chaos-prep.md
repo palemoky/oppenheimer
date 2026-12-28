@@ -27,7 +27,7 @@
 
 - k3s v1.37.2，containerd 2.3.7，三个节点 Ready。内存已用：`k3s-server` 60%、`k3s-agent-1` 52%、`k3s-agent-2` 68%。Chaos Mesh 的预算是 0.5 GB（`hardware.md`）。
 - Istio 1.32.0，边车模式。
-- **有一条告警在响**：`ContainerMemoryNearLimit`，`mysql-main-0` 的常驻内存是 limit 的 90.4%，从 11 月 23 日 22:44 UTC 起。只读查过，不是泄漏：malloc 的堆里约 700 MiB 是 MySQL 已经释放、glibc 没有还给系统的，主要来自 3c 过载压测时 225 个连接的那一次高峰（数和依据在 `PROGRESS.md` 的“4a 设计写完”）。同样大小的高峰不会再涨多少，但连接数更高的高峰会：现在离 limit 只剩约 240 MiB，连满 `max_connections=400` 估计正好要这么多。阶段 4 的故障会造出这种高峰，所以实验开始前要处理；不处理的话这条告警也会一直响着。
+- **有一条告警在响**：`ContainerMemoryNearLimit`，`mysql-main-0` 的常驻内存是 limit 的 90.4%，从 11 月 23 日 22:44 UTC 起。只读查过，不是泄漏：malloc 的堆里约 700 MiB 是 MySQL 已经释放、glibc 没有还给系统的，主要来自 3c 过载压测时 225 个连接的那一次高峰。同样大小的高峰不会再涨多少，但连接数更高的高峰会：现在离 limit 只剩约 240 MiB，连满 `max_connections=400` 估计正好要这么多。阶段 4 的故障会造出这种高峰，所以实验开始前要处理；不处理的话这条告警也会一直响着。
 
 ### 1.3 Chaos Mesh（查的官方发布页和文档）
 

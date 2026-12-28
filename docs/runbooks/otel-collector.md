@@ -53,7 +53,7 @@ Collector 在命名空间 `monitoring`：`otel-gateway`（Deployment，一个副
 1. **gateway 被缩掉、被重启或 OOMKilled。** 3a 验证 5 里自己缩到 0 过（5 分钟后改回 1）：`kubectl -n monitoring scale deploy/otel-gateway --replicas=1`。必须是 1 个副本：尾部采样要看到一条链路的全部 span，多副本要在前面加按 trace id 分流的一层（没做）。计划内停之前先静默 `OtelGatewayDown`：`scripts/cluster/monitoring.sh silence 'alertname=OtelGatewayDown' 30m '计划内停 gateway'`。
 2. **Loki 限额拒了日志。** 3a 第 10 节：agent 把积压的日志一起发，gateway 合成 6.9 MB 的一批，超过 Loki 的突发上限，永远 429，5 分钟后丢。已改：gateway 日志管线单独 `batch/logs`，每批最多 2000 条；Loki 限额放宽到每秒 16 MB、突发 32 MB。日志里再出现 `ingestion rate limit exceeded` 先看这一条。
 3. **agent 的队列堵满。** 队列改成堵住（`block_on_overflow`）后，agent 内存到过 204 Mi（上限 256 Mi，余量不大，3a 留下的问题）；gateway 回来后 `filelog` 追读，每批超过 gateway 的 gRPC 接收上限 4 MiB 会整批丢（已限批次 2000 条）。
-4. **后端（Tempo）挂了或过载。** `send_failed_spans` 累计 120 多万（导出到 Tempo），`refused_spans` 累计 14 万，是压测那两天留下的，**没有回头查是哪一天、丢了多少**（设计第 8 节）。过载时 Tempo 被 OOMKilled 过（上限 2 Gi，PROGRESS 里 3b 夜里的记录）。先让后端活过来。
+4. **后端（Tempo）挂了或过载。** `send_failed_spans` 累计 120 多万（导出到 Tempo），`refused_spans` 累计 14 万，是压测那两天留下的，**没有回头查是哪一天、丢了多少**（设计第 8 节）。过载时 Tempo 被 OOMKilled 过（上限 2 Gi，见 [3b 第 1 轮](../notes/3b-rounds/round-1-replica-flush-and-payment.md)）。先让后端活过来。
 5. **内存限制器拒收。** gateway 在大流量下，`memory_limiter` 拒收。`memory_limiter` 的拒收在压力下的行为没有专门压过（3a 笔记 15.3）。降低流量或把 `limits` 提到更高（改 `deploy/cluster/monitoring/otel-gateway.yaml`，`scripts/cluster/monitoring.sh collector`）。
 6. **链路在 Collector 停机时必丢**：不是故障，不用补，链路本来就是采样的（3a 第 10 节）。
 
