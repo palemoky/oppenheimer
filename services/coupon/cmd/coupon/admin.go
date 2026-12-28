@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/palemoky/oppenheimer/services/coupon/internal/rule"
@@ -277,4 +278,15 @@ func parseBatch(args []string) (func(now time.Time) (store.Batch, error), error)
 		b.ClaimFrom, b.ClaimUntil = b.ClaimFrom.UTC(), b.ClaimUntil.UTC()
 		return b, nil
 	}, nil
+}
+
+// splitList 按逗号切分并去掉空白和空项。
+func splitList(s string) []string {
+	var out []string
+	for part := range strings.SplitSeq(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

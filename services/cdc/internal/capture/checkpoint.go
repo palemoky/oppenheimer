@@ -33,7 +33,7 @@ func NewCheckpointStore(kafka kafkax.Config, topic string, writer *kgo.Client) *
 // loadRetry 是读位点时对 Kafka 的可重试错误（kerr 里标了 Retriable 的，例如 NOT_LEADER_FOR_PARTITION、
 // LEADER_NOT_AVAILABLE）的重试策略。读位点是只读的，可以放心重试；总时长由调用方的 ctx 管（启动时 30 秒），
 // 次数只是兜底。出处：topic 刚建好、分区的 leader 还没有传到被问的那个 broker 时，ListEndOffsets 答的是
-// NOT_LEADER_FOR_PARTITION，cdc 当场退出（2026-11-30 CI 的 e2e 撞到过）。broker 滚动重启时也会这样。
+// NOT_LEADER_FOR_PARTITION，cdc 当场退出（CI 的 e2e 撞到过）。broker 滚动重启时也会这样。
 var loadRetry = retry.Policy{
 	MaxAttempts: 60,
 	Initial:     100 * time.Millisecond,

@@ -5,7 +5,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -22,6 +20,7 @@ import (
 	couponv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/coupon/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
@@ -74,7 +73,7 @@ type config struct {
 	redisAddr   string
 	redisPrefix string
 	// redisPoolSize 是闸门 Redis 的连接池大小（REDIS_POOL_SIZE），不设时用 redisx.DefaultPoolSize。
-	// 受理、落库、回收、内存采样、结果不明的受理的核对共用这个池子。2026-12-21 的 C2 那一轮过载时两个副本各 32 条全部在用，
+	// 受理、落库、回收、内存采样、结果不明的受理的核对共用这个池子。实测过载时两个副本各 32 条全部在用，
 	// 每次调用平均在池子上等 0.2 秒（阶段计划 8“阶段 8 留下的三个问题”）；这个变量是为了在集群上换一个数再量，默认值没有动。
 	redisPoolSize int
 	// backlog 是受理的背压，按 slot 计数；reaper 是回收任务的配置；landMaxBatch 是落库一个事务最多多少条消息。
@@ -99,53 +98,26 @@ const (
 )
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr: cmp.Or(os.Getenv("HTTP_ADDR"), ":8088"),
-		grpcAddr: cmp.Or(os.Getenv("GRPC_ADDR"), ":9088"),
-		mysqlDSN: cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db"),
-		shardDSNs: splitList(cmp.Or(os.Getenv("MYSQL_SHARD_DSNS"),
-			"root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_0,root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_1")),
-		grantLimit:       service.DefaultGrantLimit,
-		kafkaBrokers:     splitList(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092")),
-		kafkaPrefix:      os.Getenv("KAFKA_PREFIX"),
-		workerID:         idgen.Leased,
-		eventConcurrency: defaultEventConcurrency,
-		expireInterval:   time.Minute,
-		redisAddr:        cmp.Or(os.Getenv("REDIS_ADDR"), "127.0.0.1:6379"),
-		redisPrefix:      os.Getenv("REDIS_PREFIX") + "coupon:",
+		httpAddr: env.String("HTTP_ADDR", ":8088"),
+		grpcAddr: env.String("GRPC_ADDR", ":9088"),
+		mysqlDSN: env.String("MYSQL_DSN", "root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db"),
+		shardDSNs: env.List("MYSQL_SHARD_DSNS",
+			"root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_0,root:oppenheimer@tcp(127.0.0.1:3306)/coupon_db_1"),
+		grantLimit:   env.Int64("COUPON_GRANT_MAX", service.DefaultGrantLimit, envx.Min(1)),
+		kafkaBrokers: env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:  env.String("KAFKA_PREFIX", ""),
+		// 没设 WORKER_ID 就从 coupon 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
+		// 券号和订单号、支付单号是各自独立的号段，节点号只要在 coupon 的实例之间不重复。
+		workerID:         env.Int64("WORKER_ID", idgen.Leased, envx.Between(0, idgen.MaxWorkerID)),
+		eventConcurrency: env.Int("ORDER_EVENTS_CONCURRENCY", defaultEventConcurrency, envx.Min(1)),
+		expireInterval:   env.Duration("EXPIRE_INTERVAL", time.Minute),
+		redisAddr:        env.String("REDIS_ADDR", "127.0.0.1:6379"),
+		redisPrefix:      env.String("REDIS_PREFIX", "") + "coupon:",
 	}
-	// 没设 WORKER_ID 就从 coupon 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
-	// 券号和订单号、支付单号是各自独立的号段，节点号只要在 coupon 的实例之间不重复。
-	if v := os.Getenv("WORKER_ID"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return config{}, fmt.Errorf("parse WORKER_ID: %w", err)
-		}
-		if id < 0 || id > idgen.MaxWorkerID {
-			return config{}, fmt.Errorf("WORKER_ID must be in [0, %d], or unset to lease one", idgen.MaxWorkerID)
-		}
-		cfg.workerID = id
-	}
-	if v := os.Getenv("ORDER_EVENTS_CONCURRENCY"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("ORDER_EVENTS_CONCURRENCY: want a positive integer, got %q", v)
-		}
-		cfg.eventConcurrency = n
-	}
-	if v := os.Getenv("COUPON_GRANT_MAX"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 1 {
-			return config{}, fmt.Errorf("COUPON_GRANT_MAX: want a positive integer, got %q", v)
-		}
-		cfg.grantLimit = n
-	}
-	if v := os.Getenv("EXPIRE_INTERVAL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return config{}, fmt.Errorf("EXPIRE_INTERVAL: want a positive duration, got %q", v)
-		}
-		cfg.expireInterval = d
+	if err := env.Err(); err != nil {
+		return config{}, err
 	}
 	d, err := app.DrainDelayFromEnv()
 	if err != nil {
@@ -159,21 +131,19 @@ func loadConfig() (config, error) {
 }
 
 // loadGateConfig 读领券第二版的配置。
-func loadGateConfig(cfg *config) (err error) {
-	if cfg.reaper.Grace, err = envDuration("CLAIM_REAP_GRACE", service.DefaultGateReapGrace); err != nil {
-		return err
-	}
-	if cfg.reaper.Interval, err = envDuration("CLAIM_REAP_INTERVAL", service.DefaultGateReapInterval); err != nil {
-		return err
-	}
-	if cfg.backlog.MaxQueue, err = envInt("CLAIM_MAX_QUEUE", defaultClaimMaxQueue); err != nil {
-		return err
-	}
-	if cfg.backlog.MaxStale, err = envInt("CLAIM_MAX_STALE", defaultClaimMaxStale); err != nil {
-		return err
-	}
+func loadGateConfig(cfg *config) error {
+	var env envx.Reader
+	cfg.reaper.Grace = env.Duration("CLAIM_REAP_GRACE", service.DefaultGateReapGrace)
+	cfg.reaper.Interval = env.Duration("CLAIM_REAP_INTERVAL", service.DefaultGateReapInterval)
+	cfg.backlog.MaxQueue = env.Int64("CLAIM_MAX_QUEUE", defaultClaimMaxQueue, envx.Min(1))
+	cfg.backlog.MaxStale = env.Int64("CLAIM_MAX_STALE", defaultClaimMaxStale, envx.Min(1))
 	// 允许的等待默认是宽限期的一半：排队超过宽限期的占用会被回收，那个用户得到过 200、券却没有了。
-	if cfg.backlog.MaxWait, err = envDuration("CLAIM_MAX_WAIT", cfg.reaper.Grace/2); err != nil {
+	cfg.backlog.MaxWait = env.Duration("CLAIM_MAX_WAIT", cfg.reaper.Grace/2)
+	// 闸门内存的水位（service 包的 gatememory.go），1 到 99。
+	cfg.gateMemoryPercent = env.Int("CLAIM_GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent, envx.Between(1, 99))
+	cfg.landMaxBatch = env.Int("CLAIM_LAND_MAX_BATCH", defaultLandMaxBatch, envx.Between(1, 5000))
+	cfg.redisPoolSize = env.Int("REDIS_POOL_SIZE", redisx.DefaultPoolSize, envx.Between(1, 1024))
+	if err := env.Err(); err != nil {
 		return err
 	}
 	if cfg.backlog.MaxWait >= cfg.reaper.Grace {
@@ -182,69 +152,7 @@ func loadGateConfig(cfg *config) (err error) {
 	// 索引里的条目留多久：见 service.DefaultGateIndexHorizon。不能短于“宽限期加回收任务的一轮”的两倍上下，
 	// 否则还在排队的占用会被漏数；宽限期配得特别长时跟着它走。
 	cfg.backlog.IndexHorizon = max(service.DefaultGateIndexHorizon, 2*cfg.reaper.Grace+cfg.reaper.Interval)
-	// 闸门内存的水位（service 包的 gatememory.go），1 到 99。
-	percent, err := envInt("CLAIM_GATE_MEMORY_WATERMARK_PERCENT", service.DefaultGateMemoryWatermarkPercent)
-	if err != nil {
-		return err
-	}
-	if percent > 99 {
-		return errors.New("CLAIM_GATE_MEMORY_WATERMARK_PERCENT must be between 1 and 99")
-	}
-	cfg.gateMemoryPercent = int(percent)
-	n, err := envInt("CLAIM_LAND_MAX_BATCH", defaultLandMaxBatch)
-	if err != nil {
-		return err
-	}
-	if n > 5000 {
-		return errors.New("CLAIM_LAND_MAX_BATCH must not exceed 5000")
-	}
-	cfg.landMaxBatch = int(n)
-	pool, err := envInt("REDIS_POOL_SIZE", redisx.DefaultPoolSize)
-	if err != nil {
-		return err
-	}
-	if pool > 1024 {
-		return errors.New("REDIS_POOL_SIZE must not exceed 1024")
-	}
-	cfg.redisPoolSize = int(pool)
 	return nil
-}
-
-// envInt 读一个正整数的环境变量，没设时用 def。
-func envInt(key string, def int64) (int64, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("%s: want a positive integer, got %q", key, v)
-	}
-	return n, nil
-}
-
-// envDuration 读一个正的时长的环境变量，没设时用 def。
-func envDuration(key string, def time.Duration) (time.Duration, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%s: want a positive duration, got %q", key, v)
-	}
-	return d, nil
-}
-
-// splitList 按逗号切分并去掉空白和空项。
-func splitList(s string) []string {
-	var out []string
-	for part := range strings.SplitSeq(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }
 
 func main() {
@@ -454,15 +362,8 @@ func newClaimConsumer(ctx context.Context, logger *slog.Logger, cfg config, svc 
 
 	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
 	topic := eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponClaims)
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
-	err = kafkax.EnsureTopics(ctx, admin,
-		kafkax.TopicSpec{Name: topic, Partitions: sharding.CouponSlots},
-		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-	)
+	err := kafkax.DeclareTopics(ctx, kcfg,
+		kafkax.TopicSpec{Name: topic, Partitions: sharding.CouponSlots, DLQPartitions: eventx.Partitions})
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)
 	}
@@ -488,12 +389,7 @@ func newProducer(ctx context.Context, cfg config) (*kafkax.Producer, error) {
 	defer cancel()
 
 	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
-	err = kafkax.EnsureTopics(ctx, admin,
+	err := kafkax.DeclareTopics(ctx, kcfg,
 		kafkax.TopicSpec{Name: eventx.Topic(cfg.kafkaPrefix, eventx.TopicCouponEvents), Partitions: eventx.Partitions})
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)
@@ -512,15 +408,8 @@ func newOrderEventConsumer(ctx context.Context, logger *slog.Logger, cfg config,
 	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
 	topic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
 
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
-	err = kafkax.EnsureTopics(ctx, admin,
-		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-	)
+	err := kafkax.DeclareTopics(ctx, kcfg,
+		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions})
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)
 	}

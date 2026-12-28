@@ -60,40 +60,42 @@ func (s *Service) handleRefunded(ctx context.Context, ev *eventv1.OrderEvent) er
 	if err != nil {
 		return kafkax.Permanent(err)
 	}
-	var recorded bool
-	redeemed, returned := 0, 0 // 这一次补核销了几张券、退回了几张券
-	err = s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
-		recorded, redeemed, returned = false, 0, 0
+	// 这一次事务做了什么：记下了这笔退款没有，补核销了几张券，退回了几张券。
+	type outcome struct {
+		recorded           bool
+		redeemed, returned int
+	}
+	out, err := s.inTxValue(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) (out outcome, err error) {
 		l, found, err := tx.LockForUpdate(ctx, orderID)
 		if err != nil {
-			return err
+			return out, err
 		}
 		switch {
 		case !found:
-			return fmt.Errorf("%w: order %d has no coupon lock", errRefundImpossible, orderID)
+			return out, fmt.Errorf("%w: order %d has no coupon lock", errRefundImpossible, orderID)
 		case l.Status == store.LockLocked:
 			// paid 还没到，见 errRefundImpossible 的注释。
-			if redeemed, err = s.settle(ctx, tx, l, store.LockRedeemed, store.CouponRedeemed, orderID, store.FlowRedeem); err != nil {
-				return err
+			if out.redeemed, err = s.settle(ctx, tx, l, store.LockRedeemed, store.CouponRedeemed, orderID, store.FlowRedeem); err != nil {
+				return out, err
 			}
 			l.Status = store.LockRedeemed
 		case l.Status != store.LockRedeemed && l.Status != store.LockReturned:
-			return fmt.Errorf("%w: order %d, coupon lock is %s", errRefundImpossible, orderID, l.Status)
+			return out, fmt.Errorf("%w: order %d, coupon lock is %s", errRefundImpossible, orderID, l.Status)
 		}
 		done, err := tx.RefundRecorded(ctx, refundID)
 		if err != nil || done {
-			return err
+			return out, err
 		}
 		items, err := s.itemsOf(ctx, tx, l)
 		if err != nil {
-			return err
+			return out, err
 		}
 		if len(items) == 0 {
-			return fmt.Errorf("%w: redeemed record of order %d has no coupon", errCorrupt, orderID)
+			return out, fmt.Errorf("%w: redeemed record of order %d has no coupon", errCorrupt, orderID)
 		}
 		sums, err := tx.RefundedShares(ctx, orderID)
 		if err != nil {
-			return err
+			return out, err
 		}
 		now := s.now()
 		for _, it := range items {
@@ -109,21 +111,20 @@ func (s *Service) handleRefunded(ctx context.Context, ev *eventv1.OrderEvent) er
 				amount, err := prorate.Due(discount, line.lineQuantity, line.refundedQuantity, sums[key])
 				if err != nil {
 					// 记下的比这张券在这一行上减的还多，或者分摊是负数：库里的数坏了。
-					return fmt.Errorf("%w: refund %d, coupon %d on sku %d of order %d: %w", errCorrupt, refundID, it.UserCouponID, line.skuID, orderID, err)
+					return out, fmt.Errorf("%w: refund %d, coupon %d on sku %d of order %d: %w", errCorrupt, refundID, it.UserCouponID, line.skuID, orderID, err)
 				}
 				share := store.RefundShare{RefundID: refundID, UserCouponID: it.UserCouponID, SKUID: line.skuID, Amount: amount}
 				if err := tx.InsertRefundShare(ctx, orderID, share, now); err != nil {
-					return err
+					return out, err
 				}
 			}
 		}
-		recorded = true
+		out.recorded = true
 		// 整单退完的事件如果迟到（排在它后面的退款先处理了），这里的状态已经是 RETURNED，不再退一次。
 		if ev.GetRefunded().GetOrderFullyRefunded() && l.Status == store.LockRedeemed {
-			returned, err = s.returnCoupons(ctx, tx, l, items)
-			return err
+			out.returned, err = s.returnCoupons(ctx, tx, l, items)
 		}
-		return nil
+		return out, err
 	})
 	switch {
 	case err == nil:
@@ -137,15 +138,15 @@ func (s *Service) handleRefunded(ctx context.Context, ev *eventv1.OrderEvent) er
 	default:
 		return fmt.Errorf("record refund %d of order %d: %w", refundID, orderID, err)
 	}
-	if redeemed > 0 {
-		couponsRedeemed.Add(ctx, int64(redeemed))
+	if out.redeemed > 0 {
+		couponsRedeemed.Add(ctx, int64(out.redeemed))
 		s.logger.WarnContext(ctx, "refund arrived before paid, coupons redeemed here", "order_id", orderID, "refund_id", refundID)
 	}
-	if recorded {
+	if out.recorded {
 		refundsRecorded.Add(ctx, 1)
 	}
-	if returned > 0 {
-		couponsReturned.Add(ctx, int64(returned))
+	if out.returned > 0 {
+		couponsReturned.Add(ctx, int64(out.returned))
 	}
 	return nil
 }

@@ -203,7 +203,6 @@ func lineDiscounts(order rule.Order, discounts []int64) []store.LineDiscount {
 // lock 返回这笔订单的锁定结果；locked 为 false 表示这是幂等重放。couponIDs 从小到大、不重复。
 func (s *Service) lock(ctx context.Context, orderID, userID int64, couponIDs []int64, order rule.Order) (out lockedState, locked bool, err error) {
 	hash := lockRequestHash(userID, couponIDs, order)
-	now := s.now()
 	// 先在事务外把这些券的模板读进缓存：事务里拿着行锁，不再另开连接去读别的表。
 	// 这一次读不加锁，也不据此做任何判断；券的 template_id 领取之后不变。
 	for _, id := range couponIDs {
@@ -211,114 +210,119 @@ func (s *Service) lock(ctx context.Context, orderID, userID int64, couponIDs []i
 			return lockedState{}, false, err
 		}
 	}
-	err = s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
-		out, locked = lockedState{}, false // 事务可能因为死锁重来
-		inserted, err := tx.InsertLockOrLock(ctx, store.Lock{
+	type result struct {
+		state  lockedState
+		locked bool
+	}
+	r, err := s.inTxValue(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) (result, error) {
+		prev, inserted, err := tx.InsertLockOrLock(ctx, store.Lock{
 			OrderID: orderID, UserID: userID, UserCouponID: couponIDs[0], Status: store.LockLocked, RequestHash: hash,
 		})
 		if err != nil {
-			return err
+			return result{}, err
 		}
 		if !inserted {
-			prev, found, err := tx.LockForUpdate(ctx, orderID)
-			if err != nil {
-				return err
-			}
-			if !found {
-				return errors.New("coupon lock vanished after duplicate key")
-			}
-			switch prev.Status {
-			case store.LockReleased:
-				return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased, "coupon lock of order %d has been released", orderID)
-			case store.LockLocked, store.LockRedeemed, store.LockReturned:
-				// RETURNED（整单退完、券已退回）也照常重放：这笔订单当初锁定的结果没有变。
-				// 摘要里有用户、全部券号和订单内容，比它就够了。
-				if !bytes.Equal(prev.RequestHash, hash) {
-					return errx.New(codes.AlreadyExists, errx.ReasonCouponLockMismatch,
-						"order %d has locked coupons with a different request", orderID)
-				}
-				items, err := s.itemsOf(ctx, tx, prev)
-				if err != nil {
-					return err
-				}
-				out = lockedState{Lock: prev, Coupons: items}
-				return nil
-			default:
-				return fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, prev.Status, orderID)
-			}
+			state, err := s.replayLock(ctx, tx, prev, hash)
+			return result{state: state}, err
 		}
-
-		// 按券号从小到大加锁、检查。有一张不能用就整个回滚，报的是券号最小的那张不能用的。
-		coupons := make([]store.UserCoupon, 0, len(couponIDs))
-		for _, id := range couponIDs {
-			c, found, err := tx.UserCouponForUpdate(ctx, userID, id)
-			if err != nil {
-				return err
-			}
-			if !found {
-				// 不存在和不属于这个用户是同一个答案：不告诉调用方别人有没有这张券。
-				return unusable(errx.ReasonCouponNotFound, id)
-			}
-			reason, err := unusableReason(c, now)
-			if err != nil {
-				return err
-			}
-			if reason != "" {
-				return unusable(reason, id)
-			}
-			coupons = append(coupons, c)
-		}
-		stack, err := s.stackOf(coupons)
-		if err != nil {
-			return err
-		}
-		res, err := rule.ApplyStack(stack, order)
-		if err != nil {
-			reason, id := stackError(err)
-			switch {
-			case reason == errx.ReasonCouponNotStackable:
-				return errx.New(codes.FailedPrecondition, reason, "coupons %v cannot be used together", couponIDs)
-			case reason != "":
-				return unusable(reason, id)
-			case errors.Is(err, rule.ErrInvalidOrder):
-				return invalidArgument("invalid order lines")
-			}
-			return err
-		}
-
-		for _, id := range couponIDs {
-			ok, err := tx.TransitionCoupon(ctx, id, store.CouponAvailable, store.CouponLocked, 0, orderID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				// 已持有排他锁且刚读到 AVAILABLE，条件更新不可能落空。
-				return errors.New("coupon status changed under lock")
-			}
-			if err := tx.InsertFlow(ctx, id, userID, store.FlowLock, orderID, now); err != nil {
-				return err
-			}
-		}
-		lines := lineDiscounts(order, res.Lines)
-		if err := tx.SetLockResult(ctx, orderID, res.Discount, order.Currency, lines); err != nil {
-			return err
-		}
-		items := make([]store.LockItem, len(res.Coupons))
-		for i, cr := range res.Coupons {
-			items[i] = store.LockItem{UserCouponID: cr.ID, Discount: cr.Discount, Lines: lineDiscounts(order, cr.Lines)}
-			if err := tx.InsertLockItem(ctx, orderID, i, items[i]); err != nil {
-				return err
-			}
-		}
-		out = lockedState{
-			OrderID: orderID, UserID: userID, UserCouponID: couponIDs[0], Status: store.LockLocked,
-			Discount: res.Discount, Currency: order.Currency, Lines: lines, RequestHash: hash,
-			Coupons: items,
-		}
-		locked = true
-		return nil
+		state, err := s.lockCoupons(ctx, tx, orderID, userID, couponIDs, order, hash)
+		return result{state: state, locked: true}, err
 	})
-	return out, locked, err
+	return r.state, r.locked, err
+}
+
+// replayLock 给出对一笔已经有锁定记录的订单再来一次 Lock 的答复：同一个请求照原样重放，其余的拒绝。
+// 调用方已对 prev 持有排他锁。
+func (s *Service) replayLock(ctx context.Context, tx *store.Tx, prev store.Lock, hash []byte) (lockedState, error) {
+	switch prev.Status {
+	case store.LockReleased:
+		return lockedState{}, errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased,
+			"coupon lock of order %d has been released", prev.OrderID)
+	case store.LockLocked, store.LockRedeemed, store.LockReturned:
+		// RETURNED（整单退完、券已退回）也照常重放：这笔订单当初锁定的结果没有变。
+		// 摘要里有用户、全部券号和订单内容，比它就够了。
+		if !bytes.Equal(prev.RequestHash, hash) {
+			return lockedState{}, errx.New(codes.AlreadyExists, errx.ReasonCouponLockMismatch,
+				"order %d has locked coupons with a different request", prev.OrderID)
+		}
+		items, err := s.itemsOf(ctx, tx, prev)
+		return lockedState{Lock: prev, Coupons: items}, err
+	default:
+		return lockedState{}, fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, prev.Status, prev.OrderID)
+	}
+}
+
+// lockCoupons 把 couponIDs 这些券锁给订单，算出优惠并记下来。调用方刚插入了这笔订单的锁定记录。
+func (s *Service) lockCoupons(ctx context.Context, tx *store.Tx, orderID, userID int64, couponIDs []int64, order rule.Order, hash []byte) (lockedState, error) {
+	var none lockedState
+	now := s.now()
+	// 按券号从小到大加锁、检查。有一张不能用就整个回滚，报的是券号最小的那张不能用的。
+	coupons := make([]store.UserCoupon, 0, len(couponIDs))
+	for _, id := range couponIDs {
+		c, found, err := tx.UserCouponForUpdate(ctx, userID, id)
+		if err != nil {
+			return none, err
+		}
+		if !found {
+			// 不存在和不属于这个用户是同一个答案：不告诉调用方别人有没有这张券。
+			return none, unusable(errx.ReasonCouponNotFound, id)
+		}
+		reason, err := unusableReason(c, now)
+		if err != nil {
+			return none, err
+		}
+		if reason != "" {
+			return none, unusable(reason, id)
+		}
+		coupons = append(coupons, c)
+	}
+	stack, err := s.stackOf(coupons)
+	if err != nil {
+		return none, err
+	}
+	res, err := rule.ApplyStack(stack, order)
+	if err != nil {
+		reason, id := stackError(err)
+		switch {
+		case reason == errx.ReasonCouponNotStackable:
+			return none, errx.New(codes.FailedPrecondition, reason, "coupons %v cannot be used together", couponIDs)
+		case reason != "":
+			return none, unusable(reason, id)
+		case errors.Is(err, rule.ErrInvalidOrder):
+			return none, invalidArgument("invalid order lines")
+		}
+		return none, err
+	}
+
+	for _, id := range couponIDs {
+		ok, err := tx.TransitionCoupon(ctx, id, store.CouponAvailable, store.CouponLocked, 0, orderID)
+		if err != nil {
+			return none, err
+		}
+		if !ok {
+			// 已持有排他锁且刚读到 AVAILABLE，条件更新不可能落空。
+			return none, errors.New("coupon status changed under lock")
+		}
+		if err := tx.InsertFlow(ctx, id, userID, store.FlowLock, orderID, now); err != nil {
+			return none, err
+		}
+	}
+	lines := lineDiscounts(order, res.Lines)
+	if err := tx.SetLockResult(ctx, orderID, res.Discount, order.Currency, lines); err != nil {
+		return none, err
+	}
+	items := make([]store.LockItem, len(res.Coupons))
+	for i, cr := range res.Coupons {
+		items[i] = store.LockItem{UserCouponID: cr.ID, Discount: cr.Discount, Lines: lineDiscounts(order, cr.Lines)}
+		if err := tx.InsertLockItem(ctx, orderID, i, items[i]); err != nil {
+			return none, err
+		}
+	}
+	return lockedState{
+		OrderID: orderID, UserID: userID, UserCouponID: couponIDs[0], Status: store.LockLocked,
+		Discount: res.Discount, Currency: order.Currency, Lines: lines, RequestHash: hash,
+		Coupons: items,
+	}, nil
 }
 
 // itemsOf 返回一笔订单锁的每一张券。调用方已对锁定记录持有排他锁。
@@ -394,27 +398,25 @@ func (s *Service) Redeem(ctx context.Context, req *couponv1.RedeemRequest) (*cou
 // redeem 核销订单锁定的券，以 order_id 幂等。gRPC 和事件消费共用。
 // 返回带原因码的错误表示业务上不允许；其他错误是故障，可以重试。
 func (s *Service) redeem(ctx context.Context, orderID int64) error {
-	done := 0 // 这一次核销了几张券
-	err := s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
-		done = 0
+	// done 是这一次核销了几张券。
+	done, err := s.inTxValue(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) (int, error) {
 		l, found, err := tx.LockForUpdate(ctx, orderID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if !found {
-			return errx.New(codes.NotFound, errx.ReasonCouponLockNotFound, "order %d has not locked a coupon", orderID)
+			return 0, errx.New(codes.NotFound, errx.ReasonCouponLockNotFound, "order %d has not locked a coupon", orderID)
 		}
 		switch l.Status {
 		case store.LockRedeemed, store.LockReturned:
 			// RETURNED 是核销之后整单退完：迟到的重复的 paid 和已核销一样，什么都不做。
-			return nil
+			return 0, nil
 		case store.LockReleased:
-			return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased, "coupon lock of order %d has been released", orderID)
+			return 0, errx.New(codes.FailedPrecondition, errx.ReasonCouponLockReleased, "coupon lock of order %d has been released", orderID)
 		case store.LockLocked:
-			done, err = s.settle(ctx, tx, l, store.LockRedeemed, store.CouponRedeemed, orderID, store.FlowRedeem)
-			return err
+			return s.settle(ctx, tx, l, store.LockRedeemed, store.CouponRedeemed, orderID, store.FlowRedeem)
 		default:
-			return fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, l.Status, orderID)
+			return 0, fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, l.Status, orderID)
 		}
 	})
 	if err == nil && done > 0 {
@@ -438,33 +440,24 @@ func (s *Service) Release(ctx context.Context, req *couponv1.ReleaseRequest) (*c
 
 // release 释放订单锁定的券，以 order_id 幂等；没有锁定记录时留下“已释放”的标记。gRPC 和事件消费共用。
 func (s *Service) release(ctx context.Context, orderID int64) error {
-	done := 0 // 这一次释放了几张券
-	err := s.inTx(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) error {
-		done = 0
+	// done 是这一次释放了几张券。
+	done, err := s.inTxValue(ctx, s.store.SlotOfOrder(orderID), func(tx *store.Tx) (int, error) {
 		// 没有锁定记录时插入成功，这一行就是“已释放”的标记（空回滚）：它让仍在路上的 Lock 撞上已有的记录而被拒绝，
 		// 券不会被一笔已经结束的订单占住（悬挂）。已有记录时这一步已对它加了排他锁。
-		inserted, err := tx.InsertLockOrLock(ctx, store.Lock{OrderID: orderID, Status: store.LockReleased})
+		l, inserted, err := tx.InsertLockOrLock(ctx, store.Lock{OrderID: orderID, Status: store.LockReleased})
 		if err != nil || inserted {
-			return err
-		}
-		l, found, err := tx.LockForUpdate(ctx, orderID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return errors.New("coupon lock vanished after duplicate key")
+			return 0, err
 		}
 		switch l.Status {
 		case store.LockReleased:
-			return nil
+			return 0, nil
 		case store.LockRedeemed, store.LockReturned:
-			return errx.New(codes.FailedPrecondition, errx.ReasonCouponLockRedeemed, "coupon of order %d has been redeemed", orderID)
+			return 0, errx.New(codes.FailedPrecondition, errx.ReasonCouponLockRedeemed, "coupon of order %d has been redeemed", orderID)
 		case store.LockLocked:
 			// 券回到 AVAILABLE，不看有效期：锁着的时候过了期的券，退回来之后在读的时候算过期，由过期任务收走。
-			done, err = s.settle(ctx, tx, l, store.LockReleased, store.CouponAvailable, 0, store.FlowRelease)
-			return err
+			return s.settle(ctx, tx, l, store.LockReleased, store.CouponAvailable, 0, store.FlowRelease)
 		default:
-			return fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, l.Status, orderID)
+			return 0, fmt.Errorf("%w: unknown lock status %v of order %d", errCorrupt, l.Status, orderID)
 		}
 	})
 	if err == nil && done > 0 {

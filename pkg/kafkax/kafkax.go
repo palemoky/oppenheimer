@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -55,6 +56,19 @@ type TopicSpec struct {
 	// Configs 是创建 topic 时的配置，例如 {"cleanup.policy": "compact"}；nil 表示全部用 broker 的默认值。
 	// 只在创建时生效：topic 已存在时不比较、不修改。
 	Configs map[string]string
+	// DLQPartitions 大于 0 时同时确保这个 topic 的死信 topic 存在（名字加默认的后缀 ".dlq"，分区数是它，
+	// 不带 Configs）。消费者启动时要求死信 topic 已经在。
+	DLQPartitions int32
+}
+
+// DeclareTopics 用一个临时的连接做 EnsureTopics：服务启动时声明自己用到的 topic，不必自己开关管理连接。
+func DeclareTopics(ctx context.Context, cfg Config, specs ...TopicSpec) error {
+	client, err := NewClient(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return EnsureTopics(ctx, client, specs...)
 }
 
 // EnsureTopics 创建不存在的 topic，已存在的不动（也不修改分区数）。
@@ -62,6 +76,13 @@ type TopicSpec struct {
 // broker 关闭了自动建 topic（拼错名字不应该悄悄生成新 topic），
 // 所以服务在启动时显式声明自己用到的 topic。
 func EnsureTopics(ctx context.Context, client *kgo.Client, specs ...TopicSpec) error {
+	// Clip：调用方传进来的切片后面可能还有容量，追加不能写到它那里去。
+	specs = slices.Clip(specs)
+	for _, spec := range specs {
+		if spec.DLQPartitions > 0 {
+			specs = append(specs, TopicSpec{Name: spec.Name + defaultDLQSuffix, Partitions: spec.DLQPartitions})
+		}
+	}
 	adm := kadm.NewClient(client)
 	for _, spec := range specs {
 		rf := spec.ReplicationFactor

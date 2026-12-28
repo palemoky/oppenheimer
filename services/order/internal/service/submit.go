@@ -97,7 +97,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req *orderv1.SubmitOrderReque
 	if errors.Is(err, idgen.ErrClockMovedBackwards) {
 		// 本机时钟被往回拨了（NTP 校时、虚拟机暂停恢复）：发号器在时钟走回上一次发号的毫秒之前不发号。
 		// 和租约过期一样，什么都还没发生、这个副本自己会好，按“落不了库”降级，让客户端带同一个幂等键重试
-		// （多半落到另一个副本）。答内部错误的话是 500，还算成本服务的故障。2026-12-01 时钟偏移的实验（K2）后改的。
+		// （多半落到另一个副本）。答内部错误的话是 500，还算成本服务的故障。
 		s.logger.WarnContext(ctx, "clock moved backwards, rejecting admission", "user_id", userID, "error", err)
 		return nil, admissionFailed(ctx, errLandingUnavailable)
 	}

@@ -378,8 +378,8 @@ func (s *Service) ListUserCoupons(ctx context.Context, req *couponv1.ListUserCou
 //   - 本机时钟被往回拨了。
 //
 // 两种情况下什么都还没发生，这个副本自己会好。答内部错误的话客户端看到 500，调用方的边车还把它算成 coupon 的失败、
-// 连续几次就把 coupon 整个摘掉（2026-12-21 断库的实验 R1 里就是这样：库不通 20 秒之后领券从 503 变成 500，
-// gateway 和 order 的边车把两个副本都摘了）。order 的受理在 K2 之后是同样的处理（submit.go）。
+// 连续几次就把 coupon 整个摘掉（断库的实验里库不通 20 秒之后领券从 503 变成 500，gateway 和 order 的边车
+// 把两个副本都摘了，阶段 8 计划的 R1）。order 的受理是同样的处理（submit.go）。
 func (s *Service) nextID(ctx context.Context, userID int64) (int64, error) {
 	id, err := s.ids.Next(userID)
 	if errors.Is(err, idgen.ErrLeaseExpired) || errors.Is(err, idgen.ErrClockMovedBackwards) {

@@ -26,7 +26,7 @@ const (
 
 // readOnly 判断 err 是不是“这个实例现在只读”：计划内切换的那一两秒里旧主库答的 1290。
 // 对只连主库的服务来说它和“库不在”是一回事：这一刻写不进去，过一会儿（Service 指到新主库、连接换掉）就好。
-// 2026-12-02 在 mysql-main 上演练切换时 inventory 把它答成了 500（ADR-0057）。
+// 不算进去的话，切换的那一两秒里服务会把它答成 500（ADR-0057）。
 func readOnly(me *mysql.MySQLError) bool {
 	return me.Number == erOptionPreventsStatement && strings.Contains(me.Message, "read-only")
 }

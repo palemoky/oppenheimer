@@ -67,3 +67,47 @@ func TestEnsureTopicsVisibleImmediately(t *testing.T) {
 		}
 	}
 }
+
+// DeclareTopics 自己开关连接；DLQPartitions 大于 0 的 topic 连同死信 topic 一起建出来，分区数各用各的。
+func TestDeclareTopicsCreatesDLQ(t *testing.T) {
+	brokers := testkafka.New(t)
+	cfg := kafkax.Config{Brokers: brokers, ClientID: "declare-test"}
+	ctx := t.Context()
+
+	withDLQ := "test-declare-" + strings.ToLower(rand.Text())
+	plain := "test-declare-" + strings.ToLower(rand.Text())
+	// 切片后面留着容量：追加死信 topic 不能写进调用方的切片。
+	specs := make([]kafkax.TopicSpec, 0, 8)
+	specs = append(specs,
+		kafkax.TopicSpec{Name: withDLQ, Partitions: 8, DLQPartitions: 4},
+		kafkax.TopicSpec{Name: plain, Partitions: 4})
+	if err := kafkax.DeclareTopics(ctx, cfg, specs...); err != nil {
+		t.Fatal(err)
+	}
+	if extra := specs[:3][2]; extra.Name != "" {
+		t.Errorf("DeclareTopics wrote %q into the caller's slice", extra.Name)
+	}
+
+	client, err := kafkax.NewClient(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _ = kadm.NewClient(client).DeleteTopics(ctx, withDLQ, withDLQ+".dlq", plain)
+		client.Close()
+	})
+	details, err := kadm.NewClient(client).ListTopics(ctx, withDLQ, withDLQ+".dlq", plain, plain+".dlq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{withDLQ: 8, withDLQ + ".dlq": 4, plain: 4} {
+		if d := details[name]; d.Err != nil || len(d.Partitions) != want {
+			t.Errorf("topic %s: %d partitions, err %v; want %d", name, len(d.Partitions), d.Err, want)
+		}
+	}
+	if d, ok := details[plain+".dlq"]; ok && d.Err == nil {
+		t.Errorf("topic %s exists, want no dead letter topic without DLQPartitions", plain+".dlq")
+	}
+}

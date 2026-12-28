@@ -74,142 +74,158 @@ func (s *Service) HandlePaymentEvent(ctx context.Context, ev *eventv1.PaymentEve
 		return fmt.Errorf("%w: succeeded payment %d without amount", ErrInvalidEvent, ev.GetPaymentId())
 	}
 
-	var (
-		handled bool // false 表示该 payment_id 已经处理过，本次什么都没写
-		reply   *eventv1.PaymentResultHandled
-		paid    bool // 只给指标用：本次事务把订单置为了 PAID
-	)
 	now := s.now()
 	// 事务落在订单所在的分片上：订单行、payment_results 和 outbox 都在那个库里。
-	err := s.inTx(ctx, paymentTxRetry, ev.GetOrderId(), func(tx *store.Tx) error {
-		handled, reply, paid = false, nil, false
-
-		// 先锁订单行：同一订单的重复投递在此排队，与取消、关单的条件更新也互斥。
-		o, err := tx.LockOrder(ctx, ev.GetOrderId())
-		notFound := errors.Is(err, store.ErrNotFound)
-		if err != nil && !notFound {
-			return err
-		}
-
-		prev, err := tx.GetPaymentResult(ctx, ev.GetPaymentId())
-		switch {
-		case err == nil:
-			if prev.OrderID != ev.GetOrderId() {
-				// payment_id 由支付服务全局唯一地分配，同一支付单不会属于两个订单。
-				return fmt.Errorf("%w: payment %d was recorded for order %d, event says order %d",
-					ErrInvalidEvent, ev.GetPaymentId(), prev.OrderID, ev.GetOrderId())
-			}
-			return nil
-		case !errors.Is(err, store.ErrNotFound):
-			return err
-		}
-
-		// 热库里既没有订单也没有处理记录，而订单号老到可能已经归档：以冷库为准（见 archivedReply）。
-		// 顺序必须是先热后冷，上面两次热库查询已经做完。
-		if notFound && s.cold != nil && archive.MaybeCold(ev.GetOrderId(), now) {
-			r, aref, archived, err := s.archivedReply(ctx, ev)
-			if err != nil {
-				return err
-			}
-			if archived {
-				if r == nil {
-					return nil // 归档前已经处理过这笔支付
-				}
-				reply = r
-				answer := newEvent(aref, now)
-				answer.Body = &eventv1.OrderEvent_PaymentResultHandled{PaymentResultHandled: reply}
-				if err := s.addEvents(ctx, tx, answer); err != nil {
-					return err
-				}
-				handled = true
-				return nil
-			}
-		}
-
-		ref := store.OrderRef{OrderID: ev.GetOrderId(), UserID: ev.GetUserId()}
-		if !notFound {
-			// 以订单自己记录的 user_id 为准。
-			ref.UserID = o.UserID
-		}
-		reply = &eventv1.PaymentResultHandled{PaymentId: ev.GetPaymentId(), Disposition: accepted}
-		var events []*eventv1.OrderEvent
-		switch {
-		case !completed.GetSucceeded():
-			// 支付失败只需知悉，没有收钱，订单保持原状（仍可用另一笔支付付清）。
-			// 订单不存在时也一样：没有钱需要退。
-		case notFound:
-			reply.Disposition, reply.Reason = refundRequired, errx.ReasonOrderNotFound
-		case o.Status != orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT:
-			// 已取消、已关闭、创建失败、创建中，或已被另一笔支付付清：钱收了但订单不能要。
-			reply.Disposition, reply.Reason = refundRequired, errx.ReasonOrderNotPayable
-		case amount.GetAmount() != o.TotalAmount || amount.GetCurrency() != o.Currency:
-			// 1a 里以错误返回、不做记录。事件化之后同一 payment_id 不会再带着修正后的金额重来，
-			// 不给出处置的话支付服务永远等不到答复，所以记录下来并要求退款。
-			reply.Disposition, reply.Reason = refundRequired, errx.ReasonAmountMismatch
-		default:
-			ok, err := tx.MarkPaid(ctx, o.OrderID, ev.GetPaymentId(), now)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				// 行已被本事务锁住且状态刚读过，不应发生。
-				return fmt.Errorf("mark paid affected no rows for order %d", o.OrderID)
-			}
-			paidBody := &eventv1.OrderPaid{PaymentId: ev.GetPaymentId()}
-			// 带配送的订单把门店和收货地址带给派单（设计文档 10b 第 5 节）。在同一个事务里读：
-			// 配送信息和订单行一起写入、之后不改。不带配送的订单这里是一次按主键的空读。
-			d, hasDelivery, err := tx.GetDelivery(ctx, o.OrderID)
-			if err != nil {
-				return err
-			}
-			if hasDelivery {
-				paidBody.Delivery = paidDelivery(d)
-			}
-			paidEv := newEvent(ref, now)
-			// 券服务靠它核销（设计文档 8a 第 5 节）。订单行刚在本事务里锁住读出来，券号落库之后不改。
-			setEventCoupons(paidEv, couponIDsOf(o))
-			paidEv.Body = &eventv1.OrderEvent_Paid{Paid: paidBody}
-			events = append(events, paidEv)
-			paid = true
-		}
-
-		if err := tx.InsertPaymentResult(ctx, &store.PaymentResult{
-			PaymentID:   ev.GetPaymentId(),
-			OrderID:     ev.GetOrderId(),
-			Succeeded:   completed.GetSucceeded(),
-			Amount:      amount.GetAmount(),
-			Disposition: reply.GetDisposition(),
-		}, now); err != nil {
-			return err
-		}
-		// 答复排在 paid 之后：两条都属于这个订单，同一分区内按写入顺序发出。
-		// 即使重发让它们乱了序，消费方也不依赖谁先到（见设计文档 5.1）。
-		answer := newEvent(ref, now)
-		answer.Body = &eventv1.OrderEvent_PaymentResultHandled{PaymentResultHandled: reply}
-		events = append(events, answer)
-		if err := s.addEvents(ctx, tx, events...); err != nil {
-			return err
-		}
-		handled = true
-		return nil
+	out, err := s.inTxValue(ctx, paymentTxRetry, ev.GetOrderId(), func(tx *store.Tx) (paymentOutcome, error) {
+		return s.applyPayment(ctx, tx, ev, now)
 	})
 	if err != nil {
 		return fmt.Errorf("handle payment %d of order %d: %w", ev.GetPaymentId(), ev.GetOrderId(), err)
 	}
-	if !handled {
+	if out.reply == nil {
 		return nil
 	}
 	s.afterCommit(ctx, ev.GetOrderId())
-	if paid {
+	if out.paid {
 		transitionDone(ctx, transPendingToPaid)
 		s.paymentApplied(ctx, ev)
 	}
-	if reply.GetDisposition() == refundRequired {
-		otelx.SetReason(ctx, reply.GetReason())
+	if out.reply.GetDisposition() == refundRequired {
+		otelx.SetReason(ctx, out.reply.GetReason())
 		s.logger.WarnContext(ctx, "payment requires refund",
-			"order_id", ev.GetOrderId(), "payment_id", ev.GetPaymentId(), "reason", reply.GetReason())
+			"order_id", ev.GetOrderId(), "payment_id", ev.GetPaymentId(), "reason", out.reply.GetReason())
 	}
 	return nil
+}
+
+// paymentOutcome 是处理一笔支付结果的事务写下的东西。零值表示这个 payment_id 已经处理过，本次什么都没写。
+type paymentOutcome struct {
+	reply *eventv1.PaymentResultHandled // 写进 outbox 的答复
+	paid  bool                          // 只给指标用：本次事务把订单置为了 PAID
+}
+
+// applyPayment 是 HandlePaymentEvent 的事务。调用方已经校验过事件。
+func (s *Service) applyPayment(ctx context.Context, tx *store.Tx, ev *eventv1.PaymentEvent, now time.Time) (paymentOutcome, error) {
+	var none paymentOutcome
+	// 先锁订单行：同一订单的重复投递在此排队，与取消、关单的条件更新也互斥。
+	o, err := tx.LockOrder(ctx, ev.GetOrderId())
+	notFound := errors.Is(err, store.ErrNotFound)
+	if err != nil && !notFound {
+		return none, err
+	}
+
+	prev, err := tx.GetPaymentResult(ctx, ev.GetPaymentId())
+	switch {
+	case err == nil:
+		if prev.OrderID != ev.GetOrderId() {
+			// payment_id 由支付服务全局唯一地分配，同一支付单不会属于两个订单。
+			return none, fmt.Errorf("%w: payment %d was recorded for order %d, event says order %d",
+				ErrInvalidEvent, ev.GetPaymentId(), prev.OrderID, ev.GetOrderId())
+		}
+		return none, nil
+	case !errors.Is(err, store.ErrNotFound):
+		return none, err
+	}
+
+	// 热库里既没有订单也没有处理记录，而订单号老到可能已经归档：以冷库为准（见 archivedReply）。
+	// 顺序必须是先热后冷，上面两次热库查询已经做完。
+	if notFound && s.cold != nil && archive.MaybeCold(ev.GetOrderId(), now) {
+		reply, ref, archived, err := s.archivedReply(ctx, ev)
+		if err != nil || (archived && reply == nil) { // reply 为 nil：归档前已经处理过这笔支付
+			return none, err
+		}
+		if archived {
+			return paymentOutcome{reply: reply}, s.addEvents(ctx, tx, handledEvent(ref, reply, now))
+		}
+	}
+
+	ref := store.OrderRef{OrderID: ev.GetOrderId(), UserID: ev.GetUserId()}
+	if !notFound {
+		// 以订单自己记录的 user_id 为准。
+		ref.UserID = o.UserID
+	}
+	completed := ev.GetCompleted()
+	reply := &eventv1.PaymentResultHandled{PaymentId: ev.GetPaymentId()}
+	reply.Disposition, reply.Reason = paymentDisposition(o, completed)
+	var events []*eventv1.OrderEvent
+	// 成功的支付被接受，就是这笔钱付清了这个订单。
+	paid := completed.GetSucceeded() && reply.GetDisposition() == accepted
+	if paid {
+		paidEv, err := s.markPaid(ctx, tx, o, ev.GetPaymentId(), now)
+		if err != nil {
+			return none, err
+		}
+		events = append(events, paidEv)
+	}
+	if err := tx.InsertPaymentResult(ctx, &store.PaymentResult{
+		PaymentID:   ev.GetPaymentId(),
+		OrderID:     ev.GetOrderId(),
+		Succeeded:   completed.GetSucceeded(),
+		Amount:      completed.GetAmount().GetAmount(),
+		Disposition: reply.GetDisposition(),
+	}, now); err != nil {
+		return none, err
+	}
+	// 答复排在 paid 之后：两条都属于这个订单，同一分区内按写入顺序发出。
+	// 即使重发让它们乱了序，消费方也不依赖谁先到（见设计文档 5.1）。
+	events = append(events, handledEvent(ref, reply, now))
+	return paymentOutcome{reply: reply, paid: paid}, s.addEvents(ctx, tx, events...)
+}
+
+// paymentDisposition 决定对一笔支付结果的处置：接受，还是要求退款和为什么。只看锁住的订单行和事件，
+// 不读写别的东西。热库里没有这个订单时 o 是 nil。
+func paymentDisposition(o *store.Order, completed *eventv1.PaymentCompleted) (eventv1.PaymentDisposition, string) {
+	amount := completed.GetAmount()
+	switch {
+	case !completed.GetSucceeded():
+		// 支付失败只需知悉，没有收钱，订单保持原状（仍可用另一笔支付付清）。
+		// 订单不存在时也一样：没有钱需要退。
+		return accepted, ""
+	case o == nil:
+		return refundRequired, errx.ReasonOrderNotFound
+	case o.Status != orderv1.OrderStatus_ORDER_STATUS_PENDING_PAYMENT:
+		// 已取消、已关闭、创建失败、创建中，或已被另一笔支付付清：钱收了但订单不能要。
+		return refundRequired, errx.ReasonOrderNotPayable
+	case amount.GetAmount() != o.TotalAmount || amount.GetCurrency() != o.Currency:
+		// 同一 payment_id 不会再带着修正后的金额重来，不给出处置的话支付服务永远等不到答复，
+		// 所以记录下来并要求退款，而不是返回错误。
+		return refundRequired, errx.ReasonAmountMismatch
+	}
+	return accepted, ""
+}
+
+// markPaid 把锁住的待支付订单置为 PAID，返回要发的 paid 事件。
+func (s *Service) markPaid(ctx context.Context, tx *store.Tx, o *store.Order, paymentID int64, now time.Time) (*eventv1.OrderEvent, error) {
+	ok, err := tx.MarkPaid(ctx, o.OrderID, paymentID, now)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		// 行已被本事务锁住且状态刚读过，不应发生。
+		return nil, fmt.Errorf("mark paid affected no rows for order %d", o.OrderID)
+	}
+	body := &eventv1.OrderPaid{PaymentId: paymentID}
+	// 带配送的订单把门店和收货地址带给派单（设计文档 10b 第 5 节）。在同一个事务里读：
+	// 配送信息和订单行一起写入、之后不改。不带配送的订单这里是一次按主键的空读。
+	d, hasDelivery, err := tx.GetDelivery(ctx, o.OrderID)
+	if err != nil {
+		return nil, err
+	}
+	if hasDelivery {
+		body.Delivery = paidDelivery(d)
+	}
+	ev := newEvent(store.OrderRef{OrderID: o.OrderID, UserID: o.UserID}, now)
+	// 券服务靠它核销（设计文档 8a 第 5 节）。订单行刚在本事务里锁住读出来，券号落库之后不改。
+	setEventCoupons(ev, couponIDsOf(o))
+	ev.Body = &eventv1.OrderEvent_Paid{Paid: body}
+	return ev, nil
+}
+
+// handledEvent 是对一笔支付结果的答复事件。
+func handledEvent(ref store.OrderRef, reply *eventv1.PaymentResultHandled, now time.Time) *eventv1.OrderEvent {
+	ev := newEvent(ref, now)
+	ev.Body = &eventv1.OrderEvent_PaymentResultHandled{PaymentResultHandled: reply}
+	return ev
 }
 
 // archivedReply 给出对已归档订单的一笔支付结果的答复。调用方已经确认热库里没有这个订单、

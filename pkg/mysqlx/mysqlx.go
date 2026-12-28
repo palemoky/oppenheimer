@@ -287,6 +287,21 @@ func InTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) (err error
 	return nil
 }
 
+// InTxValue 和 InTx 一样，fn 的结果作为返回值交出来。事务没有提交时返回零值：
+// 回滚掉的事务里算出来的东西带不出去。
+func InTxValue[T any](ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) (T, error)) (T, error) {
+	var out T
+	err := InTx(ctx, db, func(tx *sql.Tx) (err error) {
+		out, err = fn(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}
+
 // IsDuplicateKey 判断 err 是否为唯一键冲突。
 func IsDuplicateKey(err error) bool { return hasNumber(err, errDuplicateEntry) }
 

@@ -150,6 +150,11 @@ func (s *Store) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return mysqlx.InTx(ctx, s.db, fn)
 }
 
+// InTxValue 和 InTx 一样，fn 的结果作为返回值交出来；事务没有提交时返回零值。
+func (s *Store) InTxValue[T any](ctx context.Context, fn func(tx *sql.Tx) (T, error)) (T, error) {
+	return mysqlx.InTxValue(ctx, s.db, fn)
+}
+
 // CompletePending 在事务 tx 里把 PENDING 的支付单改为 to（SUCCEEDED 或 FAILED）。
 //
 // 只接受 *sql.Tx：出结果必须和 PaymentEvent 写进同一个事务（见 processor），

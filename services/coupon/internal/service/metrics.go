@@ -125,8 +125,8 @@ var rejectReasons = func() map[string]metric.AddOption {
 		errx.ReasonCouponNotStackable,
 		errx.ReasonCouponLockReleased,
 		errx.ReasonCouponLockMismatch,
-		// “服务用不了”也单列：断库后节点号租约过期、闸门满、消息发不出去都答它。原来落在 other 里，
-		// 2026-12-23 断库 3 分钟、每秒 1200 次领券全被拒，没有一条告警能在断库期间看到（告警 CouponClaimUnavailable）。
+		// “服务用不了”也单列：断库后节点号租约过期、闸门满、消息发不出去都答它。落在 other 里的话告警看不到：
+		// 实测断库 3 分钟、每秒 1200 次领券全被拒，没有一条告警能在断库期间响（现在是告警 CouponClaimUnavailable）。
 		errx.ReasonCouponUnavailable,
 		"other",
 	} {

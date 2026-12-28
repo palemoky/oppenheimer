@@ -2,7 +2,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/palemoky/oppenheimer/api/eventx"
 	"github.com/palemoky/oppenheimer/pkg/app"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/logx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
@@ -75,19 +75,22 @@ func main() {
 	}
 }
 
-func splitList(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
-}
-
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr:     cmp.Or(os.Getenv("HTTP_ADDR"), ":8085"),
-		names:        splitList(os.Getenv("CDC_SOURCE_NAMES")),
-		dsns:         splitList(os.Getenv("CDC_SOURCE_DSNS")),
-		kafkaBrokers: splitList(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092")),
-		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
+		httpAddr:           env.String("HTTP_ADDR", ":8085"),
+		names:              env.List("CDC_SOURCE_NAMES", ""),
+		dsns:               env.List("CDC_SOURCE_DSNS", ""),
+		kafkaBrokers:       env.List("KAFKA_BROKERS", "127.0.0.1:9092"),
+		kafkaPrefix:        env.String("KAFKA_PREFIX", ""),
+		checkpointInterval: env.Duration("CDC_CHECKPOINT_INTERVAL", capture.DefaultCheckpointInterval),
+		snapshotBatch:      env.Int("CDC_SNAPSHOT_BATCH", capture.DefaultSnapshotBatch, envx.Min(1)),
 	}
-	for _, s := range splitList(os.Getenv("CDC_SERVER_IDS")) {
+	serverIDs := env.List("CDC_SERVER_IDS", "")
+	if err := env.Err(); err != nil {
+		return config{}, err
+	}
+	for _, s := range serverIDs {
 		id, err := strconv.ParseUint(s, 10, 32)
 		if err != nil || id == 0 {
 			return config{}, fmt.Errorf("invalid server id %q in CDC_SERVER_IDS", s)
@@ -100,23 +103,6 @@ func loadConfig() (config, error) {
 	if len(cfg.dsns) != len(cfg.names) || len(cfg.serverIDs) != len(cfg.names) {
 		return config{}, fmt.Errorf("CDC_SOURCE_NAMES (%d), CDC_SOURCE_DSNS (%d) and CDC_SERVER_IDS (%d) must have the same length",
 			len(cfg.names), len(cfg.dsns), len(cfg.serverIDs))
-	}
-
-	cfg.checkpointInterval = capture.DefaultCheckpointInterval
-	if v := os.Getenv("CDC_CHECKPOINT_INTERVAL"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 {
-			return config{}, fmt.Errorf("invalid CDC_CHECKPOINT_INTERVAL %q", v)
-		}
-		cfg.checkpointInterval = d
-	}
-	cfg.snapshotBatch = capture.DefaultSnapshotBatch
-	if v := os.Getenv("CDC_SNAPSHOT_BATCH"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return config{}, fmt.Errorf("invalid CDC_SNAPSHOT_BATCH %q", v)
-		}
-		cfg.snapshotBatch = n
 	}
 	return cfg, nil
 }

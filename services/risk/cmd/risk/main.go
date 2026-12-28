@@ -2,13 +2,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"math"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +16,7 @@ import (
 	riskv1 "github.com/palemoky/oppenheimer/api/gen/oppenheimer/risk/v1"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/fault"
 	"github.com/palemoky/oppenheimer/pkg/grpcx"
 	"github.com/palemoky/oppenheimer/pkg/idgen"
@@ -78,34 +77,22 @@ type config struct {
 }
 
 func loadConfig() (config, error) {
+	var env envx.Reader
 	cfg := config{
-		httpAddr:     cmp.Or(os.Getenv("HTTP_ADDR"), ":8091"),
-		grpcAddr:     cmp.Or(os.Getenv("GRPC_ADDR"), ":9089"),
-		mysqlDSN:     cmp.Or(os.Getenv("MYSQL_DSN"), "root:oppenheimer@tcp(127.0.0.1:3306)/risk_db"),
-		redisAddr:    cmp.Or(os.Getenv("RISK_REDIS_ADDR"), "127.0.0.1:6382"),
-		redisPrefix:  os.Getenv("REDIS_PREFIX") + "risk:",
-		kafkaBrokers: splitList(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092")),
-		kafkaPrefix:  os.Getenv("KAFKA_PREFIX"),
-		workerID:     idgen.Leased,
+		httpAddr:     env.String("HTTP_ADDR", ":8091"),
+		grpcAddr:     env.String("GRPC_ADDR", ":9089"),
+		mysqlDSN:     env.String("MYSQL_DSN", "root:oppenheimer@tcp(127.0.0.1:3306)/risk_db"),
+		redisAddr:    env.String("RISK_REDIS_ADDR", "127.0.0.1:6382"),
+		redisPrefix:  env.String("REDIS_PREFIX", "") + "risk:",
+		kafkaBrokers: splitList(env.String("KAFKA_BROKERS", "127.0.0.1:9092")),
+		kafkaPrefix:  env.String("KAFKA_PREFIX", ""),
+		// 没设 WORKER_ID 就从 risk 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
+		workerID:            env.Int64("WORKER_ID", idgen.Leased, envx.Between(0, idgen.MaxWorkerID)),
+		ruleRefreshInterval: env.Duration("RULE_REFRESH_INTERVAL", defaultRuleRefreshInterval),
+		verifyAnswer:        env.String("RISK_VERIFY_ANSWER", ""),
 	}
-	// 没设 WORKER_ID 就从 risk 的库里租一个节点号（ADR-0028），设了就固定用它（本机、测试脚本）。
-	if v := os.Getenv("WORKER_ID"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return config{}, fmt.Errorf("parse WORKER_ID: %w", err)
-		}
-		if id < 0 || id > idgen.MaxWorkerID {
-			return config{}, fmt.Errorf("WORKER_ID must be in [0, %d], or unset to lease one", idgen.MaxWorkerID)
-		}
-		cfg.workerID = id
-	}
-	cfg.ruleRefreshInterval = defaultRuleRefreshInterval
-	if v := os.Getenv("RULE_REFRESH_INTERVAL"); v != "" {
-		iv, err := time.ParseDuration(v)
-		if err != nil || iv <= 0 {
-			return config{}, fmt.Errorf("RULE_REFRESH_INTERVAL %q must be a positive duration", v)
-		}
-		cfg.ruleRefreshInterval = iv
+	if err := env.Err(); err != nil {
+		return config{}, err
 	}
 	keys, err := verify.ParseKeys(os.Getenv("RISK_VERIFY_KEYS"))
 	if err != nil {
@@ -113,7 +100,6 @@ func loadConfig() (config, error) {
 		return config{}, fmt.Errorf("RISK_VERIFY_KEYS: %w", err)
 	}
 	cfg.verifyKeys = keys
-	cfg.verifyAnswer = os.Getenv("RISK_VERIFY_ANSWER")
 	d, err := app.DrainDelayFromEnv()
 	if err != nil {
 		return config{}, err
@@ -339,16 +325,9 @@ func newProducer(ctx context.Context, cfg config) (*kafkax.Producer, error) {
 	defer cancel()
 
 	kcfg := kafkax.Config{Brokers: cfg.kafkaBrokers, ClientID: serviceName}
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
 	topic := eventx.Topic(cfg.kafkaPrefix, eventx.TopicRiskDecisions)
-	err = kafkax.EnsureTopics(ctx, admin,
-		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: topic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-	)
+	err := kafkax.DeclareTopics(ctx, kcfg,
+		kafkax.TopicSpec{Name: topic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions})
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)
 	}
@@ -370,16 +349,9 @@ func newFeatureConsumer(ctx context.Context, logger *slog.Logger, cfg config, co
 	orderTopic := eventx.Topic(cfg.kafkaPrefix, eventx.OrderEvents)
 	paymentTopic := eventx.Topic(cfg.kafkaPrefix, eventx.PaymentEvents)
 
-	admin, err := kafkax.NewClient(ctx, kcfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect kafka: %w", err)
-	}
-	defer admin.Close()
-	err = kafkax.EnsureTopics(ctx, admin,
-		kafkax.TopicSpec{Name: orderTopic, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: orderTopic + eventx.DLQSuffix, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: paymentTopic, Partitions: eventx.Partitions},
-		kafkax.TopicSpec{Name: paymentTopic + eventx.DLQSuffix, Partitions: eventx.Partitions},
+	err := kafkax.DeclareTopics(ctx, kcfg,
+		kafkax.TopicSpec{Name: orderTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
+		kafkax.TopicSpec{Name: paymentTopic, Partitions: eventx.Partitions, DLQPartitions: eventx.Partitions},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("ensure topics: %w", err)

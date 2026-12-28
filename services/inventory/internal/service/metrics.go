@@ -1,8 +1,6 @@
 package service
 
 import (
-	"context"
-
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
@@ -48,15 +46,4 @@ func rejectionOpt(reason string) metric.AddOption {
 		return opt
 	}
 	return rejectReasons["other"]
-}
-
-// countPend 包一层 pend，把记下的件数累加到 n。只用于指标：事务提交成功之后才把 n 记进计数器。
-func countPend(n *int64, pend func(ctx context.Context, orderID, skuID int64, qty int32) error) func(ctx context.Context, orderID, skuID int64, qty int32) error {
-	return func(ctx context.Context, orderID, skuID int64, qty int32) error {
-		if err := pend(ctx, orderID, skuID, qty); err != nil {
-			return err
-		}
-		*n += int64(qty)
-		return nil
-	}
 }

@@ -159,6 +159,36 @@ func TestInTxRollsBackOnError(t *testing.T) {
 	}
 }
 
+// InTxValue：提交了才把 fn 的结果交出来；回滚的事务里算出来的值带不出去。
+func TestInTxValueReturnsResultOnlyWhenCommitted(t *testing.T) {
+	db := testdb.New(t, migrations, migrationsDir)
+	boom := errors.New("boom")
+	insert := func(id int, fail error) func(tx *sql.Tx) (int, error) {
+		return func(tx *sql.Tx) (int, error) {
+			if _, err := tx.ExecContext(t.Context(), "INSERT INTO counter (id, value) VALUES (?, 10)", id); err != nil {
+				return 0, err
+			}
+			return id, fail
+		}
+	}
+
+	got, err := mysqlx.InTxValue(t.Context(), db, insert(1, nil))
+	if err != nil || got != 1 {
+		t.Fatalf("InTxValue = %d, %v; want 1, nil", got, err)
+	}
+	if _, ok := counterValue(t, db, 1); !ok {
+		t.Error("row 1 is missing after commit")
+	}
+
+	got, err = mysqlx.InTxValue(t.Context(), db, insert(2, boom))
+	if !errors.Is(err, boom) || got != 0 {
+		t.Fatalf("InTxValue = %d, %v; want the zero value and boom", got, err)
+	}
+	if _, ok := counterValue(t, db, 2); ok {
+		t.Error("row 2 exists after rollback")
+	}
+}
+
 // ctx 在 fn 做完之后、提交之前结束：database/sql 自己回滚了事务，Commit 报 sql.ErrTxDone。
 // InTx 返回的错误里要认得出 ctx 的错误（否则调用方把超时当成内部错误），这一行不在库里。
 func TestInTxReportsContextErrorWhenCommitFindsTxDone(t *testing.T) {

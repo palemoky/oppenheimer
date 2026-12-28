@@ -861,13 +861,14 @@ func (t *Tx) InsertFlow(ctx context.Context, userCouponID, userID int64, action 
 	return nil
 }
 
-// InsertLockOrLock 插入订单的锁定记录；记录已存在时不修改它，但对它加排他锁。订单已有记录时 inserted 为 false。
+// InsertLockOrLock 插入订单的锁定记录。订单已有记录时不修改它，对它加排他锁并把它读出来：
+// inserted 为 false，prev 是已有的那一条。
 //
 // Lock、Redeem、Release 都先拿这一行的锁，再去动 user_coupon：加锁的次序固定，三者之间不会死锁。
 // 用 ON DUPLICATE KEY UPDATE 的理由同 LockUserClaim。
-func (t *Tx) InsertLockOrLock(ctx context.Context, l Lock) (inserted bool, err error) {
+func (t *Tx) InsertLockOrLock(ctx context.Context, l Lock) (prev Lock, inserted bool, err error) {
 	if err := t.checkID("order", l.OrderID); err != nil {
-		return false, err
+		return Lock{}, false, err
 	}
 	var hash any // NULL
 	if len(l.RequestHash) > 0 {
@@ -878,14 +879,25 @@ func (t *Tx) InsertLockOrLock(ctx context.Context, l Lock) (inserted bool, err e
 		INSERT INTO `+t.tb.lock+` (order_id, user_id, user_coupon_id, status, request_hash) VALUES (?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE status = status`, l.OrderID, l.UserID, l.UserCouponID, l.Status, hash)
 	if err != nil {
-		return false, fmt.Errorf("insert coupon lock of order %d: %w", l.OrderID, err)
+		return Lock{}, false, fmt.Errorf("insert coupon lock of order %d: %w", l.OrderID, err)
 	}
 	// 受影响行数：新插入为 1；已存在且未修改为 0（mysqlx 固定了按实际修改的行数计）。
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("rows affected: %w", err)
+		return Lock{}, false, fmt.Errorf("rows affected: %w", err)
 	}
-	return n == 1, nil
+	if n == 1 {
+		return Lock{}, true, nil
+	}
+	prev, found, err := t.LockForUpdate(ctx, l.OrderID)
+	if err != nil {
+		return Lock{}, false, err
+	}
+	if !found {
+		// 刚撞上它的唯一键，并且已经拿着它的锁。
+		return Lock{}, false, errors.New("coupon lock vanished after duplicate key")
+	}
+	return prev, false, nil
 }
 
 // LockForUpdate 以排他锁读一笔订单的锁定记录。不存在时 found 为 false。

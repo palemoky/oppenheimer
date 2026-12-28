@@ -197,6 +197,21 @@ func (s *Service) inTx(ctx context.Context, slot int, fn func(*store.Tx) error) 
 	})
 }
 
+// inTxValue 和 inTx 一样，fn 的结果作为返回值交出来。事务没有提交（出错，或者死锁之后的重做也没成）时
+// 返回零值：一次被回滚的尝试里算出来的东西带不出去，调用方不用在 fn 开头把外面的变量清掉。
+func (s *Service) inTxValue[T any](ctx context.Context, slot int, fn func(*store.Tx) (T, error)) (T, error) {
+	var out T
+	err := s.inTx(ctx, slot, func(tx *store.Tx) (err error) {
+		out, err = fn(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}
+
 // template 返回一个模板，先看缓存。不存在时 found 为 false。
 func (s *Service) template(ctx context.Context, id int64) (t store.Template, found bool, err error) {
 	if v, ok := s.templates.Load(id); ok {

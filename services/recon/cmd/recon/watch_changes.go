@@ -19,6 +19,7 @@ import (
 	"github.com/palemoky/oppenheimer/api/eventx"
 	"github.com/palemoky/oppenheimer/pkg/app"
 	"github.com/palemoky/oppenheimer/pkg/degrade"
+	"github.com/palemoky/oppenheimer/pkg/envx"
 	"github.com/palemoky/oppenheimer/pkg/kafkax"
 	"github.com/palemoky/oppenheimer/pkg/mysqlx"
 	"github.com/palemoky/oppenheimer/pkg/otelx"
@@ -77,14 +78,10 @@ func runWatchChanges(ctx context.Context, logger *slog.Logger, args []string) er
 	if cfg.Delay <= 0 || cfg.RecheckEvery <= 0 || cfg.LagAfter <= 0 || cfg.CheckTimeout <= 0 {
 		return errors.New("all durations must be positive")
 	}
-	var brokers []string
-	for b := range strings.SplitSeq(cmp.Or(os.Getenv("KAFKA_BROKERS"), "127.0.0.1:9092"), ",") {
-		if b = strings.TrimSpace(b); b != "" {
-			brokers = append(brokers, b)
-		}
-	}
-	if len(brokers) == 0 {
-		return errors.New("KAFKA_BROKERS has no broker addresses")
+	var env envx.Reader
+	brokers := env.List("KAFKA_BROKERS", "127.0.0.1:9092")
+	if err := env.Err(); err != nil {
+		return err
 	}
 	prefix := os.Getenv("KAFKA_PREFIX")
 

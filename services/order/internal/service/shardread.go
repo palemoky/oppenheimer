@@ -16,13 +16,13 @@ import (
 // 本文件是展示读（GetOrder、ListUserOrders）对订单库主库的保护：一个订单库的主库不通时，
 // 这个库上的查询按降级作答，不让调用方的边车把整个 order 摘掉（ADR-0043）。
 //
-// 要解决的事（阶段 4 的 s020，2026-11-27）：两个订单库里一个的主库不通，查它的请求要么等满时限后答
+// 要解决的事（阶段 4 的 s020）：两个订单库里一个的主库不通，查它的请求要么等满时限后答
 // UNAVAILABLE，要么被调用方的边车截成 504，都算 order 这个端点的 5xx。流量很低时（夜里，只有探针）
 // 没有别的成功请求把“连续”打断，5 次就凑够了，order 的两个副本一起被摘除，另一个库上的用户拿到
 // no healthy upstream。order 自己是好的，坏的是它的一个依赖：按 errx.Degraded 的规则不该是 5xx。
 //
 // 光改错误码不够，要三件事一起：
-//  1. 时限比调用方的路由超时短（hotReadTimeout）。原来列表的时限是 3 秒，和 gateway 到 order 的路由超时一样长，
+//  1. 时限比调用方的路由超时短（hotReadTimeout）。时限要是和 gateway 到 order 的路由超时一样长（3 秒），
 //     边车先截断；被截断的请求在 order 这里看到的是调用方取消，说明不了订单库的状态（depOutcome 记 Ignored），
 //     熔断器永远数不到。order 必须抢在边车之前自己作答。
 //  2. 失败时答降级错误（FAILED_PRECONDITION 加 ORDER_SHARD_UNAVAILABLE），边车归成 4xx，不计入摘除，
@@ -115,8 +115,8 @@ const (
 	erServerShutdown      = 1053 // Server shutdown in progress
 	erTooManyUserConnects = 1203 // User already has more than 'max_user_connections' active connections：全局变量 max_user_connections 的上限
 	// 账号自己的上限（ALTER USER ... WITH MAX_USER_CONNECTIONS n，ADR-0045）答的是 1226，不是 1203：
-	// User 'app' has exceeded the 'max_user_connections' resource。2026-11-30 重跑 s023 时才知道：当时只认 1203，
-	// 坏库上的读成了 INTERNAL，gateway 的边车把 order 的两个副本摘除了，好库的用户也跟着失败。
+	// User 'app' has exceeded the 'max_user_connections' resource。只认 1203 的话，坏库上的读会成为 INTERNAL，
+	// gateway 的边车把 order 的两个副本摘除，好库的用户也跟着失败（ADR-0045 的“更正”）。
 	erUserLimitReached = 1226
 )
 
