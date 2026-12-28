@@ -6,9 +6,9 @@
 
 ## 概况（2026-12-28，开机并部署 #73 之后）
 
-- 八个业务服务各 2 个副本，探针 1 个，cdc 和三个 recon 的 Deployment 开着；gateway、order 的 ScaledObject 没有暂停的注解。探针每分钟 60 次全部成功。
+- 八个业务服务各 2 个副本，探针 1 个，cdc 和三个 recon 的 Deployment 开着；gateway、order 的 ScaledObject 没有暂停的注解。探针每分钟 60 次全部成功；换镜像之后的第一次 `recon-hourly` 差异 0。
 - 三个节点 Ready；三组 MySQL 主从追平、半同步 ON，cdc 的两条管道追平；Kafka Ready。
-- 在响的告警：Watchdog，另有 `MySQLBackupStale`（三条）和 `ReconNotRunning`（两条），是停机期间错过了定时任务，等下一次成功自己恢复（[planned-shutdown.md](../runbooks/planned-shutdown.md)“开机之后”第 6 步，没有手工补跑）。
+- 在响的告警：Watchdog，另有 `MySQLBackupStale`（三条）和 `ReconNotRunning`（`recon-daily` 的一条），是停机期间错过了定时任务，等下一次成功自己恢复（[planned-shutdown.md](../runbooks/planned-shutdown.md)“开机之后”第 6 步，没有手工补跑）。
 - 没有进行中的压测和故障实验，没有 `NetworkChaos`，命名空间 `oppenheimer-e2e` 不在，三个备份的 CronJob 没有暂停。
 - `redis` 命名空间里有六个 `spec` 为空的 `PodNetworkChaos`（属主是 `redis-cache` 的 Pod），没有删。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。

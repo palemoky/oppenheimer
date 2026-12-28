@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。**下一个阶段没有定** |
-| 分支 | `main` 在 `a4b32cf`（#73 的合并提交），#72、#73 都合并了，没有开着的 PR。**分支 `docs-1228-deploy` 上是 12-28 部署之后的文档和 `.dockerignore` 的改动，在工作区里、没有提交**：主人说提交再提交，只 add 自己的文件 |
+| 分支 | `main` 在 `a4b32cf`（#73 的合并提交）。**开着的 PR：#74（分支 `docs-1228-deploy`，12-28 部署之后的文档和 `.dockerignore`），等主人合并**；合并之后删本地分支、`main` 快进。提交时只 add 自己的文件 |
 | 集群上的代码 | inventory、location、order、payment 是 `f1a822f-p4`（带 #69、#70），gateway、coupon、risk 是 `a52a86f-p4`。全表和退回用的标签在 [infra/cluster-state.md](infra/cluster-state.md)。**再往集群上放任何东西都要主人在当次会话里单独同意** |
 | 并行的会话 | 各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
@@ -23,7 +23,7 @@
 **写于 2026-12-28。这次会话做了一轮代码简化（PR #73，已合并），宿主机开机之后把它部署到了集群。**
 
 - 代码简化做了什么、留下什么没做：[progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化”。三条新规矩在 `AGENTS.md` 的“工程规范”（envx、DeclareTopics、事务的结果用返回值）。
-- **部署**：八个服务、cdc、`recon-changes` 和两个对账 CronJob 换到 `a4b32cf`（明细在 [infra/cluster-state.md](infra/cluster-state.md) 的“镜像”）。部署前用新标签渲染九个 release，和集群上的只差镜像标签；用集群的配置在本机启动新代码，配置加载都通过。部署后九个服务的日志里没有警告和错误（order 启动时“落库可能在连接池上排队”那条是配置本来就会触发的），探针从第二分钟起每分钟 60 次全部成功。
+- **部署**：八个服务、cdc、`recon-changes` 和两个对账 CronJob 换到 `a4b32cf`（明细在 [infra/cluster-state.md](infra/cluster-state.md) 的“镜像”）。部署前用新标签渲染九个 release，和集群上的只差镜像标签；用集群的配置在本机启动新代码，配置加载都通过。部署后九个服务的日志里没有警告和错误（order 启动时“落库可能在连接池上排队”那条是配置本来就会触发的），探针从第二分钟起每分钟 60 次全部成功；换镜像之后的第一次 `recon-hourly` 成功，差异 0。
 - **开机**照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”做了第 1 到 5 步，和手册不一样的地方记在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”。第 6 步（补跑备份和 `recon-daily`）没有做，等定时任务自己跑。
 - 本机构建镜像时 Docker 的盘写满了：`chaos/eval/runs` 等不入库的数据（三个多 G）被每个服务的 `COPY . .` 带进去。`.dockerignore` 里排掉了。
 
@@ -44,8 +44,8 @@
 
 ## 下一步
 
-1. `git status`、`gh pr list`：`docs-1228-deploy` 上的改动提交了没有、合并了没有。
-2. 看一眼集群：`MySQLBackupStale`、`ReconNotRunning` 应当在 12-28 的定时任务（备份 19:00 到 20:00 UTC，`recon-hourly` 每小时 07 分，`recon-daily` 21:30 UTC）跑过之后自己恢复；`recon-hourly`、`recon-daily` 是换了镜像之后第一次跑，看它们成功没有、差异是不是 0。代码简化没做完的几处在 [progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化留下的”。
+1. `git status`、`gh pr list`：#74 合并了就删本地分支、`main` 快进。
+2. 看一眼集群：`MySQLBackupStale` 应当在 12-28 的备份（19:00 到 20:00 UTC）跑过之后自己恢复；`recon-daily`（21:30 UTC）是换了镜像之后第一次跑，看它成功没有、差异是不是 0。代码简化没做完的几处在 [progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化留下的”。
 3. 文档整理时发现、没有处理的四处系统问题（记在[阶段 6 计划](plan/phase-6-agent.md)“6b 检索的断点”里，写 runbook 时发现的，现在修没修没有核对）：
    - MySQL 的 1205（锁等待超时）不重试，在消费者里会被无限重试、让分区停住。
    - 没有设 `innodb_print_all_deadlocks`。
