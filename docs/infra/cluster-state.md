@@ -4,36 +4,38 @@
 
 怎么更新：动过集群之后把对应的小节**整节改成现在的样子**，不在下面叠新的一条，小节标题后面写上是哪天核对的。经过（几点做的、release 第几版、探针成功几次）不写在这里。没有重新核对过的不要当成事实，用之前先看一眼集群。
 
-## 概况（2026-12-26，宿主机关机之前）
+## 概况（2026-12-28，开机并部署 #73 之后）
 
-- **八个业务服务和探针都是 0 个副本**：gateway、order 的 ScaledObject 带着 `autoscaling.keda.sh/paused-replicas=0`，其余六个是 `kubectl scale --replicas=0`。cdc 和三个 recon 的 Deployment 开着。起回来照 [planned-shutdown.md](../runbooks/planned-shutdown.md) 的“开机之后”。
-- 三个节点 Ready；三组 MySQL 主从追平，cdc 的两条管道追平；Kafka 没有副本不足的分区。
-- 在响的告警只有 Watchdog。服务停着的时候“没有数据”类的告警会陆续响，不用管。
+- 八个业务服务各 2 个副本，探针 1 个，cdc 和三个 recon 的 Deployment 开着；gateway、order 的 ScaledObject 没有暂停的注解。探针每分钟 60 次全部成功；换镜像之后的第一次 `recon-hourly` 差异 0。
+- 三个节点 Ready；三组 MySQL 主从追平、半同步 ON，cdc 的两条管道追平；Kafka Ready。
+- 在响的告警：Watchdog，另有 `MySQLBackupStale`（三条）和 `ReconNotRunning`（`recon-daily` 的一条），是停机期间错过了定时任务，等下一次成功自己恢复（[planned-shutdown.md](../runbooks/planned-shutdown.md)“开机之后”第 6 步，没有手工补跑）。
 - 没有进行中的压测和故障实验，没有 `NetworkChaos`，命名空间 `oppenheimer-e2e` 不在，三个备份的 CronJob 没有暂停。
 - `redis` 命名空间里有六个 `spec` 为空的 `PodNetworkChaos`（属主是 `redis-cache` 的 Pod），没有删。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`（脚本自己会设，手敲的命令不会）。
+- 停机再开机照 [planned-shutdown.md](../runbooks/planned-shutdown.md)。
 
-## 镜像（2026-12-26）
+## 镜像（2026-12-28）
 
 | 组件 | 现在 | 退回用（由近到远） |
 |---|---|---|
-| inventory | `f1a822f-p4` | `a52a86f-p4`、`b08e397-p4` |
-| location | `f1a822f-p4` | `a52a86f-p4`、`b46741e-p4`、`1fea6bc-p4` |
-| order | `f1a822f-p4` | `a52a86f-p4`、`54a41b4-p4`、`3dd027c-p4` |
-| payment | `f1a822f-p4` | `a52a86f-p4`、`27a2035-p4` |
-| gateway | `a52a86f-p4` | `b46741e-p4`、`e50dbfc-p4` |
-| coupon | `a52a86f-p4` | `54a41b4-p4`、`203bb57-p4` |
-| risk | `a52a86f-p4` | `54a41b4-p4`、`e50dbfc-p4` |
-| orderindex | `289bbed-p4` | |
-| cdc | `a5e9bfd` | |
-| `recon-changes`、`recon-hourly`、`recon-daily` | `51ffeb9-p4` | `recon-changes` 用 `6b115e4` |
+| inventory | `a4b32cf-p4` | `f1a822f-p4`、`a52a86f-p4`、`b08e397-p4` |
+| location | `a4b32cf-p4` | `f1a822f-p4`、`a52a86f-p4`、`b46741e-p4` |
+| order | `a4b32cf-p4` | `f1a822f-p4`、`a52a86f-p4`、`54a41b4-p4` |
+| payment | `a4b32cf-p4` | `f1a822f-p4`、`a52a86f-p4`、`27a2035-p4` |
+| gateway | `a4b32cf-p4` | `a52a86f-p4`、`b46741e-p4`、`e50dbfc-p4` |
+| coupon | `a4b32cf-p4` | `a52a86f-p4`、`54a41b4-p4`、`203bb57-p4` |
+| risk | `a4b32cf-p4` | `a52a86f-p4`、`54a41b4-p4`、`e50dbfc-p4` |
+| orderindex | `a4b32cf-p4` | `289bbed-p4` |
+| cdc | `a4b32cf` | `a5e9bfd` |
+| `recon-changes`、`recon-hourly`、`recon-daily` | `a4b32cf-p4` | `51ffeb9-p4` |
 | `recon-stock` | `6b115e4` | |
 | `recon-totals` | `4cf911d` | |
 | 探针 | `chaos:e3c3ca7` | |
 | 压测和对账工具（`LOADTEST_IMAGE_TAG`） | `chaos:848a1ad-r9` | |
 | 诊断 Agent | `fb4c21b` | 只退掉 MCP 用 `a2e5db3`，最小版本 `2ad4fab` |
 
-- `f1a822f` 是 `main` 上 #70 的合并提交，带 #69、#70；gateway、coupon、risk 在 `a52a86f` 之后没有代码改动。orderindex、cdc、recon 和 `main` 差多少没有核对。
+- `a4b32cf` 是 `main` 上 #73（代码简化）的合并提交。八个服务、cdc、`recon-changes` 和两个对账 CronJob 都在这个提交上；`recon-stock`、`recon-totals`、探针、Agent 没有换。
+- **`a4b32cf` 起列表型的环境变量只按逗号拆，有空的一项（包括结尾多一个逗号）就拒绝启动**；退回到更早的镜像没有这条限制。改 values 里的 `KAFKA_BROKERS`、各个 DSN 列表、`CDC_*` 时注意。
 - 上表的退回都没有迁移要回滚。**coupon 不能退回分片之前（2026-12-20 之前）的镜像**：旧表已经删了。
 - 镜像是带 `faults` 标签构建的（`GO_TAGS=faults scripts/cluster/images.sh all <服务>`，标签带 `-p4`；cdc 不带），**部署时不带 `GO_TAGS`**（没有挂启动开关的 Secret）。只改 values 重新部署：`IMAGE_TAG=<它现在的标签> scripts/cluster/services.sh deploy <服务>`，先 `render` 和 `helm get manifest` 比一下。
 - Agent 换版本：`AGENT_IMAGE_TAG=<标签> scripts/cluster/monitoring.sh agent`。
@@ -45,7 +47,7 @@
 - 两个工作节点的 kubelet 放行了 `net.ipv4.tcp_retries2`（`allowedUnsafeSysctls` 三项）。
 - **在 `k3s-agent-1` 上加任何带 requests 的东西之前先算 ADR-0080“后果”里的那笔账。** chaos、bench、集群 e2e 在 `oppenheimer-e2e` 里起全套副本放不下，12-26 是降副本跑通的。
 
-## MySQL（2026-12-26）
+## MySQL（2026-12-28）
 
 - 三组主从，主库都在序号 0：`mysql-main-0`、`mysql-order-1-0` 在 `k3s-agent-2`，`mysql-order-0-0` 在 `k3s-agent-1`。半同步 ON。
 - 六个实例：`tcp_retries2=6`（ADR-0083；回退：chart 的 `tcpRetries2` 设成 `null` 再 `middleware.sh mysql`），keepalive 的 sysctl 是 10、3、3（ADR-0060），内存 requests 2304Mi、limits 2560Mi，binlog 保留 1 天。
@@ -54,9 +56,9 @@
 - `mysql-main` 上的库：`payment_db`（迁移到 `00004`）、`coupon_db`（全局库，到 `00007`）、`coupon_db_0`（slot 0、2、4、6）、`coupon_db_1`（slot 1、3、5、7）、`risk_db`、`location_db`。两个订单库的迁移到 `00008`。
 - 备份的三个 CronJob 在 19:00、19:30、20:00 UTC，备份带着券的三个库。NAS 上另有一份手工的 `mysql-main` 备份（`20261202T011724Z`）。
 
-## Redis（2026-12-26）
+## Redis（2026-12-28）
 
-- **闸门**（Sentinel）：主库在 `redis-gate-1`（`k3s-agent-2`）。内存上限 768 MiB；CPU requests 100m，过载时它抢不到 CPU。卷里留着坏的 AOF，没有删：`redis-gate-1` 的 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的 `broken-20261206/`。
+- **闸门**（Sentinel）：主库在 `redis-gate-0`（`k3s-agent-1`），整机重启之后它回到序号 0。内存上限 768 MiB；CPU requests 100m，过载时它抢不到 CPU。卷里留着坏的 AOF，没有删：`redis-gate-1` 的 `broken-k8/`、`broken-k9/`，`redis-gate-0` 的 `broken-20261206/`。
 - **缓存**（Cluster）：主库是 0（`k3s-agent-1`）、1（`k3s-server`）、2（`k3s-agent-2`），从库是 4、5、3。节点重启之后主库可能两个挤在一个节点上，用 `scripts/cluster/redis-cache-pairing.sh check` 看。
 - `redis-risk`（单实例，不持久化）、`redis-geo`（没有骑手上报时是空的）。
 

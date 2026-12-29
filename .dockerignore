@@ -10,5 +10,11 @@ deploy/
 scripts/
 *.md
 .DS_Store
+# 不入库的实验数据（.gitignore 里的同一批，本机上有几个 G）。不排掉的话每个服务的 COPY . . 都带上它们，构建会把 Docker 的盘写满。
+chaos/runs/
+chaos/eval/runs/
+chaos/eval/history/
+chaos/eval/agree/
+chaos/.sealed/
 .idea
 .vscode

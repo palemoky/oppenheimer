@@ -14,23 +14,18 @@
 | | |
 |---|---|
 | 阶段 | 阶段 1 到 10 的必做项都做完了；阶段 11（Rust 优化）搁置（[ADR-0084](adr/0084-rust-targets-and-comparison.md)）。**下一个阶段没有定** |
-| 分支 | `main` 在 `7611c55`（#71 的合并提交）。**开着的 PR 两个，都等主人合并：#72（分支 `docs-tidy`，只有文档）；#73（分支 `simplify-code`，从 `docs-tidy` 分出来，12-28 的代码简化）。先合 #72**，之后 #73 里只剩代码的改动。合并之后删本地分支、`main` 快进。提交时只 add 自己的文件 |
+| 分支 | `main` 在 `a4b32cf`（#73 的合并提交）。**开着的 PR：#74（分支 `docs-1228-deploy`，12-28 部署之后的文档和 `.dockerignore`），等主人合并**；合并之后删本地分支、`main` 快进。提交时只 add 自己的文件 |
 | 集群上的代码 | inventory、location、order、payment 是 `f1a822f-p4`（带 #69、#70），gateway、coupon、risk 是 `a52a86f-p4`。全表和退回用的标签在 [infra/cluster-state.md](infra/cluster-state.md)。**再往集群上放任何东西都要主人在当次会话里单独同意** |
 | 并行的会话 | 各用一个检出（worktree 里先 `make tools`）；同一时刻只有一个会话动集群或发压，动之前问主人；本机 compose 共用；`api/proto`、`pkg/`、`go.work` 一边先合进 `main` |
 
 ## 上次做到哪
 
-**写于 2026-12-28。这次会话审查了全部 Go 代码，按审查出的五项做了一轮简化。只动了仓库，没有动集群；提交在 PR #73 里。**
+**写于 2026-12-28。这次会话做了一轮代码简化（PR #73，已合并），宿主机开机之后把它部署到了集群。**
 
-- 做了的（明细和数字在 [progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化”）：
-  - 环境变量的读取收进 `pkg/envx`：九个服务的 `loadConfig` 一个变量一行，变量之间的约束单独写（order 的 `config.validate`）。
-  - 启动时声明 topic 收进 `kafkax.DeclareTopics`、`TopicSpec.DLQPartitions`；order 启动时的四个管理连接合成一个。
-  - 订单、券、库存、支付里会重做的事务用返回值带结果（各服务的 `inTxValue`、`mysqlx.InTxValue`），不再在闭包开头清外面的变量。
-  - `HandlePaymentEvent` 拆出事务体、处置的判断（纯函数，有表格测试）、置为已支付；券的 `lock` 拆出重放和锁券。
-  - 代码注释里讲经过的句子删掉或改写（只删文档里已经有的），39 个文件加 order 的 `main.go`。
-- 三条新规矩写进了 `AGENTS.md` 的“工程规范”（envx、DeclareTopics、事务的结果用返回值）。
-- **行为上有意的变化**：列表型的环境变量（`KAFKA_BROKERS`、各个 DSN 列表、`CDC_*`）一律按逗号拆，有空的一项（包括结尾多一个逗号）就拒绝启动；报错的措辞变了。`deploy/`、`scripts/` 里现有的值都是合法的。
-- 验证：`make lint test`、`make lint-faults`、`make test-faults`、`make e2e` 在本机都通过。inventory、orderindex、cdc 的 `cmd/` 没有单元测试，它们的启动是 e2e 覆盖的。
+- 代码简化做了什么、留下什么没做：[progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化”。三条新规矩在 `AGENTS.md` 的“工程规范”（envx、DeclareTopics、事务的结果用返回值）。
+- **部署**：八个服务、cdc、`recon-changes` 和两个对账 CronJob 换到 `a4b32cf`（明细在 [infra/cluster-state.md](infra/cluster-state.md) 的“镜像”）。部署前用新标签渲染九个 release，和集群上的只差镜像标签；用集群的配置在本机启动新代码，配置加载都通过。部署后九个服务的日志里没有警告和错误（order 启动时“落库可能在连接池上排队”那条是配置本来就会触发的），探针从第二分钟起每分钟 60 次全部成功；换镜像之后的第一次 `recon-hourly` 成功，差异 0。
+- **开机**照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”做了第 1 到 5 步，和手册不一样的地方记在 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”。第 6 步（补跑备份和 `recon-daily`）没有做，等定时任务自己跑。
+- 本机构建镜像时 Docker 的盘写满了：`chaos/eval/runs` 等不入库的数据（三个多 G）被每个服务的 `COPY . .` 带进去。`.dockerignore` 里排掉了。
 
 ## 等主人定的
 
@@ -49,8 +44,8 @@
 
 ## 下一步
 
-1. **先问主人宿主机现在开着没有。** 关着就等。开机之后照 [runbooks/planned-shutdown.md](runbooks/planned-shutdown.md) 的“开机之后”做，把和手册不一样的地方记进 [runbooks/node-reboot.md](runbooks/node-reboot.md) 的“历史”。**把服务起回来是动集群，先问主人。**
-2. `git status`、`gh pr list`：#72（文档整理）、#73（代码简化）合并了就删本地分支、`main` 快进；先合 #72。#73 合并之后集群上八个服务和 cdc、recon 的镜像都落后于 `main`，要换得主人当次同意。#73 没做完的几处在 [progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化留下的”。
+1. `git status`、`gh pr list`：#74 合并了就删本地分支、`main` 快进。
+2. 看一眼集群：`MySQLBackupStale` 应当在 12-28 的备份（19:00 到 20:00 UTC）跑过之后自己恢复；`recon-daily`（21:30 UTC）是换了镜像之后第一次跑，看它成功没有、差异是不是 0。代码简化没做完的几处在 [progress/phase-9.md](progress/phase-9.md) 的“12-28 的代码简化留下的”。
 3. 文档整理时发现、没有处理的四处系统问题（记在[阶段 6 计划](plan/phase-6-agent.md)“6b 检索的断点”里，写 runbook 时发现的，现在修没修没有核对）：
    - MySQL 的 1205（锁等待超时）不重试，在消费者里会被无限重试、让分区停住。
    - 没有设 `innodb_print_all_deadlocks`。
@@ -71,11 +66,11 @@
 
 ## 集群现在
 
-**2026-12-26 宿主机关机之前看的，之后没有核对。** 明细在 [infra/cluster-state.md](infra/cluster-state.md)，动集群之前先读。
+**2026-12-28 部署之后看的。** 明细在 [infra/cluster-state.md](infra/cluster-state.md)，动集群之前先读。
 
-- 八个业务服务和探针都是 0 个副本（gateway、order 的 ScaledObject 带着暂停的注解），cdc 和三个 recon 的 Deployment 开着。
-- 三组 MySQL 主从、cdc 的两条管道都追平了；三个节点 Ready；在响的只有 Watchdog。
-- 缓存 Redis 的主库是 0、1、2，三个节点各一个；闸门的主库在 `redis-gate-1`。
+- 八个业务服务各 2 个副本、探针 1 个，都在跑；八个服务、cdc、`recon-changes` 和两个对账 CronJob 的镜像是 `a4b32cf`。
+- 三组 MySQL 主从追平、半同步 ON，cdc 的两条管道追平；三个节点 Ready；在响的是 Watchdog、`MySQLBackupStale`、`ReconNotRunning`（后两个等定时任务）。
+- 缓存 Redis 的主库是 0、1、2，三个节点各一个；闸门的主库在 `redis-gate-0`。
 - 操作端的 `kubectl` 要 `export KUBECONFIG=$HOME/.kube/oppenheimer.yaml`。
 
 ## 阻塞项与待确认
@@ -90,9 +85,9 @@
 
 | 设备 | 状态 |
 |---|---|
-| Ubuntu 3900X | 2026-12-26 主人说要关机超过一天，**现在开没开要问主人**。三台虚拟机设了自启 |
+| Ubuntu 3900X | 2026-12-28 开着（12-26 到 12-28 关过约 40 小时）。三台虚拟机设了自启 |
 | Mac mini | 开着；开发机、集群操作端、发压机（[infra/hardware.md](infra/hardware.md)） |
-| DS218+ | 上次已知开着；备份任务成功即说明 NFS 是好的 |
+| DS218+ | 2026-12-28 开着。**它关着时镜像仓库起不来**（数据在它的 NFS 上），开机顺序是先 NAS、再宿主机 |
 | MacBook Pro | 备用，只用来远程连 Mac mini |
 
 ## 本机开发环境
