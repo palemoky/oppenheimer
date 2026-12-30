@@ -1,0 +1,58 @@
+name: Set up Go
+description: 装 Go，并恢复这个 job 自己的构建缓存（只有推到 main 的那一次会写缓存）
+
+# 不用 setup-go 自带的缓存：它的 key 只有全部 go.sum 的哈希，一次运行里所有 job 共用一个，
+# 先结束的那个 job（proto，十几秒）把自己的 30 MB 存进去，别的 job 存不进去，
+# 所以每个测试 job 实际上都在从头编译标准库和全部依赖（带竞态检测的又是另一份）。
+# 这里按 job 分 key：每个 job 恢复的是它自己上一次编出来的东西。
+#
+# 只有推到 main 时写：PR 的缓存别的 PR 读不到，而仓库一共只有 10 GB，写了只会把 main 的挤掉。
+# PR 上 go.sum 变了时，用 restore-keys 取 main 最近的一份，只重编变了的依赖。
+# key 命中时不会重写，所以缓存里自己的代码停在 go.sum 上一次变的时候，每次要重编的是自己的包，依赖不用。
+#
+# 恢复出来的缓存里可能有测试结果，所以 CI 里的 go test 一律带 -count=1。
+
+inputs:
+  go-version-file:
+    description: 读 Go 版本的 go.mod 或 go.work
+    required: true
+  cache-name:
+    description: 缓存的名字，一个 job（矩阵里的一项）一个
+    required: true
+  save:
+    description: 推到 main 时是否写缓存。借用别的 job 的缓存、自己不该覆盖它时设成 false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ inputs.go-version-file }}
+        cache: false
+    - id: dirs
+      shell: bash
+      run: |
+        echo "build=$(go env GOCACHE)" >>"$GITHUB_OUTPUT"
+        echo "mod=$(go env GOMODCACHE)" >>"$GITHUB_OUTPUT"
+    - if: ${{ inputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.dirs.outputs.build }}
+          ${{ steps.dirs.outputs.mod }}
+        key: go-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum', 'go.work.sum') }}
+        restore-keys: |
+          go-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-
+          go-${{ inputs.cache-name }}-
+    - if: ${{ !(inputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.dirs.outputs.build }}
+          ${{ steps.dirs.outputs.mod }}
+        key: go-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum', 'go.work.sum') }}
+        restore-keys: |
+          go-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-
+          go-${{ inputs.cache-name }}-
