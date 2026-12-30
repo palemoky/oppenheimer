@@ -18,6 +18,7 @@
 | Go | 1.27 | 稳定版 | 2026-11-11 | 本机已装 1.27.3；Go 没有 LTS，只支持最近两个大版本 |
 | actions/checkout | v7 | 稳定版 | 2026-11-11 | CI |
 | actions/setup-go | v7 | 稳定版 | 2026-11-11 | CI |
+| actions/cache | v6（查证时最新 v6.1.0） | 稳定版 | 2026-12-30 | CI，每个 job 自己的 Go 构建缓存（`.github/actions/setup-go`），只有推到 main 时写 |
 | actions/upload-artifact | v7 | 稳定版 | 2026-11-11 | CI，端到端测试失败时上传服务日志 |
 | codecov/codecov-action | v7（查证时最新 v7.1.1） | 稳定版 | 2026-11-19 | CI，按模块上传测试覆盖率 |
 | golangci-lint-action | v9 | 稳定版 | 2026-11-11 | CI |

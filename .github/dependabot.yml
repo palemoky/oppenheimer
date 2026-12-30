@@ -1,0 +1,19 @@
+# 只管安全更新：不开版本更新的 PR（open-pull-requests-limit: 0），依赖的版本照 AGENTS.md 的“版本选择”人工升。
+#
+# 没有这个文件时，安全更新是每个模块、每个包各开一个 PR：2026-12-30 OTel 的三条公告开了 18 个，
+# 每个 PR 跑一遍全部 CI，互相排队。这里把同一批安全更新合成一组。
+# 多个目录的同一组会不会合成一个 PR，文档里没有写明，下一次有安全更新时看一眼。
+# 模块之间有本地的 replace，只升一个模块的 go.mod 不够：合并之前在分支上跑一次 make tidy。
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - "**/*"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      go-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

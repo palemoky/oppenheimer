@@ -107,7 +107,7 @@ Oppenheimer 是一个用于练习的高并发分布式订单系统，目的是�
 - 消费者对普通错误不设重试上限（依赖不可用时让分区停住等它恢复），死信只收 handler 标成 `kafkax.Permanent` 的。所以 handler 里“数据本身不对、重试也不会成功”的错误必须标成 `Permanent`，否则会永久挡住分区。见 ADR-0021。
 - 服务之间的熔断和并发上限在 Envoy 边车的配置里，不在业务代码里；改之前先读设计文档 1d 的 5.3（实测的行为和三个坑）。
 - 并发代码必须有 `-race` 测试；一致性逻辑（幂等、扣减、状态机）必须有并发场景的测试。
-- 提交前通过 `make lint test`。CI（`.github/workflows/ci.yml`）会对每个 go module 跑 lint、build、vet 和带 `-race` 的测试。
+- 提交前通过 `make lint test`。CI（`.github/workflows/ci.yml`）会对每个 go module 跑 lint、build、vet 和带 `-race` 的测试。PR 上只跑受改动影响的模块，推到 `main` 时全跑（规则在 `scripts/ci-plan.sh` 开头；要在分支上全跑一次用 `gh workflow run ci.yml --ref <分支>`）。
 
 **数据与一致性**
 

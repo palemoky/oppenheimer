@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 手工触发：在任意分支上全跑一次（PR 上默认只跑受影响的模块，见 detect）。
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,51 +14,46 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 怎么排的（账号同时只能跑 20 个 job，一次全跑是 29 个，头半分钟结束的几个小 job 之后就不用排队）：
+#   - PR 上只跑受改动影响的模块，推到 main 时全跑（scripts/ci-plan.sh）。
+#   - 每个模块一个 job，lint、编译、vet、测试都在里面：lint 和编译进行的同时在后台起测试依赖。
+#   - 每个 job 有自己的 Go 构建缓存（.github/actions/setup-go）。
+#   - go test 一律带 -count=1：缓存里可能有测试结果，这里每次都要真的跑。
+
 jobs:
-  # 找出仓库里所有 go module。还没有 Go 代码时列表为空，后面的任务自动跳过。
+  # 算出这次要跑哪些模块。规则和输出的含义在 scripts/ci-plan.sh 开头。
   detect:
     runs-on: ubuntu-latest
     outputs:
-      modules: ${{ steps.find.outputs.modules }}
+      full: ${{ steps.plan.outputs.full }}
+      code: ${{ steps.plan.outputs.code }}
+      modules: ${{ steps.plan.outputs.modules }}
+      fault_modules: ${{ steps.plan.outputs.fault_modules }}
     steps:
       - uses: actions/checkout@v7
-      - id: find
+        with:
+          # PR 检出的是合并提交，它的第一个父提交是目标分支的头，两者的差就是这个 PR 的改动。
+          fetch-depth: 2
+      - id: plan
         run: |
-          modules=$(find . -name go.mod -not -path './.git/*' -exec dirname {} \; | sort | jq -R . | jq -sc .)
-          echo "modules=$modules" >> "$GITHUB_OUTPUT"
-          echo "发现的模块：$modules"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+            echo "改动的文件：" && cat "$RUNNER_TEMP/changed.txt"
+            plan=$(scripts/ci-plan.sh <"$RUNNER_TEMP/changed.txt")
+          else
+            plan=$(scripts/ci-plan.sh --all)
+          fi
+          echo "$plan" | jq .
+          for key in full code modules fault_modules; do
+            echo "$key=$(echo "$plan" | jq -c ".$key")" >>"$GITHUB_OUTPUT"
+          done
 
-  lint:
+  # 每个模块：lint、编译、vet、带竞态检测的测试。
+  check:
     needs: detect
     if: needs.detect.outputs.modules != '[]'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.detect.outputs.modules) }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: '**/go.sum'
-      - uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.15
-          working-directory: ${{ matrix.module }}
-      # 再带 faults 标签跑一遍：阶段 4 的故障代码（pkg/fault 的包注释）平时不参加编译，不单独 lint 就没人看它。
-      # 没有带标签文件的模块这一遍和上一遍看的是同样的代码，有缓存，很快。
-      - uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.15
-          working-directory: ${{ matrix.module }}
-          args: --build-tags faults
-
-  test:
-    needs: detect
-    if: needs.detect.outputs.modules != '[]'
-    runs-on: ubuntu-latest
-    # 集成测试依赖 MySQL、Postgres、Redis、Kafka，用和本机相同的 compose 文件启动（make up），
+    # 集成测试依赖 MySQL、Postgres、Redis、Kafka，用和本机相同的 compose 文件启动（make up-core），
     # 版本只在 deploy/compose 一处维护。每个测试自建临时库、随机 key 前缀和临时 topic。
     env:
       OPPENHEIMER_TEST_MYSQL_DSN: root:oppenheimer@tcp(127.0.0.1:3306)/
@@ -71,29 +68,53 @@ jobs:
         module: ${{ fromJSON(needs.detect.outputs.modules) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: ./.github/actions/setup-go
         with:
           go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: '**/go.sum'
-      - name: Start dependencies
+          cache-name: check-${{ matrix.module }}
+      - name: Start dependencies in the background
         # 按模块的测试只用 3306 上的 mysql、redis、kafka（每个测试自建临时库），
         # 不碰 order 的主从，所以用 up-core 少起 4 个 MySQL 容器；只有 e2e 需要主从。
-        run: make up-core
+        run: scripts/ci-deps.sh start up-core
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+          working-directory: ${{ matrix.module }}
+      # 再带 faults 标签跑一遍：阶段 4 的故障代码（pkg/fault 的包注释）平时不参加编译，不单独 lint 就没人看它。
+      - name: Lint with the faults tag
+        if: ${{ !cancelled() && contains(fromJSON(needs.detect.outputs.fault_modules), matrix.module) }}
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+          working-directory: ${{ matrix.module }}
+          args: --build-tags faults
+      # 下面几步带 !cancelled()：lint 没过时测试照样跑，一次能看到两边的结果。
       - name: Build
+        if: ${{ !cancelled() }}
         working-directory: ${{ matrix.module }}
         # -o /dev/null：只检查能否编译，不在源码目录里留下二进制
         run: go build -o /dev/null ./...
       - name: Vet
+        if: ${{ !cancelled() }}
         working-directory: ${{ matrix.module }}
         run: go vet ./...
+      - name: Wait for dependencies
+        id: deps
+        if: ${{ !cancelled() }}
+        run: scripts/ci-deps.sh wait
       - name: Test
+        id: test
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         working-directory: ${{ matrix.module }}
-        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+        run: go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
       - name: Coverage summary
+        if: ${{ !cancelled() && steps.test.outcome == 'success' }}
         working-directory: ${{ matrix.module }}
         run: go tool cover -func=coverage.out | tail -n 1
       - name: Upload coverage to Codecov
         # 每个模块各传一份，Codecov 按提交合并。上传失败不算 CI 失败：覆盖率只是参考数字。
+        if: ${{ !cancelled() && steps.test.outcome == 'success' }}
         uses: codecov/codecov-action@v7
         with:
           files: ${{ matrix.module }}/coverage.out
@@ -101,20 +122,66 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
-  # 端到端测试：启动四个服务，通过网关验证主流程和并发场景下的一致性。
-  e2e:
+  # 阶段 4 的故障代码（带 faults 构建标签，pkg/fault 的包注释）：带标签 vet、跑测试，一个模块一个 job。
+  # 带标签的测试也有对着 MySQL、Redis、Kafka 的用例（地址由 Makefile 导出，连不上就失败）。
+  faults-test:
     needs: detect
-    if: needs.detect.outputs.modules != '[]'
+    if: needs.detect.outputs.fault_modules != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.detect.outputs.fault_modules) }}
+    steps:
+      - uses: actions/checkout@v7
+      # 借 check 里同一个模块的缓存：只有带标签的文件所在的包和依赖它们的包要重编。
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-name: check-${{ matrix.module }}
+          save: 'false'
+      - name: Start dependencies
+        run: make up-core
+      - name: Vet and test with the faults tag
+        run: make test-faults FAULT_MODULES=${{ matrix.module }}
+        env:
+          GOFLAGS: -count=1
+
+  # 核对不带标签的二进制里没有故障代码。不需要 MySQL 等依赖。
+  check-faults:
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      # 借 e2e 的缓存：两边都是不带竞态检测地编全部服务。
+      - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.work
-          cache-dependency-path: '**/go.sum'
-      - name: Start dependencies
+          cache-name: e2e
+          save: 'false'
+      - name: Check the default build contains no fault code
+        run: make check-faults
+
+  # 端到端测试：启动全部服务，通过网关验证主流程和并发场景下的一致性。
+  e2e:
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.work
+          cache-name: e2e
+      - name: Start dependencies in the background
         # e2e 要 order 的主从（读从库、主从延迟用例），必须用 make up。
-        run: make up
+        run: scripts/ci-deps.sh start up
+      - name: Build
+        # make e2e 自己也依赖 build；单独放一步是为了和起依赖同时进行。
+        run: make build
+      - name: Wait for dependencies
+        run: scripts/ci-deps.sh wait
       - name: Run end-to-end tests
         run: make e2e
       - name: Collect Envoy sidecar logs
@@ -137,6 +204,8 @@ jobs:
 
   # Envoy 边车配置的校验（deploy/envoy/，ADR-0020）：配置写错时在这里失败，不用等到 e2e 起不来。
   envoy:
+    needs: detect
+    if: needs.detect.outputs.full == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -145,13 +214,15 @@ jobs:
 
   # proto 的格式与规范检查，并确认入库的生成代码与 proto 定义一致。
   proto:
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: ./.github/actions/setup-go
         with:
           go-version-file: api/go.mod
-          cache-dependency-path: '**/go.sum'
+          cache-name: proto
       - uses: bufbuild/buf-action@v1
         with:
           setup_only: true
@@ -171,33 +242,17 @@ jobs:
             exit 1
           fi
 
-  # 阶段 4 的故障代码（带 faults 构建标签，pkg/fault 的包注释）：带标签编译、vet、跑测试，
-  # 再核对不带标签的二进制里没有这些代码。不起 MySQL 等依赖：对着库的用例在上面的 test 里跑过了，这里它们被跳过。
-  faults:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.work
-          cache-dependency-path: '**/go.sum'
-      # 带标签的测试也有对着 MySQL、Redis、Kafka 的用例（CI 里它们不会被跳过，连不上就失败）。
-      - name: Start dependencies
-        run: make up-core
-      - name: Vet and test with the faults tag
-        run: make test-faults
-      - name: Check the default build contains no fault code
-        run: make check-faults
-
   # 确认入库的生成代码与 OpenAPI 规范一致。
   openapi:
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.work
-          cache-dependency-path: '**/go.sum'
+          cache-name: openapi
       - name: Install oapi-codegen
         run: make openapi-tools
       - name: Generate
@@ -214,6 +269,8 @@ jobs:
   # Prometheus 的 SLO 规则（deploy/cluster/monitoring/rules/，设计 3c）：promtool 检查语法，再跑 rules/tests/ 下的单元测试。
   # promtool 和 yq 由 make 装进 ./bin，版本和 sha256 校验见 Makefile、scripts/install-bin.sh。
   rules:
+    needs: detect
+    if: needs.detect.outputs.full == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
